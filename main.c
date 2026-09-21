@@ -291,7 +291,7 @@ static bool live_stream_init(
         memset(&request, 0, sizeof(request));
 
         request.qSeed =
-    command.qSeed;
+    command->qSeed;
 
 for (int joint = 0; joint < ROBOT_DOF; joint++)
 {
@@ -328,7 +328,7 @@ for (int joint = 0; joint < ROBOT_DOF; joint++)
             : CIRCULAR_SEGMENT_FULL_CIRCLE;
 
     request.qSeed =
-    command.qSeed;
+    command->qSeed;
 
 for (int joint = 0; joint < ROBOT_DOF; joint++)
 {
@@ -1688,11 +1688,53 @@ static void EtherCATTask(void *pvParameters)
 
             uint16_t drive_state = cia402_get_state(feedback.statusword);
 
-            uint16_t controlword =
-                stop_requested
-                    ? cia402_get_disable_controlword(drive_state)
-                    : cia402_get_enable_controlword(drive_state);
+uint16_t controlword =
+    CIA402_CONTROLWORD_DISABLE_VOLTAGE;
 
+
+if (stop_requested)
+{
+    controlword =
+        cia402_get_disable_controlword(
+            drive_state
+        );
+}
+else
+{
+    if (
+        !cia402_get_enable_controlword(
+            drive_state,
+            &controlword
+        )
+    )
+    {
+        printf(
+            "\nCiA-402 enable blocked on slave %d: %s "
+            "(Statusword=0x%04X)\n",
+            slave,
+            cia402_state_name(
+                drive_state
+            ),
+            feedback.statusword
+        );
+
+
+        /*
+         * Legacy main application:
+         *
+         * request controlled shutdown rather than attempting to
+         * automatically recover an abnormal drive state.
+         */
+        stop_requested =
+            1;
+
+
+        controlword =
+            cia402_get_disable_controlword(
+                drive_state
+            );
+    }
+}
             const int joint = slave - 1;
             int32_t actual_position = feedback.actualPosition;
             int32_t start_position = actual_position;

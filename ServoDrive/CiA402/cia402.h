@@ -65,10 +65,11 @@
  * Controlwords used by the already tested state-machine sequence.
  */
 #define CIA402_CONTROLWORD_DISABLE_VOLTAGE    0x0000U
+#define CIA402_CONTROLWORD_QUICK_STOP         0x0002U
 #define CIA402_CONTROLWORD_SHUTDOWN           0x0006U
 #define CIA402_CONTROLWORD_SWITCH_ON          0x0007U
 #define CIA402_CONTROLWORD_ENABLE_OPERATION   0x000FU
-
+#define CIA402_CONTROLWORD_FAULT_RESET        0x0080U
 
 /*
  * Extract the same state bits that main.c previously calculated with:
@@ -98,23 +99,28 @@ const char *cia402_state_name(
     uint16_t drive_state
 );
 
-
 /*
- * Same enable sequence previously implemented by get_enable_controlword():
+ * Determine the Controlword for the normal CiA-402 enable sequence.
  *
- *      Switch On Disabled  -> 0x0006
- *      Ready To Switch On  -> 0x0007
- *      Switched On         -> 0x000F
- *      Operation Enabled   -> 0x000F
+ * Returns true when the current state is part of the normal enable path.
  *
- * Existing fallback is intentionally preserved:
+ *      Not Ready to Switch On -> wait safely with 0x0000
+ *      Switch On Disabled     -> 0x0006
+ *      Ready to Switch On     -> 0x0007
+ *      Switched On            -> 0x000F
+ *      Operation Enabled      -> 0x000F
  *
- *      unhandled state -> 0x0006
+ * Returns false for states that must NOT be automatically enabled:
+ *
+ *      Quick Stop Active
+ *      Fault Reaction Active
+ *      Fault
+ *      Unknown
  */
-uint16_t cia402_get_enable_controlword(
-    uint16_t drive_state
+bool cia402_get_enable_controlword(
+    uint16_t drive_state,
+    uint16_t *controlword
 );
-
 
 /*
  * Same clean disable sequence previously implemented by

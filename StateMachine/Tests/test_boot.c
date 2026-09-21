@@ -8,6 +8,8 @@
 #include "a6ec_drive.h"
 #include "cia402.h"
 
+#include "soem_backend.h"
+
 
 #define TEST_NUM_AXES       6
 #define TEST_CYCLE_TIME_NS  1000000U
@@ -141,6 +143,12 @@ static const char *boot_error_name(
         case BOOT_ERROR_DRIVE_FAULT:
             return "DRIVE_FAULT";
 
+        case BOOT_ERROR_DRIVE_QUICK_STOP:
+            return "DRIVE_QUICK_STOP";
+
+        case BOOT_ERROR_DRIVE_STATE:
+            return "DRIVE_STATE";
+
         case BOOT_ERROR_DRIVE_ENABLE:
             return "DRIVE_ENABLE";
 
@@ -168,19 +176,24 @@ static void disable_drives(void)
     );
 
 
-    for (int attempt = 0;
-         attempt < 100;
-         attempt++)
+    for (
+        int attempt = 0;
+        attempt < 100;
+        attempt++
+    )
     {
         bool allDisabled =
             true;
 
 
-        for (int slave = 1;
-             slave <= TEST_NUM_AXES;
-             slave++)
+        for (
+            int slave = 1;
+            slave <= TEST_NUM_AXES;
+            slave++
+        )
         {
             A6ECPDOFeedback feedback;
+
 
             a6ec_read_feedback(
                 slave,
@@ -286,6 +299,15 @@ int main(void)
         boot.phase;
 
 
+    /*
+     * Pass 5B test flag.
+     *
+     * Inject SAFE-OP + ERROR only once.
+     */
+    bool safeOpErrorInjected =
+        false;
+
+
     printf(
         "BOOT -> %s\n",
         boot_phase_name(
@@ -296,6 +318,66 @@ int main(void)
 
     for (;;)
     {
+        /*
+         * PASS 5B:
+         *
+         * After several healthy cyclic communication cycles,
+         * make slave 3 report:
+         *
+         *      SAFE-OP + ERROR
+         *
+         * This is a deterministic test-only injection used to
+         * exercise the EtherCAT recovery decision path.
+         */
+        if (
+            boot.phase ==
+                BOOT_PHASE_VERIFY_CYCLIC_COMMUNICATION
+            &&
+            boot.stableCycles >=
+                5U
+            &&
+            !safeOpErrorInjected
+        )
+        {
+            printf(
+                "\n"
+                "TEST: Injecting SAFE-OP + ERROR "
+                "on EtherCAT slave 3\n"
+            );
+
+
+            if (
+                !soem_backend_test_force_safe_op_error(
+                    3
+                )
+            )
+            {
+                printf(
+                    "TEST ERROR: Could not inject "
+                    "SAFE-OP + ERROR on slave 3\n"
+                );
+
+
+                ethercat_master_close();
+
+                return 1;
+            }
+
+
+            safeOpErrorInjected =
+                true;
+
+
+            printf(
+                "TEST: Slave 3 now reports "
+                "SAFE-OP + ERROR\n\n"
+            );
+        }
+
+
+        /*
+         * Execute one BOOT state-machine step.
+         */
         StateStepResult result =
             state_boot_step(
                 &boot,
@@ -324,6 +406,9 @@ int main(void)
         }
 
 
+        /*
+         * BOOT completed successfully.
+         */
         if (
             result ==
             STATE_STEP_COMPLETE
@@ -340,6 +425,9 @@ int main(void)
         }
 
 
+        /*
+         * BOOT failed.
+         */
         if (
             result ==
             STATE_STEP_FAILED
@@ -371,18 +459,16 @@ int main(void)
 
 
         /*
-         * BOOT cyclic phases are designed around the robot's
-         * nominal 1 ms EtherCAT cycle.
+         * Nominal BOOT cycle:
+         *
+         *      1 ms
          */
         sleep_1ms();
     }
 
 
     /*
-     * BOOT finished with the drives Operation Enabled.
-     *
-     * Since this executable ends immediately afterward, walk the drives
-     * backwards through CiA-402 before closing EtherCAT.
+     * Clean test shutdown.
      */
     disable_drives();
 

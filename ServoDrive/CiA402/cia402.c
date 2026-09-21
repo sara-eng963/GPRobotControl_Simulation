@@ -1,5 +1,6 @@
 #include "cia402.h"
 
+#include <stddef.h>
 
 uint16_t cia402_get_state(
     uint16_t statusword
@@ -189,83 +190,103 @@ const char *cia402_state_name(
  * Directly extracted from the tested main.c.
  * ============================================================================
  */
-
-uint16_t cia402_get_enable_controlword(
-    uint16_t drive_state
+bool cia402_get_enable_controlword(
+    uint16_t drive_state,
+    uint16_t *controlword
 )
 {
-    if (
-        drive_state ==
-        CIA402_STATE_SWITCH_ON_DISABLED
-    )
+    if (controlword == NULL)
     {
-        /*
+        return false;
+    }
+
+
+    switch (drive_state)
+    {
+        /* ================================================================
+         * AUTOMATIC STARTUP TRANSITION
+         * ================================================================
+         *
+         * Not Ready to Switch On
+         *      ->
          * Switch On Disabled
-         *      ->
-         * Shutdown command
-         *      ->
-         * Ready to Switch On
+         *
+         * This transition is performed automatically by the drive.
+         * We therefore send no enable request yet.
          */
-        return
-            CIA402_CONTROLWORD_SHUTDOWN;
-    }
+
+        case CIA402_STATE_NOT_READY_TO_SWITCH_ON:
+        {
+            *controlword =
+                CIA402_CONTROLWORD_DISABLE_VOLTAGE;
+
+            return true;
+        }
 
 
-    if (
-        drive_state ==
-        CIA402_STATE_READY_TO_SWITCH_ON
-    )
-    {
-        /*
-         * Ready to Switch On
-         *      ->
-         * Switch On
-         *      ->
-         * Switched On
+        /* ================================================================
+         * NORMAL ENABLE SEQUENCE
+         * ================================================================
          */
-        return
-            CIA402_CONTROLWORD_SWITCH_ON;
-    }
+
+        case CIA402_STATE_SWITCH_ON_DISABLED:
+        {
+            *controlword =
+                CIA402_CONTROLWORD_SHUTDOWN;
+
+            return true;
+        }
 
 
-    if (
-        drive_state ==
-        CIA402_STATE_SWITCHED_ON
-    )
-    {
-        /*
-         * Switched On
-         *      ->
-         * Enable Operation
-         *      ->
-         * Operation Enabled
+        case CIA402_STATE_READY_TO_SWITCH_ON:
+        {
+            *controlword =
+                CIA402_CONTROLWORD_SWITCH_ON;
+
+            return true;
+        }
+
+
+        case CIA402_STATE_SWITCHED_ON:
+        {
+            *controlword =
+                CIA402_CONTROLWORD_ENABLE_OPERATION;
+
+            return true;
+        }
+
+
+        case CIA402_STATE_OPERATION_ENABLED:
+        {
+            *controlword =
+                CIA402_CONTROLWORD_ENABLE_OPERATION;
+
+            return true;
+        }
+
+
+        /* ================================================================
+         * STATES THAT MUST NOT BE AUTO-ENABLED
+         * ================================================================
          */
-        return
-            CIA402_CONTROLWORD_ENABLE_OPERATION;
+
+        case CIA402_STATE_QUICK_STOP_ACTIVE:
+        case CIA402_STATE_FAULT_REACTION_ACTIVE:
+        case CIA402_STATE_FAULT:
+        case CIA402_STATE_UNKNOWN:
+        default:
+        {
+            /*
+             * Give the output a deterministic safe value, but return false.
+             *
+             * Callers MUST NOT treat this as an enable command.
+             */
+            *controlword =
+                CIA402_CONTROLWORD_DISABLE_VOLTAGE;
+
+            return false;
+        }
     }
-
-
-    if (
-        drive_state ==
-        CIA402_STATE_OPERATION_ENABLED
-    )
-    {
-        /*
-         * Keep Operation Enabled.
-         */
-        return
-            CIA402_CONTROLWORD_ENABLE_OPERATION;
-    }
-
-
-    /*
-     * Existing fallback from main.c.
-     *
-     * Real hardware will later need more complete FAULT / QUICK STOP handling,
-     * but no behavior is added in this extraction step.
-     */
-    return
-        CIA402_CONTROLWORD_SHUTDOWN;
 }
 
 

@@ -32,7 +32,7 @@
  *      20 cycles = 20 ms
  */
 #define BOOT_STABILITY_REQUIRED_CYCLES     20U
-
+#define BOOT_ETHERCAT_RECOVERY_MAX_ATTEMPTS    5U
 
 /*
  * Maximum number of cyclic attempts allowed while enabling all drives.
@@ -59,6 +59,9 @@ static void boot_advance(
 
     boot->stableCycles =
         0U;
+
+    boot->recoveryAttempts =
+        0U;
 }
 
 
@@ -79,6 +82,85 @@ static StateStepResult boot_fail(
 
     return
         STATE_STEP_FAILED;
+}
+
+static bool boot_attempt_ethercat_recovery(
+    BootState *boot,
+    int slaveCount
+)
+{
+    /*
+     * Do not retry forever.
+     */
+    if (
+        boot->recoveryAttempts >=
+        BOOT_ETHERCAT_RECOVERY_MAX_ATTEMPTS
+    )
+    {
+        printf(
+            "BOOT: EtherCAT recovery limit reached (%u attempts)\n",
+            BOOT_ETHERCAT_RECOVERY_MAX_ATTEMPTS
+        );
+
+        return false;
+    }
+
+
+    /*
+     * Count this recovery attempt.
+     */
+    boot->recoveryAttempts++;
+
+
+    printf(
+        "\nBOOT: EtherCAT recovery attempt %u/%u\n",
+        boot->recoveryAttempts,
+        BOOT_ETHERCAT_RECOVERY_MAX_ATTEMPTS
+    );
+
+
+    /*
+     * Show us what state every slave is currently in.
+     */
+    ethercat_master_print_slave_diagnostics();
+
+
+    /*
+     * Give every slave one recovery decision.
+     */
+    for (
+        int slave = 1;
+        slave <= slaveCount;
+        slave++
+    )
+    {
+        EtherCATRecoveryAction action =
+            ethercat_master_recovery_step(
+                slave
+            );
+
+
+        if (
+            action !=
+            ETHERCAT_RECOVERY_ACTION_NONE
+        )
+        {
+            printf(
+                "BOOT: Slave %d recovery action = %d\n",
+                slave,
+                action
+            );
+        }
+    }
+
+
+    /*
+     * true means:
+     *
+     * "A recovery attempt was allowed/performed.
+     *  Let BOOT run another cycle and check again."
+     */
+    return true;
 }
 
 
@@ -107,6 +189,9 @@ void state_boot_enter(
         0;
 
     boot->stableCycles =
+        0U;
+
+    boot->recoveryAttempts =
         0U;
 }
 
@@ -613,19 +698,72 @@ StateStepResult state_boot_step(
                 ethercat_master_exchange();
 
 
-            if (
-                actualWkc <
-                expectedWkc
-            )
-            {
-                return boot_fail(
-                    boot,
-                    BOOT_ERROR_WKC,
-                    0
-                );
-            }
+if (
+    actualWkc <
+    expectedWkc
+)
+{
+    printf(
+        "BOOT: WKC mismatch. Expected=%d Actual=%d\n",
+        expectedWkc,
+        actualWkc
+    );
 
 
+    if (
+        !boot_attempt_ethercat_recovery(
+            boot,
+            ethercatConfig->expectedSlaveCount
+        )
+    )
+    {
+        return boot_fail(
+            boot,
+            BOOT_ERROR_WKC,
+            0
+        );
+    }
+
+
+    return
+        STATE_STEP_RUNNING;
+}
+
+int failedSlave =
+    0;
+
+
+if (
+    !ethercat_master_all_slaves_operational(
+        ethercatConfig->expectedSlaveCount,
+        &failedSlave
+    )
+)
+{
+    printf(
+        "BOOT: EtherCAT slave %d is not OPERATIONAL\n",
+        failedSlave
+    );
+
+
+    if (
+        !boot_attempt_ethercat_recovery(
+            boot,
+            ethercatConfig->expectedSlaveCount
+        )
+    )
+    {
+        return boot_fail(
+            boot,
+            BOOT_ERROR_OPERATIONAL,
+            failedSlave
+        );
+    }
+
+
+    return
+        STATE_STEP_RUNNING;
+}
             boot_advance(
                 boot,
                 BOOT_PHASE_VERIFY_CYCLIC_COMMUNICATION
@@ -641,69 +779,189 @@ StateStepResult state_boot_step(
          * ====================================================================
          */
 
-        case BOOT_PHASE_VERIFY_CYCLIC_COMMUNICATION:
+      case BOOT_PHASE_VERIFY_CYCLIC_COMMUNICATION:
+{
+    int expectedWkc =
+        ethercat_master_expected_wkc();
+
+
+    int actualWkc =
+        ethercat_master_exchange();
+
+
+    /*
+     * First requirement:
+     * PDO communication must have the expected WKC.
+     */
+    if (
+        actualWkc <
+        expectedWkc
+    )
+    {
+        printf(
+            "BOOT: Cyclic WKC mismatch. Expected=%d Actual=%d\n",
+            expectedWkc,
+            actualWkc
+        );
+
+
+        /*
+         * Stability requires consecutive healthy cycles.
+         */
+        boot->stableCycles =
+            0U;
+
+
+        if (
+            !boot_attempt_ethercat_recovery(
+                boot,
+                ethercatConfig->expectedSlaveCount
+            )
+        )
         {
-            int expectedWkc =
-                ethercat_master_expected_wkc();
-
-
-            int actualWkc =
-                ethercat_master_exchange();
-
-
-            if (
-                actualWkc <
-                expectedWkc
-            )
-            {
-                return boot_fail(
-                    boot,
-                    BOOT_ERROR_CYCLIC_COMMUNICATION,
-                    0
-                );
-            }
-
-
-            boot->stableCycles++;
-
-
-            if (
-                boot->stableCycles >=
-                BOOT_STABILITY_REQUIRED_CYCLES
-            )
-            {
-                boot_advance(
-                    boot,
-                    BOOT_PHASE_ENABLE_DRIVES
-                );
-            }
-
-
-            return
-                STATE_STEP_RUNNING;
+            return boot_fail(
+                boot,
+                BOOT_ERROR_CYCLIC_COMMUNICATION,
+                0
+            );
         }
 
+
+        return
+            STATE_STEP_RUNNING;
+    }
+
+
+    /*
+     * Second requirement:
+     * Every EtherCAT slave must still be OPERATIONAL.
+     *
+     * WKC alone is not sufficient because a slave may
+     * leave OP while communication still appears healthy.
+     */
+    int failedSlave =
+        0;
+
+
+    if (
+        !ethercat_master_all_slaves_operational(
+            ethercatConfig->expectedSlaveCount,
+            &failedSlave
+        )
+    )
+    {
+        printf(
+            "BOOT: EtherCAT slave %d left OPERATIONAL\n",
+            failedSlave
+        );
+
+
+        boot->stableCycles =
+            0U;
+
+
+        if (
+            !boot_attempt_ethercat_recovery(
+                boot,
+                ethercatConfig->expectedSlaveCount
+            )
+        )
+        {
+            return boot_fail(
+                boot,
+                BOOT_ERROR_OPERATIONAL,
+                failedSlave
+            );
+        }
+
+
+        return
+            STATE_STEP_RUNNING;
+    }
+
+
+    /*
+     * This cycle was completely healthy:
+     *
+     *      WKC valid
+     *      AND
+     *      all slaves OPERATIONAL
+     */
+    boot->stableCycles++;
+
+
+    if (
+        boot->stableCycles >=
+        BOOT_STABILITY_REQUIRED_CYCLES
+    )
+    {
+        boot_advance(
+            boot,
+            BOOT_PHASE_ENABLE_DRIVES
+        );
+    }
+
+
+    return
+        STATE_STEP_RUNNING;
+}
 
         /* ====================================================================
          * ENABLE ALL SIX CiA-402 DRIVES
          * ====================================================================
          */
+case BOOT_PHASE_ENABLE_DRIVES:
+{
 
-        case BOOT_PHASE_ENABLE_DRIVES:
-        {
-            bool allOperationEnabled =
-                true;
+bool allOperationEnabled =
+        true;
 
 
-            /*
-             * Read the current state of every drive and prepare the next
-             * CiA-402 Controlword.
-             */
-            for (
-                int slave = 1;
-                slave <= ethercatConfig->expectedSlaveCount;
-                slave++
+    int failedSlave =
+        0;
+
+
+    if (
+        !ethercat_master_all_slaves_operational(
+            ethercatConfig->expectedSlaveCount,
+            &failedSlave
+        )
+    )
+    {
+        printf(
+            "BOOT: EtherCAT slave %d left OPERATIONAL while enabling drives\n",
+            failedSlave
+        );
+
+
+        if (
+            !boot_attempt_ethercat_recovery(
+                boot,
+                ethercatConfig->expectedSlaveCount
             )
+        )
+        {
+            return boot_fail(
+                boot,
+                BOOT_ERROR_OPERATIONAL,
+                failedSlave
+            );
+        }
+
+
+        return
+            STATE_STEP_RUNNING;
+    }
+
+
+    /*
+     * Read the current state of every drive...
+     */
+    for (
+        int slave = 1;
+        slave <= ethercatConfig->expectedSlaveCount;
+        slave++
+    )
             {
                 A6ECPDOFeedback feedback;
 
@@ -718,6 +976,124 @@ StateStepResult state_boot_step(
                     cia402_get_state(
                         feedback.statusword
                     );
+
+                if (
+    driveState ==
+    CIA402_STATE_FAULT
+)
+{
+    uint16_t errorCode =
+        0U;
+
+
+    bool errorCodeReadable =
+        a6ec_read_error_code(
+            slave,
+            &errorCode
+        );
+
+
+    printf(
+        "BOOT: Slave %d drive FAULT\n"
+        "      CiA-402 state : %s\n"
+        "      Statusword    : 0x%04X\n",
+        slave,
+        cia402_state_name(
+            driveState
+        ),
+        feedback.statusword
+    );
+
+
+    if (errorCodeReadable)
+    {
+        printf(
+            "      Error Code    : 0x%04X\n",
+            errorCode
+        );
+    }
+    else
+    {
+        printf(
+            "      Error Code    : unreadable\n"
+        );
+    }
+
+
+    return boot_fail(
+        boot,
+        BOOT_ERROR_DRIVE_FAULT,
+        slave
+    );
+}
+
+if (
+    driveState ==
+    CIA402_STATE_FAULT_REACTION_ACTIVE
+)
+{
+    printf(
+        "BOOT: Slave %d is in FAULT_REACTION_ACTIVE\n"
+        "      CiA-402 state : %s\n"
+        "      Statusword    : 0x%04X\n",
+        slave,
+        cia402_state_name(
+            driveState
+        ),
+        feedback.statusword
+    );
+
+
+    return boot_fail(
+        boot,
+        BOOT_ERROR_DRIVE_FAULT,
+        slave
+    );
+}
+
+if (
+    driveState ==
+    CIA402_STATE_QUICK_STOP_ACTIVE
+)
+{
+    printf(
+        "BOOT: Slave %d is in QUICK_STOP_ACTIVE\n"
+        "      CiA-402 state : %s\n"
+        "      Statusword    : 0x%04X\n",
+        slave,
+        cia402_state_name(
+            driveState
+        ),
+        feedback.statusword
+    );
+
+
+    return boot_fail(
+        boot,
+        BOOT_ERROR_DRIVE_QUICK_STOP,
+        slave
+    );
+}
+
+if (
+    driveState ==
+    CIA402_STATE_UNKNOWN
+)
+{
+    printf(
+        "BOOT: Slave %d reported an UNKNOWN CiA-402 state\n"
+        "      Statusword : 0x%04X\n",
+        slave,
+        feedback.statusword
+    );
+
+
+    return boot_fail(
+        boot,
+        BOOT_ERROR_DRIVE_STATE,
+        slave
+    );
+}
 
 
                 if (
@@ -738,11 +1114,35 @@ StateStepResult state_boot_step(
                  * Ready To Switch On -> Switch On
                  * Switched On -> Enable Operation
                  */
-                uint16_t controlword =
-                    cia402_get_enable_controlword(
-                        driveState
-                    );
+uint16_t controlword =
+    CIA402_CONTROLWORD_DISABLE_VOLTAGE;
 
+
+if (
+    !cia402_get_enable_controlword(
+        driveState,
+        &controlword
+    )
+)
+{
+    printf(
+        "BOOT: Slave %d cannot be automatically enabled\n"
+        "      CiA-402 state: %s\n"
+        "      Statusword   : 0x%04X\n",
+        slave,
+        cia402_state_name(
+            driveState
+        ),
+        feedback.statusword
+    );
+
+
+    return boot_fail(
+    boot,
+    BOOT_ERROR_DRIVE_STATE,
+    slave
+);
+}
 
                 /*
                  * While enabling CSP, command the drive to HOLD its current
@@ -777,19 +1177,37 @@ StateStepResult state_boot_step(
             int expectedWkc =
                 ethercat_master_expected_wkc();
 
+if (
+    actualWkc <
+    expectedWkc
+)
+{
+    printf(
+        "BOOT: WKC mismatch while enabling drives. "
+        "Expected=%d Actual=%d\n",
+        expectedWkc,
+        actualWkc
+    );
 
-            if (
-                actualWkc <
-                expectedWkc
-            )
-            {
-                return boot_fail(
-                    boot,
-                    BOOT_ERROR_CYCLIC_COMMUNICATION,
-                    0
-                );
-            }
 
+    if (
+        !boot_attempt_ethercat_recovery(
+            boot,
+            ethercatConfig->expectedSlaveCount
+        )
+    )
+    {
+        return boot_fail(
+            boot,
+            BOOT_ERROR_CYCLIC_COMMUNICATION,
+            0
+        );
+    }
+
+
+    return
+        STATE_STEP_RUNNING;
+}
 
             /*
              * If all six were already Operation Enabled when this phase
@@ -806,13 +1224,10 @@ StateStepResult state_boot_step(
                     STATE_STEP_RUNNING;
             }
 
-
-            /*
-             * Temporary timeout protection.
-             *
-             * Proper explicit FAULT / QUICK STOP detection will later be
-             * moved into the CiA-402 module.
-             */
+/*
+ * Timeout protection for drives that remain in a valid startup state
+ * but fail to reach Operation Enabled within the allowed time.
+ */
             boot->stableCycles++;
 
 

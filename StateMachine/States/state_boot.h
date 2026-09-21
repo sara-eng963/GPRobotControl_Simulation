@@ -86,6 +86,10 @@ typedef enum
 
     BOOT_ERROR_DRIVE_FAULT,
 
+    BOOT_ERROR_DRIVE_QUICK_STOP,
+
+    BOOT_ERROR_DRIVE_STATE,
+
     BOOT_ERROR_DRIVE_ENABLE,
 
     BOOT_ERROR_POSITION_FEEDBACK,
@@ -117,6 +121,12 @@ typedef struct
      * healthy PDO cycles.
      */
     uint32_t stableCycles;
+
+    /*
+ * Number of EtherCAT recovery attempts made
+ * during the current BOOT phase.
+ */
+uint32_t recoveryAttempts;
 
 } BootState;
 
