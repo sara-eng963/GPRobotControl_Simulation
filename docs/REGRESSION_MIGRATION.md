@@ -260,3 +260,24 @@ source remains for the two desktop Supervisor build consumers and
 alignment runner; the old root adapter is retained until the final
 consumer audit. Mock inputs are unit-test evidence only. Local build
 and execution are pending.
+
+## C04.2b.4a — production Supervisor scheduler fixture
+
+Local evidence at e90452f: incremental build PASS; PathExecution prefetch,
+trajectory path-port and Supervisor interface tests PASS (3/3).
+
+The real POSIX scheduler interface fixture and compile-check target now
+compile the production Supervisor and target state declarations. The same
+static-allocation host kernel used by robot_simulation is available even
+with SIL Kit disabled; the fixture links the actual FreeRTOS message-buffer
+IPC instead of the old ring ABI. Existing queue, GPIO, state, HMI rejection
+and duplicate-command assertions remain. The fixture additionally checks
+that an unauthenticated HMI request is ignored, then performs an actual
+HELLO/challenge/progress exchange using a test-only session issuer and
+checks receipt and state-machine rejection of a session-bound START.
+No authorization is granted and no motion is exercised. The temporary
+legacy_canopen_stack build target is removed; all CMake full-controller
+consumers now select production. The old root source files and desktop
+alignment variant remain until the scheduler fixture passes and the final
+source-consumer audit is complete. No production C implementation changed.
+Runtime validation pending.

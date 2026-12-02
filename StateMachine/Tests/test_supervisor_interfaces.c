@@ -3,7 +3,7 @@
  * Zero-valued motion configurations are placeholders and are never executed:
  * an E-stop is queued before the supervisor gets its first scheduler turn.
  */
-#include "supervisor_task.h"
+#include "../../Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +27,14 @@ static bool context_ok = true;
 static SupervisorInputSnapshot board_inputs;
 static SupervisorOutputSnapshot board_outputs;
 static IpcShared test_ipc;
+/* Test-only session provider; no physical reset-uniqueness claim. */
+#define TEST_SESSION 51U
+static bool issue_session(void *context, uint32_t *session)
+{
+    (void)context;
+    *session = TEST_SESSION;
+    return true;
+}
 static void check(bool ok, const char *name)
 {
     printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
@@ -131,30 +139,63 @@ static void test_task(void *argument)
           state.rejectedEventCount == rejections + 1,
           "Supervisor routes HMI START and rejects it during E-stop");
 
-    /* Simulate M4 HMI: only Supervisor may mutate state. */
+    /* A pre-P03 HMI envelope must not reach the controller without a
+     * live peer session and challenge. No authorization is granted here. */
     IpcMessage ipc_hmi = {0};
     ipc_hmi.type = IPC_HMI_COMMAND;
     ipc_hmi.sequence = 1U;
     ipc_hmi.data[0] = SUP_HMI_START_REPLAY;
     rejections = state.rejectedEventCount;
-    check(ipc_m4_send(&test_ipc, &ipc_hmi), "M4 sends IPC HMI request");
+    check(ipc_m4_send(&test_ipc, &ipc_hmi), "M4 sends unauthenticated HMI request");
+    wait_for_cycles();
+    check(supervisor_task_get_state(&state) &&
+          state.activeState == ROBOT_STATE_EMERGENCY_STOP &&
+          state.rejectedEventCount == rejections,
+          "M7 discards HMI request without current peer evidence");
+
+    IpcMessage hello = {.type=IPC_CM4_HELLO, .sequence=1U,
+        .data={TEST_SESSION,RUNTIME_PEER_PROTOCOL_VERSION,1U}};
+    check(ipc_m4_send(&test_ipc, &hello), "M4 sends HELLO for current session");
+    IpcMessage ipc_status = {0};
+    uint32_t challenge = 0U;
+    for (unsigned attempt=0U; attempt<100U && !challenge; ++attempt) {
+        while (ipc_m4_receive(&test_ipc, &ipc_status)) {
+            if (ipc_status.type == IPC_CONTROLLER_STATUS &&
+                ipc_status.data[7] == TEST_SESSION &&
+                ipc_status.data[8] == RUNTIME_PEER_PROTOCOL_VERSION)
+                challenge = ipc_status.data[9];
+        }
+        if (!challenge) vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    check(challenge != 0U, "M7 publishes a live peer challenge");
+    if (!challenge) finish();
+
+    IpcMessage progress = {.type=IPC_CM4_PROGRESS, .sequence=2U,
+        .data={TEST_SESSION,RUNTIME_PEER_PROTOCOL_VERSION,3U,1U,1U,1U,0U}};
+    progress.data[6] = challenge;
+    check(ipc_m4_send(&test_ipc, &progress), "M4 replies to the actual challenge");
+    ipc_hmi.data[1] = TEST_SESSION;
+    ipc_hmi.data[2] = challenge;
+    check(ipc_m4_send(&test_ipc, &ipc_hmi), "M4 sends session-bound HMI request");
     wait_for_cycles();
     check(supervisor_task_get_state(&state) &&
           state.activeState == ROBOT_STATE_EMERGENCY_STOP &&
           state.rejectedEventCount == rejections + 1,
-          "M7 Supervisor handles and rejects M4 START during E-stop");
+          "M7 routes session-bound START and rejects it during E-stop");
 
-    /* Status is deliberately published at 10 ms, not on every tick.
-     * Wait more than one publish interval to avoid scheduler-phase races. */
-    vTaskDelay(pdMS_TO_TICKS(25));
-    IpcMessage ipc_status = {0};
+    /* Observe real status from the actual production task, not a mocked
+     * acknowledgement. HMI sequence is receipt, not acceptance. */
     bool saw_ipc_status = false;
-    while (ipc_m4_receive(&test_ipc, &ipc_status)) {
-        if (ipc_status.type == IPC_CONTROLLER_STATUS &&
-            ipc_status.data[0] == ROBOT_STATE_EMERGENCY_STOP &&
-            ipc_status.data[5] == 1U) saw_ipc_status = true;
+    for (unsigned attempt=0U; attempt<20U && !saw_ipc_status; ++attempt) {
+        while (ipc_m4_receive(&test_ipc, &ipc_status)) {
+            if (ipc_status.type == IPC_CONTROLLER_STATUS &&
+                ipc_status.data[0] == ROBOT_STATE_EMERGENCY_STOP &&
+                ipc_status.data[5] == 1U &&
+                ipc_status.data[10] == challenge) saw_ipc_status = true;
+        }
+        if (!saw_ipc_status) vTaskDelay(pdMS_TO_TICKS(1));
     }
-    check(saw_ipc_status, "M4 receives M7 status with last received command");
+    check(saw_ipc_status, "M4 receives stopped status and last received command");
 
     rejections = state.rejectedEventCount;
     check(ipc_m4_send(&test_ipc, &ipc_hmi), "M4 sends duplicate sequence");
@@ -225,6 +266,7 @@ int main(void)
     config.period_ticks = pdMS_TO_TICKS(1);
     ipc_initialize(&test_ipc);
     config.ipc = &test_ipc;
+    config.ipc_session.issue = issue_session;
     config.io.context = &board_inputs;
     config.io.read_inputs = read_board;
     config.io.write_outputs = write_board;

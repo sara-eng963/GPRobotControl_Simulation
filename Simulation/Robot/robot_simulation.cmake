@@ -15,20 +15,6 @@ endforeach()
 
 # Live host composition; neither target links this code into ARM firmware.
 if(ENABLE_SILKIT)
-    # Separate host kernel configuration: legacy SIL Kit executables retain
-    # their original allocation policy. Both use the existing POSIX port.
-    get_target_property(ROBOT_KERNEL_ROOT freertos_kernel SOURCE_DIR)
-    add_library(robot_freertos_config INTERFACE)
-    target_link_libraries(robot_freertos_config INTERFACE freertos_config)
-    target_compile_definitions(robot_freertos_config INTERFACE ROBOT_FREERTOS_STATIC=1)
-    add_library(robot_freertos_kernel STATIC
-        ${ROBOT_KERNEL_ROOT}/croutine.c ${ROBOT_KERNEL_ROOT}/event_groups.c
-        ${ROBOT_KERNEL_ROOT}/list.c ${ROBOT_KERNEL_ROOT}/queue.c
-        ${ROBOT_KERNEL_ROOT}/stream_buffer.c ${ROBOT_KERNEL_ROOT}/tasks.c
-        ${ROBOT_KERNEL_ROOT}/timers.c ${ROBOT_KERNEL_ROOT}/portable/MemMang/heap_4.c
-        ${CMAKE_SOURCE_DIR}/Simulation/Robot/host_static_memory.c)
-    target_link_libraries(robot_freertos_kernel PUBLIC robot_freertos_config
-        freertos_kernel_include freertos_kernel_port)
     set(ROBOT_FW ${CMAKE_SOURCE_DIR}/Firmware/STM32H745)
     set(ROBOT_SM ${ROBOT_FW}/CM7/Application/StateMachine)
     file(GLOB ROBOT_STATES CONFIGURE_DEPENDS ${ROBOT_SM}/States/*.c)

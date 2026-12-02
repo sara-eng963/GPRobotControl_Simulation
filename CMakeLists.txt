@@ -238,6 +238,21 @@ set(FREERTOS_PORT GCC_POSIX CACHE STRING "")
 set(FREERTOS_HEAP "4" CACHE STRING "")
 add_subdirectory(../FreeRTOS-Kernel FreeRTOS-Kernel)
 
+# Production-source host tests and simulation use the same static IPC
+# allocation configuration, including when SIL Kit is disabled.
+get_target_property(ROBOT_KERNEL_ROOT freertos_kernel SOURCE_DIR)
+add_library(robot_freertos_config INTERFACE)
+target_link_libraries(robot_freertos_config INTERFACE freertos_config)
+target_compile_definitions(robot_freertos_config INTERFACE ROBOT_FREERTOS_STATIC=1)
+add_library(robot_freertos_kernel STATIC
+    ${ROBOT_KERNEL_ROOT}/croutine.c ${ROBOT_KERNEL_ROOT}/event_groups.c
+    ${ROBOT_KERNEL_ROOT}/list.c ${ROBOT_KERNEL_ROOT}/queue.c
+    ${ROBOT_KERNEL_ROOT}/stream_buffer.c ${ROBOT_KERNEL_ROOT}/tasks.c
+    ${ROBOT_KERNEL_ROOT}/timers.c ${ROBOT_KERNEL_ROOT}/portable/MemMang/heap_4.c
+    ${CMAKE_SOURCE_DIR}/Simulation/Robot/host_static_memory.c)
+target_link_libraries(robot_freertos_kernel PUBLIC robot_freertos_config
+    freertos_kernel_include freertos_kernel_port)
+
 # Unmodified robot algorithms and kinematics.
 add_subdirectory(ControlCore)
 
@@ -265,18 +280,11 @@ set(CANOPEN_LEAF_SOURCES
 add_library(canopen_stack STATIC
     Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.c
     ${CANOPEN_LEAF_SOURCES})
-# Temporary compatibility for the two remaining desktop Supervisor consumers.
-# Do not link both coordinator variants into the same executable.
-add_library(legacy_canopen_stack STATIC
-    CANComm/CANopen/canopen_master.c
-    ${CANOPEN_LEAF_SOURCES})
-foreach(stack IN ITEMS canopen_stack legacy_canopen_stack)
-    target_compile_features(${stack} PUBLIC c_std_11)
-    target_include_directories(${stack} PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/CANComm
-        ${CMAKE_CURRENT_SOURCE_DIR}/CANComm/CANopen)
-    target_link_libraries(${stack} PUBLIC avatar_drives)
-endforeach()
+target_compile_features(canopen_stack PUBLIC c_std_11)
+target_include_directories(canopen_stack PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/CANComm
+    ${CMAKE_CURRENT_SOURCE_DIR}/CANComm/CANopen)
+target_link_libraries(canopen_stack PUBLIC avatar_drives)
 
 # Raylib-based user interfaces, unchanged source/dependency lists.
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -343,36 +351,36 @@ target_include_directories(state_machine_test PRIVATE
 target_link_libraries(state_machine_test PRIVATE control_core m)
 add_test(NAME state_machine_test COMMAND state_machine_test)
 
-# The object target catches supervisor type/linkage errors in host builds;
-# SIL Kit's dedicated simulator source list is intentionally not rewritten.
+# Production Supervisor compile check, independent of SIL Kit.
 add_library(supervisor_task_compile_check OBJECT
-    StateMachine/supervisor_task.c
-    StateMachine/supervisor_io.c
-    StateMachine/States/state_path_execution.c
+    Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task.c
+    Firmware/STM32H745/CM7/Application/StateMachine/supervisor_io.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.c
     ServoDrive/JointDrive/canopen_joint_drive_port.c
     ServoDrive/JointDrive/canopen_drive_commissioning_port.c
-    StateMachine/States/state_paused.c
-    StateMachine/States/state_fault.c
-    StateMachine/States/state_emergency_stop.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_paused.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_fault.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_emergency_stop.c
 )
 target_compile_features(supervisor_task_compile_check PRIVATE c_std_11)
+target_compile_definitions(supervisor_task_compile_check PRIVATE IPC_FREERTOS_BACKEND=1 IPC_POSIX_TEST=1)
 target_compile_options(supervisor_task_compile_check PRIVATE
     -Werror=incompatible-pointer-types
 )
 target_include_directories(supervisor_task_compile_check PRIVATE
-    StateMachine
-    StateMachine/States
+    Firmware/STM32H745/CM7/Application/StateMachine
+    Firmware/STM32H745/CM7/Application/StateMachine/States
+    Firmware/STM32H745/Common/Inc
     CANComm
     CANComm/CANopen
     ServoDrive/CiA402
     ServoDrive/AvatarM
 )
 target_link_libraries(supervisor_task_compile_check PRIVATE
-    freertos_kernel
-    freertos_config
+    robot_freertos_kernel
+    robot_freertos_config
     control_core
-    legacy_canopen_stack
-    intercore_ipc
+    canopen_stack
 )
 
 # The simulator retains its existing SIL Kit, HMI, and virtual-drive wiring.
