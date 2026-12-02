@@ -2,7 +2,8 @@
 
 **Historical reference:** this guide describes the retired legacy runtime
 at commit `ca0af1a`. Commands below that name the old executable or test
-are not current. Use the [unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md)
+are not current. The removed legacy sources and fixtures remain available
+at [the pre-retirement revision](https://github.com/sara-eng963/GPRobotControl_Simulation/tree/ca0af1ad0b1ce5e8d3f7b2c92462f0fb6e98aac5). Use the [unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md)
 for production-source operation.
 
 ## Data path

@@ -25,7 +25,7 @@ current board before applying any settings.
 
 ## Superseded tools and migration notes
 
-- [Historical staging and release scripts](../Tests/historical/README.md)
+- [Retired staging and release scripts](https://github.com/sara-eng963/GPRobotControl_Simulation/tree/a70d69c573547b122943e0f652654fe019f38c9d/Firmware/Tests/historical) (Git history; do not run on the current tree)
 - [Previous migration README](README_migration_v4.md)
 - [Previous W25Q FIFO notes](README_w25q_fifo_fix.md)
 - [Earlier HMI/simulator change record](../../docs/HMI_SIMULATOR_CHANGES.md)

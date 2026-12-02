@@ -9,8 +9,8 @@ import time
 
 if len(sys.argv) != 5:
     raise SystemExit(
-        "usage: test_supervisor_silkit_sequence.py "
-        "<sil-kit-registry> <motor-bank> <supervisor>"
+        "usage: test_supervisor_silkit_flash_worker_faults.py "
+        "<sil-kit-registry> <motor-bank> <robot-simulation> <cancel|program_fail>"
     )
 
 TEST_MODE = sys.argv[4]

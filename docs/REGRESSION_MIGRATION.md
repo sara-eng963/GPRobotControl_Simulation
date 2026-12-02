@@ -413,3 +413,17 @@ feedback-watchdog fault is retained as historical evidence; one clean
 pass does not demonstrate hard real-time determinism. The superseded
 same-session fault recovery behavior is not claimed as verified. The
 existing enum-range warning was recorded earlier, not corrected here.
+
+## C07 — retire obsolete delivery and staging tools
+
+Local evidence at a70d69c: complete incremental build PASS and all three
+remaining launcher/Windows MATLAB/verification contract tests PASS (11.47 s).
+The obsolete installer and its sole dedicated test registration were removed.
+The local tracked-file reference scan reported only documentation and usage
+strings for the 29 historical files and five retired full-runtime fixtures.
+Remove those 34 files; preserve their contents at a70d69c in Git history.
+The retained flash worker fixture had a misleading usage string; correct it
+without changing its assertions. Current hardware verification instructions
+now use the unified gate. Historical reports retain their original context.
+No active functional test registration, production implementation, or ARM
+build graph is changed by C07.2. Regression verification pending.

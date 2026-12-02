@@ -33,8 +33,10 @@ units link to repository sources; forwarding headers use their single
 declarations. The three math differences were only explicit C11 const casts
 already present in the host implementation. Host APIs were not renamed.
 
-Twenty-eight old staging/acceptance tools are preserved byte-for-byte in
-Tests/historical. Historical milestone documents are marked as superseded.
+Twenty-eight old staging/acceptance tools were originally preserved byte-for-byte
+in Tests/historical; C07 retired that directory from the active checkout.
+[Recover the historical tools from Git history](https://github.com/sara-eng963/GPRobotControl_Simulation/tree/a70d69c573547b122943e0f652654fe019f38c9d/Firmware/Tests/historical).
+Historical milestone documents are marked as superseded.
 The pre-existing local README and prior FIFO README were preserved in History.
 Ignored migration candidates, archives, patches and unrelated tools remain.
 

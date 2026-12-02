@@ -279,25 +279,24 @@ Do **not** invent numeric limits. For each item, the team must derive a specific
 
 ## 13. Reproducible pre-hardware regression gate
 
-From WSL in the repository, this **source-only** set is available now (each command must report its own result). These checks are NOT replacements for physical test gates:
+Use the current checked-in ZIT6 project, not the retired staging workflow.
+Before physical commissioning, run the current software gates documented in
+[the firmware README](README.md) and the [unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md).
+
+From WSL at the repository root, with the required dependencies installed:
 
 ~~~bash
-cd ~/freertos-pc-test
-git switch sara/can-replacement
-git pull --ff-only origin sara/can-replacement
-
-bash Firmware/Tests/check_shared_layout.sh
-bash Firmware/Tests/check_sram4_linkers.sh
-bash Firmware/Tests/check_production_shared_objects.sh
-bash Firmware/Tests/check_intercore_startup_compile.sh
-bash Firmware/Tests/check_intercore_notifications.sh
-bash Firmware/Tests/check_m4_application_ipc.sh
-bash Firmware/Tests/check_m7_application_integration.sh
-bash Firmware/Tests/check_m7_application_staging.sh
-bash Firmware/Tests/check_fdcan_hal_adapter_mock.sh
+./scripts/run_robot_simulation.sh --verify
 ~~~
 
-The **check_fdcan_board_disabled.sh** test applies **only while FDCAN is intentionally ungenerated**; once FDCAN is enabled in the saved .ioc it should be replaced by a real HAL-enabled build gate, **not made to pass by disabling the hardware again**. Continue independent STM32CubeIDE Clean → Build of both cores and verify ELF sections/symbols. For timing and CAN host regressions, use the existing **scripts/run_timing_benchmark.sh** and **scripts/run_full_can_silkit_simulation.sh** where applicable; inspect their flags and use the correct required SIL Kit environment. Host simulation does not validate actual transceiver, FDCAN or board scheduling.
+The verifier includes all registered host and Renode regressions and P05
+acceptance, including ARM builds and integration checks. Follow the firmware
+README for independent target builds and source checks when needed. The old
+inactive-FDCAN and source-copy staging checks apply only to the historical
+project, not the current HAL-enabled ZIT6 tree. Never disable physical CAN or
+weaken the fail-closed gates merely to satisfy an obsolete test. Software
+verification does not validate actual transceiver behavior or board timing.
+
 
 ## 14. Reusable field-test report template
 
