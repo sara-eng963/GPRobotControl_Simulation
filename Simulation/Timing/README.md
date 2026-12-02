@@ -1,5 +1,23 @@
 # Issue 5 — Measured host timing (not STM32 WCET)
 
+## Current production-only benchmark
+
+Run `bash scripts/run_timing_benchmark.sh --no-plots` from the repository
+root. The benchmark now runs robot_production_silkit_sequence against
+the production-source runtime with NOR storage, plus optional
+`--include-faults` storage-fault cases or `--path-only --path-runs=N`.
+The default output directory is build/robot-simulation/timing-benchmark-production.
+The older --flash-only flag is an alias for the production run.
+No RAM-versus-NOR comparison or specific old trace source availability is
+claimed. These are host measurements, not STM32 timing evidence.
+
+## Historical Issue 5 experiment (before C04.2a)
+
+The following original instructions and interpretations are retained as
+historical context at commit ca0af1a. Old filenames, branch switches,
+baseline comparisons, and trace-source descriptions below do not describe
+the current production benchmark.
+
 The PC SIL Kit controller can record event-level timing into an opt-in CSV
 with a monotonic, microsecond-resolution POSIX clock. Measured loops do not
 write files or wait for the logger. Each source has a dedicated single-producer/

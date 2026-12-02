@@ -37,14 +37,14 @@ For setup, smoke tests, verification, logs and troubleshooting, see the
 | [HandGuiding](HandGuiding) | F/T transport and processing, admittance and command gating |
 | [Intercore](Intercore) | Canonical IPC, validation, HMI lifecycle and trajectory storage/streaming services; host path adapter |
 | [Firmware/STM32H745](Firmware/STM32H745) | Authoritative STM32 target: CM7 application, CM4 services, shared target IPC, board and vendor code |
-| [Simulation](Simulation) | Unified host runtime, legacy host regressions, virtual drives, F/T and storage models, Renode |
+| [Simulation](Simulation) | Production-source host runtime, virtual drives, F/T and storage models, Renode |
 | [HMI](HMI) / [MATLAB](MATLAB) | Operator applications and visualization |
 | [scripts](scripts) / [Firmware/Tests](Firmware/Tests) | Launchers, analysis, builds and regression tools |
 
 The unified `robot_simulation` target builds production CM7 Supervisor,
 CANopen and state sources together with target IPC/storage services and
-host-specific adapters. The older `supervisor_silkit_sim` target and root
-host implementations still serve regression paths. Only the divergent master,
+host-specific adapters. The older full-runtime target has been retired;
+root host implementations still serve independent regression paths. Only the divergent master,
 Boot, PathExecution, Supervisor and PathExecution-dependent adapter remain
 separate; do not copy one variant over the other. Shared CAN, StateMachine
 and Intercore definitions are edited at repository root. Target forwarding
@@ -96,7 +96,7 @@ checked-in tree, not historical patch installers.
 - [Unified simulation](docs/UNIFIED_ROBOT_SIMULATION.md)
 - [Firmware build, ownership and safety boundary](Firmware/README.md)
 - [Source ownership audit and consolidation rules](docs/SOURCE_OWNERSHIP.md)
-- [Simulation and legacy regression paths](Simulation/README.md)
+- [Simulation and regression paths](Simulation/README.md)
 - [Memory benchmarking](docs/MEMORY_BENCHMARK.md)
 - [Trajectory prefetch](Simulation/Storage/PREFETCH_README.md)
 - [W25Q512JV storage](Simulation/Renode/Storage/W25Q512JV_README.md)

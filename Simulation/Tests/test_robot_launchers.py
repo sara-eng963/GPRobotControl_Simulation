@@ -25,7 +25,7 @@ class Launchers(unittest.TestCase):
 import json,os,time
 from pathlib import Path
 name=Path(__file__).name
-if name in ('robot_simulation','supervisor_silkit_sim'):
+if name == 'robot_simulation':
  Path(os.environ['CAPTURE']).write_text(json.dumps(dict(os.environ)))
  print('[SILKIT] Controller connected:',flush=True)
 elif name=='sil-kit-registry': print('SIL Kit Registry listening',flush=True)
@@ -33,7 +33,7 @@ elif name=='avatar_m_silkit_motor_bank': print('AVATAR SIL Kit motor bank ready.
 elif name=='can_live_monitor': print('[CAN MONITOR] ready:',flush=True)
 while True: time.sleep(.1)
 '''
-        for name in ('robot_simulation', 'supervisor_silkit_sim', 'avatar_m_silkit_motor_bank',
+        for name in ('robot_simulation', 'avatar_m_silkit_motor_bank',
                      'can_live_monitor', 'supervisor_panel', 'virtual_ft_gui', 'teaching_sim'):
             p = self.build/name; p.write_text(stub); p.chmod(0o755)
         p = self.sdk/'sil-kit-registry'; p.write_text(stub); p.chmod(0o755)
@@ -51,7 +51,7 @@ while True: time.sleep(.1)
         return subprocess.run(['bash', str(self.root/'scripts'/name), '--no-build', '--duration', '1', *args],
                               env=self.env, text=True, capture_output=True, timeout=25)
 
-    def test_legacy_normal_environment_is_exact(self):
+    def test_direct_normal_environment_is_exact(self):
         result = self.launch(False, '--no-gui')
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         env = json.loads(self.capture.read_text())
@@ -59,8 +59,9 @@ while True: time.sleep(.1)
             self.assertEqual(env[key], '0')
         self.assertNotIn('HEADLESS_FT', env)
         self.assertNotIn('SUPERVISOR_TARGET', env)
+        self.assertTrue(env['SIM_FLASH_IMAGE'].endswith('/qspi-nor.bin'))
 
-    def test_legacy_virtual_ft_environment(self):
+    def test_direct_virtual_ft_environment(self):
         result = self.launch(False, '--virtual-ft')
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         env = json.loads(self.capture.read_text())
@@ -86,6 +87,11 @@ while True: time.sleep(.1)
         result = self.launch(True)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('Independent/manual MATLAB startup', result.stdout)
+
+    def test_direct_rejects_automatic_matlab_startup(self):
+        result = self.launch(False, '--matlab')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(self.capture.exists())
 
     def test_explicit_no_matlab(self):
         result = self.launch(True, '--no-matlab')

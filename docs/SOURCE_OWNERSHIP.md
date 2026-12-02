@@ -22,7 +22,7 @@ individual batch records.
 | Target-specific IPC startup and safety contracts | `Firmware/STM32H745/Common/` |
 | Physical target integration | CM4/CM7 `Core/`, CM7 `Board/`, target Common and CubeIDE metadata |
 | Unified host integration | `Simulation/Robot/` |
-| Legacy host integration | `Simulation/supervisor_silkit_main.c` |
+| Legacy full-runtime integration (retired) | Git history at `ca0af1a`; no active executable |
 | NOR flash protocol and simulation storage | `Simulation/Renode/Storage/` and `Simulation/Storage/`; ownership cleanup deferred |
 | SIL Kit transport and virtual hardware | `CANComm/SILKit/`, `Simulation/AvatarM_CAN/`, `Simulation/Guidance/` |
 
@@ -30,8 +30,9 @@ individual batch records.
 
 - Root [CMake](../CMakeLists.txt) builds portable libraries, root host
   CANopen/StateMachine/Intercore tests and additional simulation targets.
-- [Legacy SIL Kit build](../supervisor_silkit_sim.cmake) compiles the root
-  Supervisor, state machine and CANopen coordinator.
+- [Shared SIL Kit build](../supervisor_silkit_sim.cmake) builds the virtual
+  motor bank, GUI and independent protocol tests; the legacy runtime target
+  and its integration registrations have been retired.
 - [Unified runtime build](../Simulation/Robot/robot_simulation.cmake) compiles
   the target CM7 Supervisor, states, CANopen implementation, target Common IPC
   and trajectory stream, and target validation/playback services; it links

@@ -24,10 +24,7 @@ START_GUI=1
 VIRTUAL_FT=0
 HEADLESS_FT=0
 DURATION=0
-START_MATLAB=0
-MATLAB_PID=""
-SUPERVISOR_TARGET=supervisor_silkit_sim
-if [[ ${ROBOT_UNIFIED_MODE:-0} == 1 ]]; then SUPERVISOR_TARGET=robot_simulation; fi
+SUPERVISOR_TARGET=robot_simulation
 
 usage() {
     cat <<'EOF'
@@ -36,7 +33,7 @@ Usage:
 
 Options:
   --headless   Zero-force startup smoke test only; no GUIs or MATLAB.
-  --matlab     Opt in to supervised Windows MATLAB startup (unified mode).
+  --matlab     Unsupported; open Windows MATLAB manually.
   --no-matlab  Keep independent/manual MATLAB startup (the default).
   --duration N Stop successfully after N seconds (for startup checks).
   --no-build   Skip CMake configure/build.
@@ -57,10 +54,11 @@ EOF
 while (($# > 0)); do
     case "$1" in
         --matlab)
-            START_MATLAB=1
+            echo '[FAIL] Automatic MATLAB startup is disabled in this launcher.' >&2
+            exit 2
             ;;
         --no-matlab)
-            START_MATLAB=0
+            : # Manual MATLAB is always used.
             ;;
         --headless)
             START_GUI=0; HEADLESS_FT=1; VIRTUAL_FT=1
@@ -151,15 +149,6 @@ cleanup() {
     local status=$?
     trap - EXIT INT TERM
 
-    if [[ -n "$MATLAB_PID" ]]; then
-        kill "$MATLAB_PID" 2>/dev/null || true
-        # Allow the helper to close only its owned Windows MATLAB instance.
-        for ((attempt=0; attempt<300; attempt++)); do
-            kill -0 "$MATLAB_PID" 2>/dev/null || break
-            sleep 0.1
-        done
-        wait "$MATLAB_PID" 2>/dev/null || true
-    fi
     if (("${#PIDS[@]}" > 0)); then
         echo
         echo "Stopping simulation..."
@@ -278,20 +267,6 @@ if ((VIRTUAL_FT)); then
 fi
 
 echo
-if [[ ${ROBOT_UNIFIED_MODE:-0} == 1 ]] && ((START_GUI && START_MATLAB)); then
-    if [[ ! ${MATLAB_STARTUP_TIMEOUT:-120} =~ ^[1-9][0-9]*$ ]]; then
-        echo "[FAIL] MATLAB_STARTUP_TIMEOUT must be a positive integer." >&2
-        exit 2
-    fi
-    MATLAB_LOG="$LOG_DIR/windows-matlab-helper.log"
-    : > "$MATLAB_LOG"
-    python3 "$REPO_ROOT/scripts/windows_matlab.py" --repo "$REPO_ROOT" \
-        --output-parent "$LOG_DIR" --timeout "${MATLAB_STARTUP_TIMEOUT:-120}" \
-        >"$MATLAB_LOG" 2>&1 &
-    MATLAB_PID=$!
-    wait_for_log "$MATLAB_LOG" "[MATLAB] ready" \
-        "$(( ${MATLAB_STARTUP_TIMEOUT:-120} + 5 ))" "$MATLAB_PID" "Windows MATLAB"
-fi
 if ((HEADLESS_FT)); then
     echo "[SMOKE ONLY] Zero-force startup; no teaching, validation or replay is verified."
     echo "Use ./scripts/run_robot_simulation.sh --verify for automated integration/regressions."
@@ -361,9 +336,7 @@ if ((HEADLESS_FT)); then
     VFT_GUI_PID=$!
     PIDS+=("$VFT_GUI_PID")
 fi
-if [[ ${ROBOT_UNIFIED_MODE:-0} == 1 ]]; then
-    SUPERVISOR_ENV+=("SIM_FLASH_IMAGE=${SIM_FLASH_IMAGE:-$LOG_DIR/qspi-nor.bin}")
-fi
+SUPERVISOR_ENV+=("SIM_FLASH_IMAGE=${SIM_FLASH_IMAGE:-$LOG_DIR/qspi-nor.bin}")
 env "${SUPERVISOR_ENV[@]}" "$SUPERVISOR_BIN" \
     >"$SUPERVISOR_LOG" 2>&1 &
 SUPERVISOR_PID=$!
@@ -445,11 +418,7 @@ if ((VIRTUAL_FT)); then
 fi
 echo
 echo " MATLAB:"
-if [[ -n "$MATLAB_PID" ]]; then
-    echo "   Windows MATLAB started automatically; helper log: $MATLAB_LOG"
-else
-    echo "   Independent/manual MATLAB startup selected (or headless smoke mode)."
-fi
+echo "   Independent/manual MATLAB startup selected (or headless smoke mode)."
 echo "   Telemetry destination: $MATLAB_IP:5005"
 echo
 echo " Operator event log:"
@@ -522,16 +491,6 @@ while true; do
     # Supervisor that may fault after its source disappears.
     if ((VIRTUAL_FT)); then
         core_entries+=("$VFT_GUI_PID:virtual-ft-gui:$VFT_GUI_LOG")
-    fi
-    if [[ -n "$MATLAB_PID" ]] && ! kill -0 "$MATLAB_PID" 2>/dev/null; then
-        if wait "$MATLAB_PID"; then
-            echo "Windows MATLAB visualizer closed; stopping simulation."
-            MATLAB_PID=""
-            exit 0
-        fi
-        echo "[FAIL] Windows MATLAB stopped with an error; see $MATLAB_LOG" >&2
-        MATLAB_PID=""
-        exit 1
     fi
     for entry in "${core_entries[@]}"
     do

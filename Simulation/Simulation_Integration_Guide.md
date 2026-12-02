@@ -1,8 +1,9 @@
 # SIL Kit Supervisor + HMI integration
 
-This guide documents the retained legacy `supervisor_silkit_sim` regression
-path. For the default production-source simulation, use the
-[unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md).
+**Historical reference:** this guide describes the retired legacy runtime
+at commit `ca0af1a`. Commands below that name the old executable or test
+are not current. Use the [unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md)
+for production-source operation.
 
 ## Data path
 

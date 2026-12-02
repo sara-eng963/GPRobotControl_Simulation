@@ -5,11 +5,12 @@ set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-BUILD_DIR="${BUILD_DIR:-$ROOT/build-can-silkit}"
-LOG_DIR="${TIMING_RESULTS_DIR:-$BUILD_DIR/timing-benchmark}"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build/robot-simulation}"
+LOG_DIR="${TIMING_RESULTS_DIR:-$BUILD_DIR/timing-benchmark-production}"
+SILKIT_ROOT="${SILKIT_ROOT:-$HOME/silkit_test/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc/SilKit}"
 mkdir -p "$LOG_DIR"
 
-# Resume a completed baseline without repeating the 66-second scenario.
+# --flash-only is a compatibility alias: production always uses NOR.
 FLASH_ONLY=0
 PATH_ONLY=0
 INCLUDE_FAULTS=0
@@ -35,12 +36,12 @@ PLOT_ARGS=()
 if ((NO_PLOTS)); then PLOT_ARGS+=(--no-plots); fi
 
 echo "[TIMING] CMake configure"
-cmake -S . -B "$BUILD_DIR"
+cmake -S . -B "$BUILD_DIR" -DENABLE_SILKIT=ON -DSILKIT_ROOT="$SILKIT_ROOT"
 
 echo "[TIMING] Building required binaries"
 cmake --build "$BUILD_DIR" --target \
     host_timing_trace_test \
-    supervisor_silkit_sim \
+    robot_simulation \
     avatar_m_silkit_motor_bank \
     -j "$(nproc)"
 
@@ -59,7 +60,7 @@ run_scenario() {
     HOST_TIMING_CSV="$csv" \
         ctest --test-dir "$BUILD_DIR" \
         -R "^${test}$" \
-        --output-on-failure
+        --output-on-failure --no-tests=error
     if [[ ! -s "$csv" ]]; then
         echo "[FAIL] Scenario produced no timing CSV: $csv" >&2
         exit 1
@@ -72,33 +73,28 @@ run_scenario() {
 }
 
 if ((PATH_ONLY)); then
-    # Preserve legacy single-run filenames. Multi-run results have unique
-    # names; baseline and modified branches must use separate LOG_DIRs.
+    # Distinct production-only output names; never overwrite legacy baseline.
     for ((run = 1; run <= PATH_RUNS; ++run)); do
         if ((PATH_RUNS == 1)); then
             scenario=path_diagnostics
         else
             scenario="path_diagnostics_run${run}"
         fi
-        run_scenario "$scenario" supervisor_silkit_flash_sequence
+        run_scenario "$scenario" robot_production_silkit_sequence
     done
-    echo "[TIMING] $PATH_RUNS complete path run(s). Baseline/flash unchanged."
+    echo "[TIMING] $PATH_RUNS complete production path run(s)."
     exit 0
 fi
 
-if ((!FLASH_ONLY)); then
-    run_scenario baseline supervisor_silkit_sequence
-elif [[ -s "$LOG_DIR/baseline.csv" ]]; then
-    echo "[TIMING] Reusing previous baseline.csv (not rerunning)."
-else
-    echo "[WARN] --flash-only requested but baseline.csv does not exist." >&2
+if ((FLASH_ONLY)); then
+    echo "[TIMING] --flash-only: production always uses NOR."
 fi
-run_scenario flash supervisor_silkit_flash_sequence
+run_scenario production robot_production_silkit_sequence
 
 if ((INCLUDE_FAULTS)); then
-    run_scenario flash_cancel supervisor_silkit_flash_cancel
-    run_scenario flash_program_fail supervisor_silkit_flash_program_fail
+    run_scenario flash_cancel robot_flash_cancel
+    run_scenario flash_program_fail robot_flash_program_fail
 fi
 
-echo "[TIMING] Complete. Compare baseline-analysis and flash-analysis."
+echo "[TIMING] Complete. Host measurements only; no RAM-versus-NOR baseline comparison."
 echo "[TIMING] Results directory: $LOG_DIR"

@@ -8,15 +8,12 @@ and state machine with target IPC/storage services and host adapters. See the
 [unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md) for the current
 setup, manual Windows MATLAB workflow and verification.
 
-## Legacy host simulation and regressions
+## Production-source simulation
 
-The instructions below describe the retained older host target, not the default
-unified runtime. Keep these for regression and protocol testing.
-
-The legacy PC controller simulation is:
+The sole full-controller PC simulation is:
 
 ```
-Simulation/supervisor_silkit_main.c
+Simulation/Robot/robot_runtime.c
 ```
 
 It runs the real FreeRTOS Supervisor and robot state modules through the
@@ -74,7 +71,7 @@ cmake -S . -B build-can-silkit \
   -DSILKIT_ROOT="$HOME/silkit_test/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc/SilKit"
 
 cmake --build build-can-silkit \
-  --target supervisor_silkit_sim avatar_m_silkit_motor_bank supervisor_panel teaching_sim \
+  --target robot_simulation avatar_m_silkit_motor_bank supervisor_panel teaching_sim \
   -j "$(nproc)"
 ```
 
@@ -84,7 +81,7 @@ The complete PC pipeline uses four Linux-side processes plus MATLAB:
 
 1. `sil-kit-registry`
 2. `avatar_m_silkit_motor_bank`
-3. `supervisor_silkit_sim`
+3. `robot_simulation`
 4. `supervisor_panel` and `teaching_sim`
 5. MATLAB `MATLAB/can_robot_visualizer.m`
 
@@ -156,13 +153,14 @@ plots.
 When configured with `ENABLE_SILKIT=ON`, CTest registers:
 
 ```
-supervisor_silkit_sequence
+robot_production_silkit_sequence
 ```
 
 The test launches its own SIL Kit registry, the six-axis AVATAR motor bank and
 the Supervisor, then drives the HMI protocol through startup, Teaching, Path
-Validation, Preview, Production, Pause/Resume, E-stop recovery and fault
-recovery.
+Validation, Preview, Production, Pause/Resume, E-stop containment and restart inhibition. A separate
+robot_production_external_fault test covers external-fault containment.
+Same-session recovery is not demonstrated.
 
 ## MATLAB
 
@@ -193,7 +191,7 @@ and branch `sara/can-system-integration`.
 
 ## One-command interactive virtual F/T hand-guiding (Stage 4F2B)
 
-The legacy full-simulation launcher can run the virtual F/T GUI
+The lower-level full-simulation launcher can run the virtual F/T GUI
 instead of the Cartesian-pose teaching simulator:
 
 ```bash

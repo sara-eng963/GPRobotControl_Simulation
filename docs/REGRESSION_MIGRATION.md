@@ -174,3 +174,26 @@ adds a final evidence check. All seven legacy registrations are retained
 until the targeted verification passes. The strict verifier now requires
 the relevant native, observer and sustained regressions. Runtime validation
 of the additions remains pending.
+
+## C04.2a — retire the redundant full-runtime executable
+
+Local C04.1c evidence at ca0af1a: build PASS; all ten targeted tests
+PASS in 62.31 s, including both observer fault injections, sustained
+dispatch evidence, exact callback/gate audit, zero-runtime and native
+observer/pipeline tests. Together with C04.1a/b, production regressions
+now cover the retained behaviors of all 22 legacy full-runtime
+registrations. Successful same-session recovery is explicitly superseded
+by the current production restart-inhibition contract; it remains an
+unverified functional capability, not a passing recovery result.
+
+Remove the legacy executable, its 22 integration registrations and its
+entry source. Preserve shared motor, panel, GUI, analyzer, F/T and
+protocol fixtures; all original legacy test scripts remain in the tree
+until the remaining consumer audit. The old failing result is retained
+in this document and the pre-retirement commit ca0af1a. Root master,
+Boot, PathExecution and Supervisor still have independent test consumers;
+none are removed here. Both launch entrypoints now select production
+and keep MATLAB manual. Timing runner uses production-only measurements
+in a distinct output directory; old RAM/flash comparisons remain
+historical. No firmware or numerical/safety behavior changed. Full build,
+launcher contracts and production regression verification are pending.
