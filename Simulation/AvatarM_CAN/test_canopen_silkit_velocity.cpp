@@ -70,6 +70,19 @@ struct Fixture {
         bc.network_name="CAN1"; bc.registry_uri=uri; bc.bitrate=1000000;
         if (!silkit_can_backend_create(&backend,&bc)) return false;
         backend_created=true;
+        // Participant creation starts an asynchronous lifecycle. Use the
+        // same readiness barrier as production before the first CAN send.
+        for (std::size_t i=0;i<axes;++i) {
+            if (!silkit_can_backend_wait_ready(&motors[i].backend,3000U)) {
+                std::fprintf(stderr,"Motor %zu CAN controller not ready\n",i+1);
+                return false;
+            }
+        }
+        if (!silkit_can_backend_wait_ready(&backend,3000U)) {
+            std::fprintf(stderr,"Master CAN controller not ready\n");
+            return false;
+        }
+        std::puts("[PASS] All seven SIL Kit CAN controllers ready");
         CanopenMasterConfig cfg{};
         cfg.backend=&backend; cfg.node_count=axes;
         cfg.heartbeat_timeout_ms=2000; cfg.sdo_timeout_ms=100;
@@ -88,7 +101,11 @@ struct Fixture {
         for (auto &motor:motors) {
             for (unsigned n=0;n<32;++n) {
                 auto result=avatar_m_silkit_node_pump_once(&motor);
-                if (result==AVATAR_M_SILKIT_ERROR) return false;
+                if (result==AVATAR_M_SILKIT_ERROR) {
+                    std::fprintf(stderr,"Motor %u receive/response failure at logical ms %u\n",
+                        static_cast<unsigned>(motor.motor.node_id),static_cast<unsigned>(now));
+                    return false;
+                }
                 if (result==AVATAR_M_SILKIT_IDLE) break;
             }
         }
@@ -102,10 +119,17 @@ struct Fixture {
         const auto deadline=std::chrono::steady_clock::now()+3s;
         while (std::chrono::steady_clock::now()<deadline) {
             if (!pump_motors()) return false;
-            if (poll_master && !joint_drive_velocity_poll(&port,now)) return false;
+            if (poll_master && !joint_drive_velocity_poll(&port,now)) {
+                std::fprintf(stderr,"Master poll failed at logical ms %u (SDO state %d, velocity fault %d)\n",
+                    static_cast<unsigned>(now),static_cast<int>(canopen_master_sdo_state(&master)),
+                    static_cast<int>(master.velocity_fault_latched));
+                return false;
+            }
             if (predicate()) return true;
             std::this_thread::sleep_for(1ms);
         }
+        std::fprintf(stderr,"Transport predicate timeout at logical ms %u\n",
+            static_cast<unsigned>(now));
         return false;
     }
 
@@ -123,20 +147,31 @@ struct Fixture {
     }
 
     bool configure() {
-        if (!canopen_master_send_nmt_all(&master,CANOPEN_NMT_RESET_COMMUNICATION)) return false;
+        if (!canopen_master_send_nmt_all(&master,CANOPEN_NMT_RESET_COMMUNICATION)) {
+            std::fprintf(stderr,"NMT Reset Communication send rejected\n");
+            return false;
+        }
         if (!wait([&]{
             for (std::size_t i=0;i<axes;++i)
                 if (!master.heartbeat_timestamp_valid[i] ||
                     master.drives[i].heartbeat_raw!=0) return false;
             return true;
-        })) return false;
+        })) {
+            std::fprintf(stderr,"Missing boot-up heartbeat after NMT Reset Communication\n");
+            return false;
+        }
+        std::puts("[PASS] Six boot-up heartbeats received by production master");
         for (std::size_t i=0;i<axes;++i) {
             for (unsigned step=0;step<6;++step) {
                 if (!canopen_master_begin_velocity_config_step(&master,i,position_period_ms,now) ||
                     !sdo_complete() ||
                     canopen_master_velocity_config_state(&master,i)!=
                         static_cast<CanopenVelocityConfigState>(step+1)) {
-                    std::fprintf(stderr,"Configuration failed axis %zu step %u\n",i+1,step+1);
+                    const auto *reply=canopen_master_sdo_response(&master);
+                    std::fprintf(stderr,"Configuration failed axis %zu step %u (SDO state %d, progress %d, abort 0x%08x)\n",
+                        i+1,step+1,static_cast<int>(canopen_master_sdo_state(&master)),
+                        static_cast<int>(canopen_master_velocity_config_state(&master,i)),
+                        static_cast<unsigned>(reply?reply->abort_code:0U));
                     return false;
                 }
                 canopen_master_sdo_clear(&master);
