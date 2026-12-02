@@ -1,0 +1,220 @@
+# Source ownership audit — C03
+
+Scope: committed cleanup baseline `2ac8bd1`. Local uncommitted Supervisor,
+guidance, simulation build and memory benchmark changes are not included.
+This inventory is not a build or runtime verification result.
+
+## Current ownership
+
+| Responsibility | Source to inspect or edit |
+| --- | --- |
+| Portable kinematics, configuration and trajectories | `ControlCore/`; CM7 links selected root C files |
+| AVATAR M / CiA-402 and joint-drive adapters | `ServoDrive/`; CM7 links selected root C files |
+| Admittance, F/T processing and guidance | `HandGuiding/`; CM7 links selected root C files |
+| Production CANopen coordinator and state machine | `Firmware/STM32H745/CM7/Application/CANComm/` and `StateMachine/` under the same Application directory |
+| Legacy host CANopen and state machine | Root `CANComm/` and `StateMachine/`; retained for host regressions |
+| Target IPC, trajectory wire protocol and safety contracts | `Firmware/STM32H745/Common/` |
+| Target validation and playback storage services | `Firmware/STM32H745/CM7/Application/Intercore/`; CM4 links two worker C units from this location |
+| Host IPC/storage regression services | Root `Intercore/` |
+| Physical target integration | CM4/CM7 `Core/`, CM7 `Board/`, target Common and CubeIDE metadata |
+| Unified host integration | `Simulation/Robot/` |
+| Legacy host integration | `Simulation/supervisor_silkit_main.c` |
+| NOR flash protocol and simulation storage | `Simulation/Renode/Storage/` and `Simulation/Storage/`; ownership cleanup deferred |
+| SIL Kit transport and virtual hardware | `CANComm/SILKit/`, `Simulation/AvatarM_CAN/`, `Simulation/Guidance/` |
+
+## Build consumers
+
+- Root [CMake](../CMakeLists.txt) builds portable libraries, root host
+  CANopen/StateMachine/Intercore tests and additional simulation targets.
+- [Legacy SIL Kit build](../supervisor_silkit_sim.cmake) compiles the root
+  Supervisor, state machine and CANopen coordinator.
+- [Unified runtime build](../Simulation/Robot/robot_simulation.cmake) compiles
+  the target CM7 Supervisor, states, CANopen implementation, target Common IPC
+  and trajectory stream, and target validation/playback services; it links
+  portable libraries and host adapters.
+- [CM7 CubeIDE resources](../Firmware/STM32H745/CM7/.project) link 34 root
+  application C files: 18 ControlCore, 6 ServoDrive and 10 HandGuiding.
+  The [CM7 build configuration](../Firmware/STM32H745/CM7/.cproject) also
+  compiles the local Application, Common, Core and board source graph.
+- [CM4 CubeIDE resources](../Firmware/STM32H745/CM4/.project) link the CM7
+  validation storage bridge and trajectory storage service. CM4 owns physical
+  storage callbacks; this link is not a second editable implementation.
+- [ARM build tool](../Firmware/Tests/build_stm32.py) resolves the CubeIDE
+  resource and include graphs. Do not change one build graph in isolation.
+
+## Audit counts
+
+Same relative path under root and CM4/CM7 Application:
+
+| Domain | Identical blobs | Different blobs (excluding forwarding) | Forwarding headers |
+| --- | ---: | ---: | ---: |
+| CANComm | 7 | 5 | 0 |
+| ControlCore | 0 | 0 | 20 |
+| HandGuiding | 0 | 0 | 1 |
+| ServoDrive | 0 | 0 | 10 |
+| Intercore | 8 | 0 | 0 |
+| StateMachine | 22 | 6 | 3 |
+| Total | 37 | 11 | 34 |
+
+All 34 forwarding headers were read and confirmed to include an existing
+canonical declaration (CM4 state headers forward through CM7 where appropriate).
+They are not redundant implementations. The 34 linked C files are a separate
+count, not included among the 37 physical duplicate blobs.
+
+Of the 11 different non-forwarding files, three CAN headers differ only in
+surrounding whitespace: `canopen_ids.h`, `can_backend.h`, `can_types.h`.
+The remaining eight require semantic comparison before consolidation.
+In particular, the target coordinator and Supervisor include drive permission,
+restart authorization and motion-containment behavior not present in the
+legacy host versions.
+
+A separate Common-to-root comparison finds five additional identical
+Intercore files: `ipc_mailbox.h`, `trajectory_stream.h`,
+`validation_storage_wire.h`, `ipc_mailbox_freertos.c` and
+`trajectory_stream.c`. These are outside the Application counts above.
+The [portable protocol check](../Firmware/Tests/check_portable_protocol.py)
+currently checks exact token parity and executes target protocol fixtures;
+retain this contract.
+
+## Consolidation rules
+
+1. Preserve the 34 existing portable source links and forwarding headers.
+2. Start with leaf headers and portable protocol units only after reviewing
+   their transitive includes, compiling both host and target consumers and
+   updating any verification checks that directly read the old files.
+3. Keep target-local safety policy authoritative. Do not replace target
+   Supervisor, Boot, PathExecution or CANopen master with root host variants.
+4. Identical C text does not guarantee identical compilation: e.g.,
+   target `canopen_sdo.c` includes the neighboring `canopen_ids.h`; target
+   storage sources use target protocol headers through their include graph.
+   A linked C file can change quoted-include resolution.
+5. Preserve the binary IPC, storage and CAN contracts, generated firmware
+   metadata, timing and authorization behavior. Run the affected host and
+   both ARM builds after any consolidation.
+6. Do not delete legacy paths merely because the unified runtime is now
+   preferred; first migrate their regression coverage.
+
+**Disposition:** inventory and source-ownership mapping complete for the
+committed baseline. Source deduplication is intentionally deferred until the
+local development checkpoint is available and the current build/test baseline
+can be executed. No source files have been moved or deleted by C03.
+
+## Application inventory
+
+Paths below are relative to the named Application tree and also identify the
+corresponding root path. Forwarding entries are physical wrappers, not copies.
+
+### CM4/Intercore — identical
+
+- `Intercore/hmi_lifecycle.c`
+- `Intercore/hmi_lifecycle.h`
+
+### CM4/StateMachine — forwarding
+
+- `StateMachine/state_machine_types.h`
+- `StateMachine/supervisor_hmi.h`
+
+### CM7/CANComm — identical
+
+- `CANComm/CANopen/canopen_heartbeat.c`
+- `CANComm/CANopen/canopen_heartbeat.h`
+- `CANComm/CANopen/canopen_nmt.c`
+- `CANComm/CANopen/canopen_nmt.h`
+- `CANComm/CANopen/canopen_objects.h`
+- `CANComm/CANopen/canopen_sdo.c`
+- `CANComm/CANopen/canopen_sdo.h`
+
+### CM7/CANComm — divergent
+
+- `CANComm/CANopen/canopen_ids.h`
+- `CANComm/CANopen/canopen_master.c`
+- `CANComm/CANopen/canopen_master.h`
+- `CANComm/can_backend.h`
+- `CANComm/can_types.h`
+
+### CM7/ControlCore — forwarding
+
+- `ControlCore/Analysis/singularity.h`
+- `ControlCore/Config/robot_config.h`
+- `ControlCore/Kinematics/adls_ik.h`
+- `ControlCore/Kinematics/control_fk.h`
+- `ControlCore/Kinematics/control_jacobian.h`
+- `ControlCore/Kinematics/dh_transform.h`
+- `ControlCore/Math/control_types.h`
+- `ControlCore/Math/math3d.h`
+- `ControlCore/Math/matrix6.h`
+- `ControlCore/Pipeline/single_segment_circular.h`
+- `ControlCore/Pipeline/single_segment_circular_stream.h`
+- `ControlCore/Pipeline/single_segment_line.h`
+- `ControlCore/Pipeline/single_segment_line_stream.h`
+- `ControlCore/Trajectory/arc_length_parameterize.h`
+- `ControlCore/Trajectory/circular_path.h`
+- `ControlCore/Trajectory/generate_line_waypoints.h`
+- `ControlCore/Trajectory/joint_trajectory.h`
+- `ControlCore/Trajectory/quintic_time_scaling.h`
+- `ControlCore/Trajectory/s_curve_profile.h`
+- `ControlCore/Trajectory/s_curve_time_scaling.h`
+
+### CM7/HandGuiding — forwarding
+
+- `HandGuiding/guidance_command_gate.h`
+
+### CM7/Intercore — identical
+
+- `Intercore/trajectory_storage_service.c`
+- `Intercore/trajectory_storage_service.h`
+- `Intercore/trajectory_stream_path_port.c`
+- `Intercore/trajectory_stream_path_port.h`
+- `Intercore/validation_storage_bridge.c`
+- `Intercore/validation_storage_bridge.h`
+
+### CM7/ServoDrive — forwarding
+
+- `ServoDrive/AvatarM/avatar_m_drive.h`
+- `ServoDrive/AvatarM/avatar_m_pdo.h`
+- `ServoDrive/AvatarM/avatar_m_position.h`
+- `ServoDrive/AvatarM/avatar_m_registers.h`
+- `ServoDrive/CiA402/cia402.h`
+- `ServoDrive/CiA402/cia402_objects.h`
+- `ServoDrive/JointDrive/canopen_drive_commissioning_port.h`
+- `ServoDrive/JointDrive/canopen_joint_drive_port.h`
+- `ServoDrive/JointDrive/drive_commissioning_port.h`
+- `ServoDrive/JointDrive/joint_drive_port.h`
+
+### CM7/StateMachine — identical
+
+- `StateMachine/States/state_approach.c`
+- `StateMachine/States/state_approach.h`
+- `StateMachine/States/state_emergency_stop.c`
+- `StateMachine/States/state_emergency_stop.h`
+- `StateMachine/States/state_fault.c`
+- `StateMachine/States/state_fault.h`
+- `StateMachine/States/state_homing.c`
+- `StateMachine/States/state_homing.h`
+- `StateMachine/States/state_idle.c`
+- `StateMachine/States/state_idle.h`
+- `StateMachine/States/state_path_validation.c`
+- `StateMachine/States/state_path_validation.h`
+- `StateMachine/States/state_paused.c`
+- `StateMachine/States/state_paused.h`
+- `StateMachine/States/state_teaching.c`
+- `StateMachine/States/state_teaching.h`
+- `StateMachine/state_machine.c`
+- `StateMachine/state_machine.h`
+- `StateMachine/state_machine_types.h`
+- `StateMachine/supervisor_guidance_dry_run_port.h`
+- `StateMachine/supervisor_io.c`
+- `StateMachine/supervisor_io.h`
+
+### CM7/StateMachine — divergent
+
+- `StateMachine/States/state_boot.c`
+- `StateMachine/States/state_boot.h`
+- `StateMachine/States/state_path_execution.c`
+- `StateMachine/States/state_path_execution.h`
+- `StateMachine/supervisor_task.c`
+- `StateMachine/supervisor_task.h`
+
+### CM7/StateMachine — forwarding
+
+- `StateMachine/supervisor_hmi.h`

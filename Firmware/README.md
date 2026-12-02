@@ -28,7 +28,7 @@ These reports describe their recorded revisions, not new verification of this ch
 CM4 links the two storage worker sources from CM7/Application/Intercore;
 each image compiles its own copy, with one M4 task owning physical callbacks.
 CM7 never calls flash storage in its control loop; unused M4 operations are
-discarded from its ELF. The 25 portable ControlCore/ServoDrive/HandGuiding C
+discarded from its ELF. The 34 portable ControlCore/ServoDrive/HandGuiding C
 units are Eclipse-linked to the repository implementation. Forwarding headers
 preserve include paths without another editable definition.
 The root host API remains separate. Firmware-specific Supervisor, CANopen and

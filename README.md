@@ -93,6 +93,7 @@ checked-in tree, not historical patch installers.
 
 - [Unified simulation](docs/UNIFIED_ROBOT_SIMULATION.md)
 - [Firmware build, ownership and safety boundary](Firmware/README.md)
+- [Source ownership audit and consolidation rules](docs/SOURCE_OWNERSHIP.md)
 - [Simulation and legacy regression paths](Simulation/README.md)
 - [Memory benchmarking](docs/MEMORY_BENCHMARK.md)
 - [Trajectory prefetch](Simulation/Storage/PREFETCH_README.md)
