@@ -539,15 +539,46 @@ static bool udp_event(void *ctx,HmiEvent *event)
  * Samples are decimated to 10 Hz; this is not a 1 ms motion recorder.
  * CSV open/write failure is reported once and never changes robot state.
  */
+#include "host_supervisor_release.h"
 static void trace_state(const SupervisorDiagnostics *s)
 {
     operator_log_outcomes(s);
-    /* First-fault snapshot is captured only by the lower-priority HMI task.
-     * No printf/socket/file operations added to the 2ms M7 control callback. */
+    static uint64_t last_release_report_us;
+    const uint64_t release_report_now=virtual_ft_monotonic_us();
+    if (release_report_now-last_release_report_us>=UINT64_C(1000000)) {
+        last_release_report_us=release_report_now;
+        RobotHostReleaseStats r;
+        robot_host_release_snapshot(&r);
+        fprintf(stderr,"[HOST RELEASE] period_us=%u releases=%llu missed_periods=%llu rephases=%llu "
+            "late_releases=%llu max_gap_us=%llu window_cycles=%llu window_us=%llu "
+            "low_service_streak=%u sustained_low_service=%u\n",
+            r.period_us,(unsigned long long)r.releases,(unsigned long long)r.missed_periods,
+            (unsigned long long)r.rephases,(unsigned long long)r.late_releases,
+            (unsigned long long)r.max_gap_us,(unsigned long long)r.window_cycles,
+            (unsigned long long)r.window_elapsed_us,r.low_service_streak,r.sustained_low_service);
+    }
+    /* Format the callback's immutable first-rejection snapshot here. */
     static RobotStateId previous_diagnostic_state = ROBOT_STATE_COUNT;
     if (s->machine.activeState == ROBOT_STATE_FAULT &&
         previous_diagnostic_state != ROBOT_STATE_FAULT) {
         const uint32_t code = s->machine.activeFaultCode;
+        if ((code & 0xffffU)==0xE018U) {
+            RobotPeerService peer;
+            taskENTER_CRITICAL();peer=robot_peer_service;taskEXIT_CRITICAL();
+            fprintf(stderr,"[CM4 IPC CURRENT] completed_services=%llu statuses=%llu "
+                "last_service_ms=%u last_reply_ms=%u last_challenge=%u "
+                "pending=%u repeated_statuses=%llu send_failures=%llu\n",
+                (unsigned long long)peer.completed_services,(unsigned long long)peer.statuses,
+                peer.last_service_ms,peer.last_reply_ms,peer.last_sent_challenge,
+                peer.pending_challenge,(unsigned long long)peer.repeated_challenges,
+                (unsigned long long)peer.send_failures);
+        }
+        if ((code & 0xffffU)==0xE061U) {
+            RobotGuidanceFirstFailure first;
+            if (robot_guidance_failure_snapshot(&first))
+                robot_guidance_print_failure(stderr,&first);
+            else fprintf(stderr,"[E061 FIRST] no wrapper snapshot available\n");
+        }
         fprintf(stderr, "[FAULT] code=0x%05X (%u), from_state=%u, detail=0x%04X\n",
                 (unsigned)code, (unsigned)code,
                 (unsigned)((code >> 16U) & 0xffU),
@@ -562,12 +593,11 @@ static void trace_state(const SupervisorDiagnostics *s)
             taskENTER_CRITICAL();
             input = virtual_ft_receiver.state;
             guidance_failure = host_guidance_demo.last_failure;
+            const uint64_t arrival_bound_us=virtual_ft_receiver.accepted_arrival_bound_us;
+            const uint64_t now_us=virtual_ft_monotonic_us();
             taskEXIT_CRITICAL();
-            const uint32_t now_us = (uint32_t)(
-                ((uint64_t)xTaskGetTickCount() * UINT64_C(1000000)) /
-                (uint64_t)configTICK_RATE_HZ);
-            const uint32_t input_age_us = input.connected ?
-                now_us - input.received_us : 0U;
+            const uint64_t input_age_us = input.connected && now_us>=arrival_bound_us ?
+                now_us-arrival_bound_us : 0U;
             fprintf(stderr, "[FAULT] last_guidance_failure=%s; "
                     "vft_connected=%u, enabled=%u, latched=%u, reason=%s, "
                     "last_seq=%u, last_input_age_ms=%s",
@@ -581,6 +611,15 @@ static void trace_state(const SupervisorDiagnostics *s)
                 fprintf(stderr, "%.1f", (double)input_age_us / 1000.0);
             fprintf(stderr, " (watchdog=%.1f ms)\n",
                     (double)virtual_ft_receiver.limits.timeout_us / 1000.0);
+            VirtualFtFirstFailure first_input;
+            virtual_ft_receiver_diagnostics(&virtual_ft_receiver,NULL,&first_input);
+            if (first_input.captured)
+                fprintf(stderr,"[VFT FIRST] reason=%s mono_us=%llu age_bound_us=%llu "
+                    "enabled_before=%u sequence_before=%u max_poll_gap_us=%llu\n",
+                    virtual_ft_fault_name(first_input.reason),
+                    (unsigned long long)first_input.check_mono_us,(unsigned long long)first_input.age_us,
+                    first_input.before.enabled,first_input.before.sequence,
+                    (unsigned long long)first_input.rx.max_poll_gap_us);
             if (guidance_failure == HOST_GUIDANCE_FAIL_MAPPER_SINGULARITY ||
                 guidance_failure == HOST_GUIDANCE_FAIL_MAPPER_TRACKING ||
                 guidance_failure == HOST_GUIDANCE_FAIL_MAPPER_JOINT_LIMIT ||

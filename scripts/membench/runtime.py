@@ -11,26 +11,98 @@ COUNTERS = ("xSchedulerRunning", "xTickCount", "xFreeBytesRemaining", "xMinimumE
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
-def parse_words(log, expected):
-    values, pending = {}, None
+# These are logger records, not arbitrary bracketed text. Only the exact benign
+# pause record can be removed from an interrupted protocol token.
+PAUSE_INFO = re.compile(
+    r"^(.*?)\[\d{2}:\d{2}:\d{2}\.\d+\] "
+    r"\[INFO\] memory-benchmark: Machine paused\.[ \t]*$")
+RENODE_LOG_LINE = re.compile(
+    r"^[ \t]*\[\d{2}:\d{2}:\d{2}\.\d+\] "
+    r"\[(?:INFO|WARNING|DEBUG|NOISY)\] .*$")
+RENODE_ERROR = re.compile(
+    r"\[(?:ERROR|FATAL)\]|Error while|There was an error|Could not execute|CPU abort|Aborted", re.I)
+
+
+def _monitor_lines(log):
+    """Rejoin only tokens split by a recognized pause record and its newline.
+
+    Defer a fragment until the next line: a marker may already be complete (the
+    pause was appended to it), or the writer may still be emitting its key.
+    Never join across a new marker/value/footer or an unrelated logger record.
+    No key, value, or completion marker is synthesized here.
+    """
+    fragment = ""
     for line in ANSI.sub("", log).splitlines():
+        pause = PAUSE_INFO.fullmatch(line)
+        if pause:
+            prefix = pause.group(1)
+            if not prefix.strip():
+                continue  # standalone recognized logger record; keep any fragment
+            # A second interrupted token may follow a complete interrupted
+            # marker (or value); preserve that original protocol boundary.
+            token = prefix.lstrip()
+            new_marker_after_value = (fragment.lstrip().startswith("0x") and
+                ("MB_WORD_".startswith(token) or token.startswith("MB_WORD_")))
+            if fragment and (new_marker_after_value or
+                    token.startswith(("MB_WORD", "MB_COMPLETE", "0x")) or
+                    (token == "0" and fragment.lstrip().startswith("MB_WORD_"))):
+                yield fragment
+                fragment = ""
+            candidate = fragment + prefix
+            token = candidate.lstrip()
+            if ("MB_WORD_".startswith(token) or token.startswith("MB_WORD_") or
+                    "0x".startswith(token) or token.startswith("0x")):
+                fragment = candidate
+                continue
+        if fragment:
+            token = line.lstrip()
+            if token.startswith("["):
+                raise BenchmarkError("Unrecognized log interruption in monitor token")
+            if (not token or token.startswith(("MB_WORD", "MB_COMPLETE", "0x"))):
+                yield fragment
+            else:
+                line = fragment + line
+            fragment = ""
+        yield line
+    if fragment:
+        yield fragment  # incomplete fragments must still reach strict validation
+
+
+def parse_words(log, expected):
+    # Inspect the ORIGINAL log before any reconstruction; even benign-looking
+    # interruptions must never conceal an emulator/monitor error.
+    if RENODE_ERROR.search(log):
+        raise BenchmarkError("Renode reported an execution/monitor error")
+    values, pending, complete = {}, None, False
+    for line in _monitor_lines(log):
         marker = re.fullmatch(r"\s*MB_WORD_(\w+)\s*", line)
+        token = line.strip()
+        interrupted_head = token.split("[", 1)[0]
         if marker:
             key = marker.group(1)
-            if pending or key not in expected or key in values:
+            if complete or pending or key not in expected or key in values:
                 raise BenchmarkError(f"Unexpected/duplicate/incomplete monitor marker {key}")
             pending = key
-        elif pending:
-            value = re.fullmatch(r"\s*0x([\da-fA-F]{1,8})\s*", line)
-            if value:
-                values[pending] = int(value.group(1), 16)
-                pending = None
+        elif (token.startswith(("MB_WORD", "B_WORD_")) or
+              (token and "MB_WORD_".startswith(token)) or
+              ("[" in token and interrupted_head and "MB_WORD_".startswith(interrupted_head))):
+            raise BenchmarkError(f"Malformed monitor marker: {token}")
+        elif token.startswith("MB_COMPLETE"):
+            if token != "MB_COMPLETE" or complete or pending:
+                raise BenchmarkError("Malformed/duplicate/premature Renode completion marker")
+            complete = True
+        elif token.startswith("0x"):
+            value = re.fullmatch(r"0x([\da-fA-F]{1,8})", token)
+            if not value or pending is None or complete:
+                raise BenchmarkError(f"Malformed/unexpected monitor value: {token}")
+            values[pending] = int(value.group(1), 16)
+            pending = None
+        elif pending and token and not RENODE_LOG_LINE.fullmatch(line):
+            raise BenchmarkError(f"Malformed monitor response for {pending}: {token}")
     if pending or set(values) != set(expected):
         raise BenchmarkError(f"Incomplete monitor samples: missing {sorted(set(expected)-set(values))}")
-    if not re.search(r"^MB_COMPLETE\s*$", ANSI.sub("", log), re.M):
+    if not complete:
         raise BenchmarkError("Missing Renode completion marker")
-    if re.search(r"\[ERROR\]|Error while|There was an error|Could not execute|CPU abort|Aborted", log, re.I):
-        raise BenchmarkError("Renode reported an execution/monitor error")
     return values
 
 
@@ -103,6 +175,7 @@ def probe(runner, elf, core, renode, out, seconds=0.3, timeout=120, instrumented
     if application:
         helper=out/"run_until.py"
         helper.write_text('''# Renode/IronPython monitor extension; no target instrumentation.
+import sys
 def mc_membench_run_until(address, budget, marker):
     bus = self.Machine["sysbus"]
     address = int(str(address), 0)
@@ -117,8 +190,10 @@ def mc_membench_run_until(address, budget, marker):
         remaining -= step
         if bus.ReadDoubleWord(address + 8) != 0:
             break
-    print 'MB_WORD_' + str(marker)
-    print '0x%08X' % int(round(mc_membench_run_until.elapsed * 1000000))
+    # One stream write reduces logger insertion points; it is not assumed atomic.
+    sys.stdout.write('MB_WORD_%s\\n0x%08X\\n' % (
+        str(marker), int(round(mc_membench_run_until.elapsed * 1000000))))
+    sys.stdout.flush()
 mc_membench_run_until.elapsed = 0.0
 ''')
         script += [f'include @{helper}']
@@ -141,6 +216,13 @@ mc_membench_run_until.elapsed = 0.0
                        f'dump_file 0x{base:08X} {size} "{out / f"ram-{i}.bin"}"']
             if "membench_application" in syms:
                 script += [f'dump_file 0x{syms["membench_application"]["address"]:08X} {syms["membench_application"]["size"]} "{out / f"application-{i}.bin"}"']
+    if instrumented and "membench_phases" in syms:
+        script += [f'dump_file 0x{syms["membench_phases"]["address"]:08X} {syms["membench_phases"]["size"]} "{out / "phases.bin"}"']
+    if instrumented and "membench_stress" in syms:
+        from .stress import WORDS
+        if syms["membench_stress"]["size"]!=WORDS*4:
+            raise BenchmarkError("Unexpected stress evidence symbol size")
+        script += [f'dump_file 0x{syms["membench_stress"]["address"]:08X} {WORDS*4} "{out / "stress.bin"}"']
     script += [f'dump_file 0x38000000 32768 "{out / "shared.bin"}"', 'echo "MB_COMPLETE"']
     resc = out / "run.resc"
     resc.write_text("\n".join(script) + "\n")
@@ -179,6 +261,13 @@ mc_membench_run_until.elapsed = 0.0
     if not result["scheduler_and_ticks_verified"]:
         result["final_location"] = runner.run(["arm-none-eabi-addr2line", "-f", "-e", elf, hex(samples[-1]["pc"])],
                                                out/"final-location.log")[1].splitlines()[1:]
+    if instrumented and "membench_phases" in syms:
+        result["phase_words"]=list(struct.unpack("<404I",(out/"phases.bin").read_bytes()))
+    if instrumented and "membench_stress" in syms:
+        from .stress import WORDS
+        raw=(out/"stress.bin").read_bytes()
+        if len(raw)!=WORDS*4: raise BenchmarkError("Truncated stress evidence dump")
+        result["stress_words"]=list(struct.unpack(f"<{WORDS}I",raw))
     return result
 
 

@@ -58,28 +58,7 @@ static void robot_host_configure(SupervisorTaskConfig *c)
     c->reset_diagnostics.captured=true;
     c->reset_diagnostics.cause=RESET_CAUSE_POWER_ON;
 }
-static void robot_peer_step(void)
-{
-    static bool hello_sent;
-    static uint32_t sequence=1U;
-    if (!hello_sent) {
-        IpcMessage hello={.type=IPC_CM4_HELLO,.sequence=1U,
-            .data={0,RUNTIME_PEER_PROTOCOL_VERSION,1U}};
-        hello.data[0]=robot_session;
-        hello_sent=ipc_m4_send(&robot_ipc,&hello);
-        if (!hello_sent) return;
-    }
-    IpcMessage status;
-    while (ipc_m4_receive(&robot_ipc,&status)) {
-        if (status.type!=IPC_CONTROLLER_STATUS || !status.data[9]) continue;
-        IpcMessage progress={.type=IPC_CM4_PROGRESS,.sequence=++sequence,
-            .timestamp_ms=sim_now_ms(),
-            .data={0,RUNTIME_PEER_PROTOCOL_VERSION,3U,1U,1U,1U,0}};
-        progress.data[0]=robot_session;
-        progress.data[6]=status.data[9];
-        (void)ipc_m4_send(&robot_ipc,&progress);
-    }
-}
+#include "robot_peer_service.inc"
 static bool robot_read_metadata(ValidatedTrajectory *meta,void *ctx)
 {
     QspiNorValidatedStorage *s=ctx;
@@ -152,42 +131,7 @@ static HandGuidingCommandGateState robot_guidance_gate;
 static SupervisorGuidanceDryRunPort robot_observer;
 static int32_t robot_requested_targets[6];
 static bool robot_have_target;
-static bool robot_guidance_tick(void *ctx,const SupervisorGuidanceDryRunCycle *cycle)
-{
-    (void)ctx;
-    int32_t targets[6];
-    bool ok=cycle->motion_permitted && cycle->robot_homed &&
-        cycle->drives_ready && cycle->feedback_healthy && cycle->safety_valid &&
-        !cycle->estop_active && !cycle->protective_stop_active && !cycle->global_fault_active;
-    if (virtual_ft_mode) {
-        SupervisorGuidanceCandidate candidate={0};
-        ok=ok && robot_observer.tick(robot_observer.context,cycle);
-        const bool present=ok && robot_observer.take_candidate(robot_observer.context,&candidate);
-        /* Shared pipeline arms from measured joints on its first successful
-         * tick. That tick intentionally has no motor candidate. */
-        if (ok && !present && !robot_guidance_gate.have_previous) return true;
-        ok=ok && present && hand_guiding_command_gate_validate(&robot_guidance_gate,
-                &diagnostic_gate_limits,cycle,&candidate,targets);
-    } else {
-        if (xQueueReceive(robot_guided_targets,robot_requested_targets,0)==pdPASS) robot_have_target=true;
-        for (unsigned j=0;j<6;j++) {
-            const int32_t actual=cycle->feedback[j].actual_position_units;
-            int64_t step=robot_have_target ? (int64_t)robot_requested_targets[j]-actual : 0;
-            if (step>2000) step=2000;
-            if (step< -2000) step= -2000;
-            targets[j]=actual+(int32_t)step;
-        }
-    }
-    if (!ok || !canopen_master_send_target_cycle(&can_boot_master,targets,6U)) {
-        SupervisorMessage fault={.type=SUPERVISOR_MESSAGE_EVENT};
-        fault.data.event.type=SUPERVISOR_EVENT_FAULT_DETECTED;
-        fault.data.event.faultSeverity=ROBOT_FAULT_SEVERITY_RECOVERABLE;
-        fault.data.event.faultCode=0xE061U;
-        (void)supervisor_task_post(&fault,0);
-        return false;
-    }
-    return true;
-}
+#include "robot_guidance_tick.inc"
 static void robot_guidance_stop(void *ctx)
 {
     (void)ctx;

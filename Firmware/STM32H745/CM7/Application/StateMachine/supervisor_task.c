@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(ROBOT_PRODUCTION_SIMULATION)
+#include "host_supervisor_release.h"
+#endif
+
 #if defined(HOST_TIMING)
 #include "../Simulation/Timing/host_timing_trace.h"
 #define TRACE_BEGIN(source) timing_begin(source)
@@ -1538,7 +1542,9 @@ static bool supervisor_timing_pre_dispatch_check(
 static void supervisor_task_entry(void *argument)
 {
     SupervisorTaskContext *context = argument;
+#if !defined(ROBOT_PRODUCTION_SIMULATION)
     TickType_t last_wake = xTaskGetTickCount();
+#endif
     if (context->config.canopen_master->initialized) {
         /* Initialization is pre-scheduler; bind only from the true owner. */
         const bool owner_bound = canopen_master_bind_runtime_owner(
@@ -1560,6 +1566,14 @@ static void supervisor_task_entry(void *argument)
         for (;;) { vTaskDelay(1U); }
     }
 
+    /* The POSIX host must not repay overdue releases in catch-up bursts.
+     * ARM builds retain their original TIM3/TIM2 and fallback paths. */
+#if defined(ROBOT_PRODUCTION_SIMULATION)
+    RobotHostRelease host_release={0};
+    if (!hardware_timed &&
+        !robot_host_release_init(&host_release,context->config.period_ticks))
+        emit_step_failure(context,0xE003U);
+#endif
     for (;;)
     {
         bool progress_cycle_ok = true;
@@ -1755,7 +1769,12 @@ static void supervisor_task_entry(void *argument)
                 }
             }
         } else {
+#if defined(ROBOT_PRODUCTION_SIMULATION)
+            if (!robot_host_release_wait(&host_release))
+                emit_step_failure(context,0xE003U);
+#else
             vTaskDelayUntil(&last_wake, context->config.period_ticks);
+#endif
         }
         /* Only the actual task's finished cycle can publish. No timer ISR,
          * defaultTask or validation worker may synthesize this checkpoint. */

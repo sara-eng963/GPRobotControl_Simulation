@@ -26,8 +26,8 @@ bool virtual_ft_receiver_init(VirtualFtReceiver *r,
     address.sin_family = AF_INET;
     address.sin_port = htons(VIRTUAL_FT_PORT);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const int timestamping=1;
-    if (setsockopt(r->fd,SOL_SOCKET,SO_TIMESTAMPNS,&timestamping,sizeof(timestamping))!=0 ||
+    r->last_empty_us=virtual_ft_monotonic_us();
+    if (!r->last_empty_us ||
         bind(r->fd, (struct sockaddr *)&address, sizeof(address)) != 0 ||
         fcntl(r->fd, F_SETFL, O_NONBLOCK) != 0) {
         perror("[VFT] bind/nonblocking");
@@ -46,7 +46,8 @@ static void capture(VirtualFtReceiver *r, const VirtualFtState *before,
     if (r->first_failure.captured) return;
     r->first_failure=(VirtualFtFirstFailure){.captured=true,.before=*before,
         .reason=reason,.check_mono_us=now,.cycle_us=cycle,
-        .age_us=(uint32_t)now-before->received_us,.rx=r->diagnostics};
+        .age_us=before->connected && now>=r->accepted_arrival_bound_us ?
+            now-r->accepted_arrival_bound_us : 0,.rx=r->diagnostics};
 }
 
 void virtual_ft_receiver_poll(VirtualFtReceiver *r)
@@ -55,42 +56,37 @@ void virtual_ft_receiver_poll(VirtualFtReceiver *r)
     const uint64_t poll=virtual_ft_monotonic_us();
     taskENTER_CRITICAL();
     VirtualFtRxDiagnostics *d=&r->diagnostics;
-    const uint64_t gap=d->last_poll_us ? poll-d->last_poll_us : 0;
+    const bool poll_time_ok=poll!=0 && (!d->last_poll_us || poll>=d->last_poll_us);
+    const uint64_t gap=poll_time_ok && d->last_poll_us ? poll-d->last_poll_us : 0;
     if (gap>d->max_poll_gap_us) d->max_poll_gap_us=gap;
     d->last_poll_us=poll; ++d->polls;d->last_batch=0;
     taskEXIT_CRITICAL();
     for (unsigned i=0;i<16U;++i) {
         uint8_t packet[VIRTUAL_FT_PACKET_SIZE+1U];
         struct sockaddr_in peer={0};
-        union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(struct timespec))]; } control;
-        struct iovec io={packet,sizeof(packet)};
-        struct msghdr msg={.msg_name=&peer,.msg_namelen=sizeof(peer),
-            .msg_iov=&io,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
-        const ssize_t got=recvmsg(r->fd,&msg,MSG_DONTWAIT);
-        if (got<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) break;
-        struct timespec arrival={0},wall={0};
-        bool stamped=false;
-        if (got>=0 && !(msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)))
-            for (struct cmsghdr *c=CMSG_FIRSTHDR(&msg);c;c=CMSG_NXTHDR(&msg,c))
-                if (c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_TIMESTAMPNS &&
-                    c->cmsg_len>=CMSG_LEN(sizeof(arrival))) {
-                    memcpy(&arrival,CMSG_DATA(c),sizeof(arrival));stamped=true;
-                }
-        /* Timestamp kernel arrival, NOT dequeue. An old buffered nonzero
-         * packet must never become fresh just because polling resumes.
-         * Linux SO_TIMESTAMPNS uses realtime; convert its AGE conservatively
-         * to the local monotonic domain. Backward/inconsistent wall samples
-         * fail closed. No wall-clock value enters the controller pipeline. */
+        socklen_t peer_size=sizeof(peer);
+        const uint64_t before_receive=virtual_ft_monotonic_us();
+        const ssize_t got=recvfrom(r->fd,packet,sizeof(packet),MSG_DONTWAIT,
+            (struct sockaddr *)&peer,&peer_size);
+        const int socket_error=got<0 ? errno : 0;
         const uint64_t now=virtual_ft_monotonic_us();
-        const bool wall_ok=clock_gettime(CLOCK_REALTIME,&wall)==0;
-        const int64_t age_ns=((int64_t)wall.tv_sec-arrival.tv_sec)*INT64_C(1000000000)+wall.tv_nsec-arrival.tv_nsec;
-        const bool time_ok=stamped && wall_ok && now!=0 && age_ns>=0 &&
-            (uint64_t)age_ns/1000U<UINT32_C(0x80000000) && (uint64_t)age_ns/1000U<=now;
-        const uint64_t queue_age=time_ok ? ((uint64_t)age_ns+999U)/1000U : 0;
         taskENTER_CRITICAL();
         const VirtualFtState before=r->state;
+        const bool time_ok=poll_time_ok && before_receive>=poll && now>=before_receive &&
+            r->last_empty_us!=0 && before_receive>=r->last_empty_us;
+        if (got<0 && (socket_error==EAGAIN || socket_error==EWOULDBLOCK) && time_ok) {
+            /* The sample BEFORE the empty receive is a conservative lower
+             * bound: newly queued packets cannot have arrived before it.
+             * Never reset a queued packet's freshness at dequeue time. */
+            r->last_empty_us=before_receive;
+            taskEXIT_CRITICAL();
+            break;
+        }
+        if (got<0 && socket_error==EINTR && time_ok) {
+            taskEXIT_CRITICAL();break;
+        }
         ++d->last_batch;
-        d->last_kernel_age_us=queue_age;
+        d->last_arrival_age_bound_us=time_ok ? now-r->last_empty_us : 0;
         if (got>=12) d->last_packet_sequence=((uint32_t)packet[8]<<24)|((uint32_t)packet[9]<<16)|((uint32_t)packet[10]<<8)|packet[11];
         const bool local=peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK);
         bool accepted=false;
@@ -98,10 +94,15 @@ void virtual_ft_receiver_poll(VirtualFtReceiver *r)
             r->state.fault_latched=true;r->state.fault_reason=VIRTUAL_FT_FAULT_CLOCK;
             r->state.enabled=false;memset(r->state.wrench_base_tcp,0,sizeof(r->state.wrench_base_tcp));
         } else if (time_ok) {
-            accepted=virtual_ft_accept(&r->state,&r->limits,local ? packet : NULL,
-                got>=0 ? (size_t)got : 0,(uint32_t)(now-queue_age));
+            if (got<0) d->last_socket_error=socket_error;
+            /* No CLOCK_REALTIME or kernel realtime ancillary timestamps.
+             * Actual arrival >= last_empty_us, so this timestamp can only
+             * make age OLDER. Backlogs/service outages cannot appear fresh. */
+            accepted=virtual_ft_accept(&r->state,&r->limits,local && got>=0 ? packet : NULL,
+                got>=0 ? (size_t)got : 0,(uint32_t)r->last_empty_us);
         }
         if (accepted) {
+            r->accepted_arrival_bound_us=r->last_empty_us;
             const uint64_t accept_gap=d->last_accept_us ? now-d->last_accept_us : 0;
             if (accept_gap>d->max_accept_gap_us) d->max_accept_gap_us=accept_gap;
             d->last_accept_us=now;++d->accepted;
@@ -130,6 +131,14 @@ bool virtual_ft_receiver_read(VirtualFtReceiver *r,uint32_t cycle_us,double wren
     /* Capture now together with state. The cycle timestamp can precede an
      * input-task preemption/acceptance and must not create a wrapped age. */
     const uint64_t now=virtual_ft_monotonic_us();
+    if (!r->state.fault_latched && r->state.connected && r->state.enabled &&
+        (!now || !r->accepted_arrival_bound_us || now<r->accepted_arrival_bound_us ||
+         now-r->accepted_arrival_bound_us>r->limits.timeout_us)) {
+        r->state.fault_reason=(!now || !r->accepted_arrival_bound_us || now<r->accepted_arrival_bound_us)
+            ? VIRTUAL_FT_FAULT_CLOCK : VIRTUAL_FT_FAULT_TIMEOUT;
+        r->state.fault_latched=true;r->state.enabled=false;
+        memset(r->state.wrench_base_tcp,0,sizeof(r->state.wrench_base_tcp));
+    }
     const bool ok=virtual_ft_read(&r->state,&r->limits,(uint32_t)now,wrench);
     if (!ok) capture(r,&before,r->state.fault_reason,now,cycle_us);
     taskEXIT_CRITICAL();
@@ -140,9 +149,10 @@ bool virtual_ft_receiver_ready(VirtualFtReceiver *r)
 {
     if (!r || r->fd<0) return false;
     taskENTER_CRITICAL();
-    const uint32_t age=(uint32_t)virtual_ft_monotonic_us()-r->state.received_us;
+    const uint64_t now=virtual_ft_monotonic_us();
     bool ready=r->state.connected && r->state.enabled && !r->state.fault_latched &&
-        age<UINT32_C(0x80000000) && age<=r->limits.timeout_us;
+        r->accepted_arrival_bound_us!=0 && now>=r->accepted_arrival_bound_us &&
+        now-r->accepted_arrival_bound_us<=r->limits.timeout_us;
     for (unsigned i=0;i<6;i++) if (r->state.wrench_base_tcp[i]!=0.0) ready=false;
     taskEXIT_CRITICAL();
     return ready;

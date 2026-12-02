@@ -32,8 +32,8 @@ EXPECTED_TASKS = {
 UNVERIFIED = [
     "Native H745 dual-kernel scheduling, CM4 machine-code/FPU stack demand, HSEM wake/IRQ routing, and cache/DMA coherency; CM4 services here are recompiled for Cortex-M7 and share its kernel.",
     "Physical board commissioning, vendor-specific F/T decoder, motor dynamics, collision geometry, stop/retraction timing and welding hardware; deterministic test-only providers supply these interfaces.",
-    "Circular/arc teaching and validation, all possible geometries/IK failures, full 10000-sample artifact capacity, storage power-loss recovery and exhaustive fault interleavings are not exercised by this ARM scenario.",
-    "ARM feedback/heartbeat loss, peer reboot/loss, forged/stale safety evidence, timer deadline violations and recovery after a new boot are unexercised; native regression evidence does not substitute for those ARM paths.",
+    "Only the selected stress profile is exercised in this run; other geometries/IK failures, full commissioned production storage capacity, storage power-loss recovery and exhaustive fault interleavings remain unverified. See the qualification workload matrix for profile-specific evidence.",
+    "Only an explicitly selected and accepted fault image establishes its provider/service-loss policy. Other fault combinations, physical loss/recovery, peer reboot, forged/stale safety evidence, deadlines and recovery after a new boot remain unverified.",
     "Hand-guiding executes the production observation-only pipeline. Production deliberately forbids dispatching its candidate targets; virtual manual movement supplies the taught endpoints.",
     "Hardware TIM2/TIM3 release and deadlines are unverified. Supervisor uses its existing FreeRTOS tick/DelayUntil fallback; simulated time is not hardware timing.",
     "Task fill-pattern watermarks are observed usage, not guaranteed worst-case stack depth; unwritten frames, interrupts/MSP and other future paths remain unbounded.",
@@ -69,7 +69,8 @@ def validate(result):
         raise BenchmarkError("ARM application scheduling/heap initialization unverified")
     if data["completed_mask"] != 0x1FE or data["assertions"] < 1000:
         raise BenchmarkError("Missing asserted ARM application workload coverage")
-    wanted = {"validations":2, "playbacks":3, "storage_commits":2,
+    repetitions=result.get("repetitions",2)
+    wanted = {"validations":repetitions, "playbacks":repetitions+1, "storage_commits":repetitions,
               "max_validation_queue":64, "max_trajectory_ring":512, "max_ft_ring":512,
               "max_program_segments":32, "max_supervisor_queue":32, "max_raw_geometry":512,
               "ft_fault_verified":1, "restart_denied":1}
@@ -79,7 +80,7 @@ def validate(result):
     for name in ("ft_frames", "guidance_ok_cycles", "safe_output_calls", "peer_progress_sequence"):
         if not data[name]:
             raise BenchmarkError(f"No observed ARM work: {name}")
-    if data["validated_samples"] < 1024 or data["storage_writes"] != data["validated_samples"]:
+    if data["validated_samples"] < 512*repetitions or data["storage_writes"] != data["validated_samples"]:
         raise BenchmarkError("Validation/storage sample evidence mismatch")
     if data["playback_samples"] + data["skipped_playback_samples"] != data["expected_playback_samples"]:
         raise BenchmarkError("Playback actual consumption/skip accounting mismatch")
@@ -119,26 +120,43 @@ def validate_negative(result):
     result["validation"]="PASS"
 
 
-def execute(runner, production, renode, out, seconds=60, timeout=600, publish=None):
+def execute(runner, production, renode, out, seconds=60, timeout=600, publish=None, stress_profile="baseline", repetitions=2, storage_samples=None):
     from pathlib import Path
     from .variants import build
     from .static import analyze, aggregate
     from .runtime import probe
+    from .stress import configuration, decode as decode_stress, validate_agreement, validate_fault, summarize_runs, FAULTS
+    expected=configuration(stress_profile,repetitions,storage_samples)
+    storage_samples=expected["storage_samples"]
     c=production[0]
     print("[APPLICATION] Build real ARM tasks with deterministic providers", flush=True)
-    v=build(runner,Path(c["elf"]).parent,"CM7",out/"build",application=True)
+    v=build(runner,Path(c["elf"]).parent,"CM7",out/"build",application=True,stress_profile=stress_profile,
+            repetitions=repetitions,storage_samples=storage_samples)
     image=analyze(runner,Path(v["elf"]),"CM7",out/"audit")
     print(f"[APPLICATION] Run asserted workloads ({seconds:g} simulated seconds maximum)",flush=True)
     result=probe(runner,Path(v["elf"]),"CM7",renode,out/"run",seconds=seconds,timeout=timeout,instrumented=True)
-    result.update(variant=v, image=image, static=aggregate([image]), topology="CM7 single kernel; CM4 services recompiled and relocated")
+    result.update(stress_profile=stress_profile, repetitions=repetitions,storage_samples=storage_samples, variant=v, image=image, static=aggregate([image]), topology="CM7 single kernel; CM4 services recompiled and relocated")
     if publish:
         publish(result)
     # Retain partial evidence even if acceptance fails.
     import json
     def retain():
+        result["runtime_stress_summary"]=summarize_runs(result)
         (out/"application-results.json").write_text(json.dumps(result,indent=2)+"\n")
     try:
+        from .phases import summarize, attribution
+        result["phase_memory"]=summarize(result["phase_words"],result["samples"][-1]["tasks"],result["samples"][-1]["heap_arena_bytes"])
+        result["memory_attribution"]=attribution(image,result["samples"][-1],v)
         validate(result)
+        result["stress"]=decode_stress(result.get("stress_words",[]),result["samples"][-1]["tasks"],
+            result["samples"][-1]["heap_arena_bytes"],expected)
+        validate_agreement(result["stress"],result["application"],result["samples"][-1])
+        if any(r["checkpoints"]==0 for r in result["phase_memory"]["rows"]):
+            raise BenchmarkError("Application completed without all ten memory checkpoint categories")
+    except BenchmarkError:
+        result["validation"]="FAIL"
+        result["classification"]="ARM_APPLICATION_EVIDENCE_REJECTED"
+        raise
     finally:
         app=result.get("application", {})
         if app.get("failure_caller_pc"):
@@ -152,6 +170,29 @@ def execute(runner, production, renode, out, seconds=60, timeout=600, publish=No
     result["negative_test"]=negative
     try:
         validate_negative(negative)
+        negative["phase_memory"]=summarize(negative["phase_words"],negative["samples"][-1]["tasks"],negative["samples"][-1]["heap_arena_bytes"])
+    except BenchmarkError:
+        negative["validation"]="FAIL"
+        raise
     finally:
         retain()
+    if stress_profile in FAULTS:
+        mode=FAULTS[stress_profile]
+        fv=build(runner,Path(c["elf"]).parent,"CM7",out/"fault-build",application=True,
+            stress_profile=stress_profile,repetitions=repetitions,storage_samples=storage_samples,fault_mode=mode)
+        fi=analyze(runner,Path(fv["elf"]),"CM7",out/"fault-audit")
+        fault=probe(runner,Path(fv["elf"]),"CM7",renode,out/"fault-run",seconds=seconds,timeout=timeout,instrumented=True)
+        fault.update(variant=fv,image=fi,stress_profile=stress_profile)
+        result["fault_test"]=fault
+        try:
+            fault["phase_memory"]=summarize(fault["phase_words"],fault["samples"][-1]["tasks"],fault["samples"][-1]["heap_arena_bytes"])
+            fault["memory_attribution"]=attribution(fi,fault["samples"][-1],fv)
+            validate_fault(fault,expected,mode)
+        except BenchmarkError:
+            fault["validation"]="FAIL"
+            fault["classification"]="ARM_FAULT_EVIDENCE_REJECTED"
+            raise
+        finally:
+            retain()
+    retain()
     return result

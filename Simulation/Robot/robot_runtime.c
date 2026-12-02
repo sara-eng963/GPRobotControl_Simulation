@@ -220,8 +220,16 @@ static bool sim_apply_guided_joint_vector(
     return xQueueOverwrite(robot_guided_targets,targets)==pdPASS;
 }
 
-/* Flash/backend callbacks are called ONLY from this M4-role task.
- * Never run this function from Supervisor's 500 Hz control loop. */
+/* Physical CM4 also separates bounded IPC service from NOR/trajectory IO. */
+static void cm4_ipc_service_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        robot_peer_step();
+        vTaskDelay(1);
+    }
+}
+/* Flash/backend callbacks remain owned ONLY by this lower-priority role. */
 static void flash_storage_worker_task(void *arg)
 {
     (void)arg;
@@ -237,7 +245,6 @@ static void flash_storage_worker_task(void *arg)
         if (active) timing_begin(TIMING_FLASH);
         const bool result = validation_m4_step(&flash_validation_worker);
         (void)playback_m4_step(&robot_playback);
-        robot_peer_step();
         if (active) timing_end(TIMING_FLASH, result);
         vTaskDelay(1);
     }
@@ -249,6 +256,9 @@ static bool host_flash_begin(void *ctx)
     return qspi_nor_validated_storage_begin(ctx);
 }
 
+/* Host-only regression injection. No firmware target reads this setting. */
+static int host_flash_test_mode;
+static bool host_flash_test_fired;
 static bool host_flash_commit(const ValidatedTrajectory *metadata, void *ctx)
 {
     QspiNorValidatedStorage *storage=(QspiNorValidatedStorage *)ctx;
@@ -268,6 +278,10 @@ static bool host_flash_commit(const ValidatedTrajectory *metadata, void *ctx)
     *storage=recovered;
     const char *image_path=getenv("SIM_FLASH_IMAGE");
     if (image_path && *image_path) {
+        if (host_flash_test_mode==3 && !host_flash_test_fired) {
+            host_flash_test_fired=true;
+            vTaskDelay(pdMS_TO_TICKS(80));
+        }
         static char temporary[4096]; /* CM4 worker owns checkpoint IO. */
         if (snprintf(temporary,sizeof(temporary),"%s.tmp.%ld",image_path,(long)getpid()) >= (int)sizeof(temporary)) return false;
         FILE *image=fopen(temporary,"wb");
@@ -297,8 +311,6 @@ static void host_flash_abort(void *ctx)
 
 /* Host-only fault injection; the FlashM4 task owns all flash callbacks.
  * No STM32 firmware or CANopen configuration uses these switches. */
-static int host_flash_test_mode;
-static bool host_flash_test_fired;
 static bool host_flash_test_command(void *ctx, uint8_t op, uint32_t addr,
                                     const uint8_t *tx, size_t nt,
                                     uint8_t *rx, size_t nr)
@@ -327,7 +339,8 @@ static bool host_flash_initialize(void)
     /* Tests only: one-shot error/delay. Normal runs retain strict NOR model. */
     const char *test_mode = getenv("SIM_FLASH_TEST_MODE");
     host_flash_test_mode = test_mode != NULL && strcmp(test_mode,"cancel")==0
-        ? 1 : (test_mode != NULL && strcmp(test_mode,"program_fail")==0 ? 2 : 0);
+        ? 1 : (test_mode != NULL && strcmp(test_mode,"program_fail")==0 ? 2 :
+        (test_mode != NULL && strcmp(test_mode,"checkpoint_delay")==0 ? 3 : 0));
     host_flash_test_fired = false;
     host_flash_image=malloc(ROBOT_FLASH_BYTES);
     if (!host_flash_image) return false;
@@ -804,6 +817,11 @@ static bool configure_silkit_can(void)
         return false;
     }
 
+    /* Forward every frame unchanged; record only this owner's guidance
+     * dispatch attempts. Diagnostics have no authority over the backend. */
+    robot_guidance_upstream_send=silkit_backend.send;
+    silkit_backend.send=robot_guidance_audited_send;
+
     const CanopenMasterConfig config =
     {
         .backend = &silkit_backend,
@@ -975,6 +993,13 @@ static bool start_system(void)
         fprintf(stderr, "[STARTUP] SimInputs allocation failed; "
                 "heap remaining=%zu bytes\n",
                 (size_t)xPortGetFreeHeapSize());
+        return false;
+    }
+    /* Model physical CM4 ownership: IPC service has its own completed work
+     * checkpoint; slow NOR/checkpoint IO is not IPC service progress. Only
+     * this task writes CM4->CM7 progress. It never acknowledges flash commit. */
+    if (xTaskCreate(cm4_ipc_service_task,"Cm4Ipc",1024,NULL,3,NULL)!=pdPASS) {
+        fprintf(stderr,"[STARTUP] CM4 IPC service allocation failed\n");
         return false;
     }
     if (host_flash_mode &&

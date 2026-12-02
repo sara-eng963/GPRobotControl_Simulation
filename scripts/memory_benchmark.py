@@ -27,6 +27,8 @@ from membench.runtime import probe, validate_diagnostic
 from membench.workloads import execute as execute_workloads
 from membench.report import render, render_detailed
 from membench.application import execute as execute_application
+from membench.qualification import build as qualify, markdown as qualification_markdown, policy
+from membench.stress import PROFILES, configuration as stress_configuration
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,17 +41,27 @@ def arguments():
     parser.add_argument("--seconds", type=float, default=0.6, help="Total simulated duration per ARM run (default 0.6)")
     parser.add_argument("--timeout", type=int, default=120, help="Wall timeout per Renode process")
     parser.add_argument("--static-only", action="store_true", help="Fresh builds/audit/tests only; no runtime/workload acceptance")
+    parser.add_argument("--stress-profile", choices=PROFILES, default="baseline", help="Isolated ARM provider/scenario profile; unverified until executed")
     parser.add_argument("--application-only", action="store_true", help="Fresh builds/audit and ARM application workloads/negative test; skip startup diagnostics and native fixtures")
     parser.add_argument("--application-seconds", type=float, default=60, help="Simulated duration for asserted application workloads (default 60)")
     parser.add_argument("--application-timeout", type=int, default=600, help="Wall timeout per application Renode process (default 600s)")
     parser.add_argument("--require-full-runtime", action="store_true", help="Exit 2 unless full production ARM workload coverage is verified")
+    parser.add_argument("--memory-policy", type=Path, help="JSON byte margins and optional Flash allowances; assumptions, not measurements")
+    parser.add_argument("--candidate-map", type=Path, help="JSON physical memory map; checks current placement and declared access contracts only")
+    parser.add_argument("--repetitions", type=int, default=2, help="Asserted teaching/validation/commit/playback/reset cycles (2..32)")
+    parser.add_argument("--storage-samples", type=int, help="Virtual two-slot capacity; default 20000 for capacity profile, otherwise 10000; production board capacity remains unspecified")
     args = parser.parse_args()
+    try:
+        stress=stress_configuration(args.stress_profile,args.repetitions,args.storage_samples)
+        args.storage_samples=stress["storage_samples"]
+    except BenchmarkError as exc:
+        parser.error(str(exc))
     if not 0.15 <= args.seconds <= 10 or args.timeout <= 0:
         parser.error("--seconds must be 0.15..10 and --timeout must be positive")
     if args.static_only and args.application_only:
         parser.error("--static-only and --application-only are mutually exclusive")
-    if not 1 <= args.application_seconds <= 180 or args.application_timeout <= 0:
-        parser.error("--application-seconds must be 1..180 and --application-timeout must be positive")
+    if not 1 <= args.application_seconds <= 900 or args.application_timeout <= 0:
+        parser.error("--application-seconds must be 1..900 and --application-timeout must be positive")
     args.repo = args.repo.expanduser().resolve()
     args.renode = args.renode.expanduser().resolve()
     if args.repo != ROOT:
@@ -59,7 +71,10 @@ def arguments():
 
 def write_reports(out, data, runner):
     runner.save_commands()
-    (out/"report.md").write_text(render(data))
+    summary=qualification_markdown(data.get("qualification",{}))
+    (out/"engineering.md").write_text(summary)
+    (out/"report.md").write_text(render(data)+"\n"+qualification_markdown(
+        data.get("qualification",{}),include_runtime_stress=False))
     (out/"diagnostics.md").write_text(render_detailed(data))
     artifacts = {str(p.relative_to(out)):sha256(p) for p in sorted(out.rglob("*"))
                  if p.is_file() and p.name not in {"artifacts.json", "results.json", "report.md"}}
@@ -81,9 +96,20 @@ def main():
                 invocation=sys.argv, parameters=dict(seconds=args.seconds, timeout=args.timeout,
                     static_only=args.static_only, application_only=args.application_only,
                     application_seconds=args.application_seconds, application_timeout=args.application_timeout,
-                    require_full_runtime=args.require_full_runtime))
+                    require_full_runtime=args.require_full_runtime, stress_profile=args.stress_profile,
+                    repetitions=args.repetitions,storage_samples=args.storage_samples))
     code = 1
+    memory_policy={}
+    candidate=None
     try:
+        data["qualification_inputs"]={}
+        for key,path in (("policy",args.memory_policy),("candidate",args.candidate_map)):
+            if path is not None:
+                path=path.expanduser().resolve()
+                value=json.loads(path.read_text())
+                data["qualification_inputs"][key]=dict(path=str(path),sha256=sha256(path),value=value)
+                if key=="policy": memory_policy=policy(value)
+                else: candidate=value
         required = ["arm-none-eabi-gcc", "arm-none-eabi-nm", "arm-none-eabi-objdump", "arm-none-eabi-addr2line", "git"]
         if not args.static_only and not args.application_only:
             required += ["cc", "cmake", "ctest", "make", "bash", "timeout", "arm-none-eabi-objcopy"]
@@ -94,7 +120,7 @@ def main():
             raise BenchmarkError(f"Renode executable missing: {args.renode}")
         data["identity"] = identity(runner)
         print(f"[OUTPUT] {out}", flush=True)
-        _, regression = runner.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_memory_benchmark.py", "-v"],
+        _, regression = runner.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_memory*.py", "-v"],
                                     out/"regression.log")
         match = re.search(r"Ran (\d+) tests?", regression)
         if not match or int(match.group(1)) == 0:
@@ -160,7 +186,8 @@ def main():
                 validate_diagnostic(r, negative=True)
             data["application_runtime"] = execute_application(runner,data["production"],args.renode,
                 out/"application",args.application_seconds,args.application_timeout,
-                publish=lambda result:data.update(application_runtime=result))
+                publish=lambda result:data.update(application_runtime=result), stress_profile=args.stress_profile,
+                repetitions=args.repetitions,storage_samples=args.storage_samples)
             if not args.application_only:
                 data["workloads"] = execute_workloads(runner, args.renode, out/"workloads")
             failed = [w["name"] for w in data["workloads"] if w["status"] != "PASS"]
@@ -189,6 +216,17 @@ def main():
         (out/"exception.log").write_text(traceback.format_exc())
         print(f"[FAIL] {exc}; see {out/'exception.log'}", file=sys.stderr, flush=True)
     finally:
+        try:
+            data["qualification"]=qualify(data,memory_policy,candidate)
+            if data["qualification"].get("candidate",{}).get("failures"):
+                data["errors"].append("Candidate incompatible with current fixed layout/access assumptions; see engineering.md")
+                data["outcome"]="FAILED"
+                code=1
+        except (BenchmarkError,ValueError,TypeError,KeyError) as exc:
+            data["qualification"]=dict(status="UNVERIFIED",reason=str(exc))
+            data["errors"].append("Qualification input/audit failed: "+str(exc))
+            data["outcome"]="FAILED"
+            code=1
         data["exit_code"] = code
         write_reports(out, data, runner)
         print(f"[RESULT] {data['outcome']}; full production runtime {data['full_runtime_status']}", flush=True)

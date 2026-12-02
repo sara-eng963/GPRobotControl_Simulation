@@ -37,6 +37,9 @@ typedef enum {
     TIMING_GUIDANCE_OBSERVER,
     /* Gate + six RPDO/SYNC dispatch (M7 host owner only). */
     TIMING_GUIDANCE_DISPATCH,
+    TIMING_HOST_RELEASE_GAP,
+    TIMING_HOST_MISSED_PERIODS,
+    TIMING_HOST_LOW_SERVICE,
     TIMING_SOURCE_COUNT
 } TimingSource;
 

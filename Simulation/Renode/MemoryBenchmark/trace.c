@@ -4,6 +4,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdint.h>
+#include "phase_memory.h"
+#include <limits.h>
 
 #define MAX_TASKS 32U
 typedef struct {
@@ -18,6 +20,35 @@ typedef struct {
 _Static_assert(sizeof(TaskRecord) == 40, "Trace wire layout");
 _Static_assert(sizeof(Trace) == 1312, "Trace wire size");
 volatile Trace membench_trace = { .magic = 0x4D424E43, .version = 1 };
+/* Wire: 4 header words followed by ten 40-word records. A phase record
+ * stores count, tick, current free, lifetime minimum free, sampled minimum free,
+ * task count, malloc failures, creation failures and 32 cumulative HWM words.
+ * Fixed storage is instrumentation overhead in allocated SRAM, not production demand. */
+volatile uint32_t membench_phases[4 + MP_COUNT * 40] = {0x50484D42, 1, MP_COUNT, 32};
+void membench_checkpoint(unsigned phase)
+{
+    if (phase >= MP_COUNT) return;
+    taskENTER_CRITICAL();
+    volatile uint32_t *r=&membench_phases[4 + phase*40];
+    const uint32_t free_now=xPortGetFreeHeapSize();
+    const uint32_t first=r[0]==0;
+    if (first) for (unsigned i=0;i<32;i++) r[8+i]=UINT32_MAX;
+    r[1]=xTaskGetTickCount(); r[2]=free_now;
+    r[3]=xPortGetMinimumEverFreeHeapSize();
+    if (first || free_now<r[4]) r[4]=free_now;
+    r[5]=uxTaskGetNumberOfTasks();
+    r[6]=membench_trace.malloc_failures; r[7]=membench_trace.creation_failures;
+    for (unsigned i=0;i<membench_trace.count;i++) {
+        if (!membench_trace.tasks[i].active) continue;
+        const uint8_t *base=(const uint8_t *)membench_trace.tasks[i].stack;
+        unsigned n=0, size=membench_trace.tasks[i].bytes;
+        while (n<size && base[n]==0xA5) ++n;
+        const uint32_t words=n/sizeof(StackType_t);
+        if (first || words<r[8+i]) r[8+i]=words;
+    }
+    ++r[0];
+    taskEXIT_CRITICAL();
+}
 extern void membench_application_switch(void) __attribute__((weak));
 
 void membench_create(void *tcb, void *stack, unsigned bytes, const char *name, unsigned allocation)

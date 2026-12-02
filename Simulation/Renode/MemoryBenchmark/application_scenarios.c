@@ -6,11 +6,24 @@
 static StaticTask_t scenario_tcb, peer_tcb;
 static StackType_t scenario_stack[4096], peer_stack[512];
 static SupervisorDiagnostics diagnostics;
+static TaskHandle_t peer_handle;
+static void expected_fault(unsigned mode);
 
 static void inspect(void)
 {
+    mb_stress_observe();
     MB_ASSERT(supervisor_task_get_diagnostics(&diagnostics));
     const uint32_t state=diagnostics.machine.activeState;
+    static TickType_t last_memory_tick;
+    if (xTaskGetTickCount()-last_memory_tick>=25) {
+        unsigned p=membench_application[MB_PHASE];
+        unsigned slot=p==MB_STARTUP ? (state==ROBOT_STATE_HOMING ? MP_IDLE : MP_STARTUP) :
+            p==MB_IDLE ? MP_IDLE : p==MB_TEACHING ? MP_TEACH :
+            p==MB_VALIDATION ? MP_VALIDATE : p==MB_PLAYBACK ? MP_PLAYBACK :
+            p==MB_CAPACITY ? MP_CAPACITY : p==MB_FAULTS ? MP_FAULT : MP_PAUSE;
+        membench_checkpoint(slot);
+        last_memory_tick=xTaskGetTickCount();
+    }
     if (membench_application[MB_LAST_STATE]!=state) ++membench_application[MB_TRANSITIONS];
     membench_application[MB_LAST_STATE]=state;
     membench_application[MB_LAST_BOOT_PHASE]=diagnostics.boot.phase;
@@ -27,6 +40,11 @@ static void inspect(void)
 }
 static void phase(unsigned id)
 {
+    unsigned previous=membench_application[MB_PHASE];
+    if (previous) membench_checkpoint(previous==MB_STARTUP ? MP_STARTUP :
+        previous==MB_IDLE ? MP_IDLE : previous==MB_TEACHING ? MP_TEACH :
+        previous==MB_VALIDATION ? MP_VALIDATE : previous==MB_PLAYBACK ? MP_PLAYBACK :
+        previous==MB_CAPACITY ? MP_CAPACITY : previous==MB_FAULTS ? MP_FAULT : MP_PAUSE);
     membench_application[MB_PHASE]=id;
     membench_application[MB_PHASE_TICK]=xTaskGetTickCount();
 }
@@ -89,18 +107,21 @@ static void playback(bool production, bool pause)
     MB_ASSERT(mb_cache_first_sample());
     hmi(production ? SUP_HMI_START_REPLAY : SUP_HMI_VALIDATE_PREVIEW);
     wait_state(ROBOT_STATE_PATH_EXECUTION,5000);
+    if (MEMBENCH_FAULT_MODE==MF_FEEDBACK) expected_fault(MF_FEEDBACK);
     if (pause) {
         vTaskDelay(30);
         hmi(SUP_HMI_PAUSE);
         wait_state(ROBOT_STATE_PAUSED,100);
+        membench_checkpoint(MP_PAUSE);
         vTaskDelay(20);
         hmi(SUP_HMI_RESUME);
         wait_state(ROBOT_STATE_PATH_EXECUTION,100);
+        membench_checkpoint(MP_PAUSE);
     }
     const TickType_t start=xTaskGetTickCount();
     while (diagnostics.machine.activeState!=ROBOT_STATE_IDLE) {
         vTaskDelay(2); inspect();
-        MB_ASSERT(xTaskGetTickCount()-start<10000);
+        MB_ASSERT(xTaskGetTickCount()-start<(uint32_t)(mb_artifact.sample_count*2U+60000U));
         MB_ASSERT(diagnostics.machine.activeState!=ROBOT_STATE_FAULT);
     }
     MB_ASSERT(diagnostics.machine.validatedTrajectoryAvailable);
@@ -118,7 +139,8 @@ void mb_scenario(void *unused)
     MB_ASSERT(application_validation_service_start());
     MB_ASSERT(application_ipc_service_initialize());
     MB_ASSERT(application_ft_service_start());
-    MB_ASSERT(xTaskCreateStatic(peer,"M4IPC",512,NULL,5,peer_stack,&peer_tcb));
+    peer_handle=xTaskCreateStatic(peer,"M4IPC",512,NULL,5,peer_stack,&peer_tcb);
+    MB_ASSERT(peer_handle);
     MB_ASSERT(supervisor_task_init(&mb_config));
     MB_ASSERT(supervisor_task_start(9));
     const TickType_t start=xTaskGetTickCount();
@@ -140,21 +162,48 @@ void mb_scenario(void *unused)
     pass(MB_IDLE);
     membench_application[MB_HEAP_AT_START]=xPortGetFreeHeapSize();
     membench_application[MB_TASK_COUNT]=uxTaskGetNumberOfTasks();
+    if (MEMBENCH_FAULT_MODE==MF_HEARTBEAT || MEMBENCH_FAULT_MODE==MF_IPC)
+        expected_fault(MEMBENCH_FAULT_MODE);
     unsigned endpoint=0;
-    for (unsigned round=0;round<2;round++) {
+    for (unsigned round=0;round<MEMBENCH_REPETITIONS;round++) {
+        mb_stress_cycle_begin(round);
         phase(MB_TEACHING);
+#if defined(MEMBENCH_STRESS_ARC)
+        hmi(SUP_HMI_ARC);
+        wait_state(ROBOT_STATE_TEACHING,100);
+        mb_set_manual_pose(0); vTaskDelay(20); hmi(SUP_HMI_RECORD); wait_points(1);
+        mb_set_manual_pose(1); vTaskDelay(20); hmi(SUP_HMI_RECORD); wait_points(2);
+        mb_set_manual_pose(2); vTaskDelay(20); hmi(SUP_HMI_RECORD); wait_points(3);
+        endpoint=0;
+#else
         teach_segment(&endpoint);
+#endif
         MB_ASSERT(diagnostics.segment_count==1);
         vTaskDelay(60); inspect();
         MB_ASSERT(membench_application[MB_FT_FRAMES]>0);
         MB_ASSERT(diagnostics.guidance_dry_run_ok_cycles>0);
         pass(MB_TEACHING);
+        if (MEMBENCH_FAULT_MODE==MF_FT_TIMEOUT) expected_fault(MF_FT_TIMEOUT);
         phase(MB_VALIDATION);
+        if (MEMBENCH_FAULT_MODE==MF_STORAGE_WRITE) mb_arm_fault(MF_STORAGE_WRITE);
         hmi(SUP_HMI_VALIDATE_PREVIEW);
-        wait_state(ROBOT_STATE_IDLE,15000);
+        wait_state(ROBOT_STATE_IDLE,MEMBENCH_STORAGE_SAMPLES*4U+60000U);
+        if (MEMBENCH_FAULT_MODE==MF_STORAGE_WRITE) {
+            MB_ASSERT(diagnostics.validation.report.result==PV_RESULT_INVALID);
+            MB_ASSERT(diagnostics.validation.report.error==PV_ERR_STORAGE);
+            MB_ASSERT(!diagnostics.machine.validatedTrajectoryAvailable);
+            MB_ASSERT(membench_application[MB_STORAGE_WRITES]==64 && membench_application[MB_STORAGE_COMMITS]==0);
+            mb_fault_finish(ROBOT_STATE_IDLE,PV_ERR_STORAGE);
+        }
         MB_ASSERT(diagnostics.machine.validatedTrajectoryAvailable);
         MB_ASSERT(diagnostics.validation.report.result==PV_RESULT_VALID);
         MB_ASSERT(mb_artifact.sample_count>=TRAJECTORY_CAPACITY);
+#if defined(MEMBENCH_STRESS_LONG_LINE)
+        MB_ASSERT(mb_artifact.sample_count>=8500 && mb_artifact.sample_count<=10000);
+#endif
+#if defined(MEMBENCH_STRESS_CAPACITY)
+        MB_ASSERT(mb_artifact.sample_count>=MEMBENCH_STORAGE_SAMPLES-512U && mb_artifact.sample_count<=MEMBENCH_STORAGE_SAMPLES);
+#endif
         ++membench_application[MB_VALIDATIONS];
         membench_application[MB_VALIDATED_SAMPLES]+=mb_artifact.sample_count;
         pass(MB_VALIDATION);
@@ -162,9 +211,11 @@ void mb_scenario(void *unused)
         playback(false,round==0);
         if (round==0) playback(true,false);
         pass(MB_PLAYBACK);
+        const uint32_t cycle_samples=mb_artifact.sample_count;
         hmi(SUP_HMI_RESET);
         MB_ASSERT(!diagnostics.machine.validatedTrajectoryAvailable);
-        membench_application[round==0 ? MB_HEAP_AFTER_FIRST : MB_HEAP_AFTER_SECOND]=xPortGetFreeHeapSize();
+        if (round<2) membench_application[round==0 ? MB_HEAP_AFTER_FIRST : MB_HEAP_AFTER_SECOND]=xPortGetFreeHeapSize();
+        mb_stress_cycle_end(round,cycle_samples);
         MB_ASSERT(xPortGetFreeHeapSize()==membench_application[MB_HEAP_AT_START]);
     }
     phase(MB_TRANSITIONS_PHASE);
@@ -218,15 +269,61 @@ void mb_scenario(void *unused)
     MB_ASSERT(diagnostics.machine.activeState==ROBOT_STATE_EMERGENCY_STOP);
     MB_ASSERT(membench_application[MB_CAN_TARGETS]==stopped);
     pass(MB_FAULTS);
+    membench_checkpoint(MP_FAULT);
+    mb_stress_guards();
     membench_application[MB_STATUS]=1;
     for (;;) vTaskDelay(100);
 }
+/* Each image injects one provider/service loss; no private Supervisor mutation. */
+static void expected_fault(unsigned mode)
+{
+    const uint32_t rejected=diagnostics.guidance_dry_run_rejected_cycles;
+    const uint32_t timeouts=membench_stress[MS_FT_TIMEOUTS];
+    mb_arm_fault(mode);
+    if(mode==MF_IPC) vTaskSuspend(peer_handle); /* this service only, not a core crash */
+    const TickType_t start=xTaskGetTickCount();
+    if(mode==MF_FT_TIMEOUT) {
+        vTaskDelay(30); inspect();
+        FtSensorSample sample;
+        MB_ASSERT(!application_ft_service_read(NULL,&sample));
+        MB_ASSERT(membench_stress[MS_FT_TIMEOUTS]>timeouts);
+        MB_ASSERT(diagnostics.guidance_dry_run_rejected_cycles>rejected);
+        /* Observation-only guidance rejects stale samples; no global fault is
+         * promised by this production service. Verify the actual policy. */
+        MB_ASSERT(diagnostics.machine.activeState==ROBOT_STATE_TEACHING);
+        MB_ASSERT(diagnostics.machine.activeFaultCode==0);
+        mb_fault_finish(ROBOT_STATE_TEACHING,0);
+    }
+    do {
+        vTaskDelay(2); inspect();
+        MB_ASSERT(xTaskGetTickCount()-start<3000);
+        MB_ASSERT(diagnostics.machine.activeState!=ROBOT_STATE_EMERGENCY_STOP);
+    } while(diagnostics.machine.activeState!=ROBOT_STATE_FAULT);
+    const uint32_t detail=diagnostics.machine.activeFaultCode & 0xFFFFU;
+    if(mode==MF_HEARTBEAT) MB_ASSERT(detail==0xE111U || detail==0xE0B1U);
+    else if(mode==MF_IPC) MB_ASSERT(detail==0xE018U);
+    else {
+        MB_ASSERT(mode==MF_FEEDBACK);
+        MB_ASSERT(diagnostics.execution.error==PATH_EXEC_ERR_CYCLIC_FEEDBACK);
+        MB_ASSERT(detail==PATH_EXEC_ERR_CYCLIC_FEEDBACK);
+    }
+    vTaskDelay(20); inspect();
+    MB_ASSERT(membench_application[MB_SAFE_OUTPUT_CALLS]>0);
+    const uint32_t stopped=membench_application[MB_CAN_TARGETS];
+    MB_ASSERT(supervisor_task_post_hmi(SUP_HMI_RESUME,0));
+    vTaskDelay(20); inspect();
+    MB_ASSERT(diagnostics.machine.activeState==ROBOT_STATE_FAULT);
+    MB_ASSERT(membench_application[MB_CAN_TARGETS]==stopped);
+    membench_application[MB_RESTART_DENIED]=1;
+    mb_fault_finish(ROBOT_STATE_FAULT,diagnostics.machine.activeFaultCode);
+}
+
 void membench_application_start(void)
 {
     /* Test device bytes are outside MCU SRAM. Add a single explicit MPU region
      * for this virtual NOR backing store; preserve all production MPU regions. */
     MPU_Region_InitTypeDef region={.Enable=MPU_REGION_ENABLE,.Number=MPU_REGION_NUMBER2,
-        .BaseAddress=0x90000000,.Size=MPU_REGION_SIZE_512KB,.AccessPermission=MPU_REGION_FULL_ACCESS,
+        .BaseAddress=0x90000000,.Size=MPU_REGION_SIZE_64MB,.AccessPermission=MPU_REGION_FULL_ACCESS,
         .DisableExec=MPU_INSTRUCTION_ACCESS_DISABLE,.TypeExtField=MPU_TEX_LEVEL1};
     HAL_MPU_Disable();
     HAL_MPU_ConfigRegion(&region);

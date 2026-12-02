@@ -388,7 +388,11 @@ if not passed:
 
 if "AVATAR SIL Kit motor bank ready" not in motor_text:
     raise SystemExit("FAIL: motor bank not ready")
-if supervisor_text.count("[FLASH_SIM] committed+recovered") != 1:
+# Both native host compositions log only AFTER durable commit/readback.
+# Counting both markers still rejects zero commits or any duplicate commit.
+commits = sum(supervisor_text.count(marker) for marker in
+              ("[FLASH_SIM] committed+recovered", "[ROBOT_FLASH] committed+reloaded"))
+if commits != 1:
     raise SystemExit("FAIL: expected exactly one successful recovered flash commit")
 required = ("[FLASH_TEST] delayed erase entered" if TEST_MODE == "cancel"
             else "[FLASH_TEST] injected page-program transport failure")

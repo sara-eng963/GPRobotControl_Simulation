@@ -13,7 +13,15 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def build(runner, production: Path, core: str, out: Path, negative=False, application=False, application_negative=False):
+def build(runner, production: Path, core: str, out: Path, negative=False, application=False, application_negative=False, stress_profile="baseline", repetitions=2, storage_samples=None, fault_mode=0):
+    if application:
+        from .stress import configuration
+        stress=configuration(stress_profile,repetitions,storage_samples)
+        storage_samples=stress["storage_samples"]
+        if type(fault_mode) is not int or not 0<=fault_mode<=5:
+            raise BenchmarkError("Unknown fault image mode")
+    elif fault_mode:
+        raise BenchmarkError("Fault mode requires application firmware")
     if application_negative and not application:
         raise BenchmarkError("Application reader failure requires an application image")
     out.mkdir(parents=True, exist_ok=True)
@@ -50,6 +58,7 @@ def build(runner, production: Path, core: str, out: Path, negative=False, applic
         body=body[:setup]+"  membench_application_start();\n\n"+body[loop:]
         text=text[:start]+"void membench_application_start(void);\n"+body+text[end:]
         changes.append("Isolated application composition: actual CM7/CM4 service tasks on one CM7 FreeRTOS kernel; deterministic hardware providers")
+        changes.append(f"Benchmark-only cycle/occupancy evidence; {repetitions} cycles; {storage_samples} external samples/slot; fault mode {fault_mode}; existing 64MiB virtual NOR map exposed only in test MPU region")
         if application_negative:
             changes.append("Negative application image injects storage read failure at the board reader boundary")
     patched = out / "main.c"
@@ -97,7 +106,7 @@ def build(runner, production: Path, core: str, out: Path, negative=False, applic
     compile_jobs.append(template)
     extras = [extra]
     if application:
-        extra_sources = [support/"application_providers.c", support/"application_scenarios.c",
+        extra_sources = [support/"application_providers.c", support/"application_scenarios.c", support/"stress_memory.c",
             fw/"CM4/Core/Src/application_ipc_service.c", fw/"CM4/Core/Src/application_validation_service.c",
             fw/"CM4/Application/Intercore/hmi_lifecycle.c",
             runner.repo/"ControlCore/Config/robot_config.c",
@@ -111,6 +120,9 @@ def build(runner, production: Path, core: str, out: Path, negative=False, applic
             command[command.index("-c")+1]=str(src)
             command[command.index("-o")+1]=str(obj)
             command += ["-I"+str(fw/p) for p in ("CM4/Core/Inc", "CM4/Application/Intercore", "CM7/Application/StateMachine")]
+            command += [f"-DMEMBENCH_REPETITIONS={repetitions}", f"-DMEMBENCH_STORAGE_SAMPLES={storage_samples}", f"-DMEMBENCH_FAULT_MODE={fault_mode}"]
+            if stress_profile in {"long-line","arc","ik","capacity","overlap"}:
+                command.append("-DMEMBENCH_STRESS_"+stress_profile.upper().replace("-","_")+"=1")
             if application_negative:
                 command.append("-DMEMBENCH_INJECT_READ_FAILURE=1")
             compile_jobs.append(command)
@@ -137,12 +149,12 @@ def build(runner, production: Path, core: str, out: Path, negative=False, applic
     link += [str(p) for p in extras]+["-Wl,--wrap=xTaskCreate", "-Wl,--wrap=xTaskCreateStatic"]
     if application:
         link += ["-Wl,--wrap="+n for n in ("ft_uart2_dma_start", "ft_uart2_dma_service", "ft_uart2_dma_stop",
-            "generate_line_waypoints", "trajectory_m7_take", "trajectory_m7_skip", "_sbrk")]
+            "state_path_validation_step", "generate_line_waypoints", "generate_arc_waypoints", "trajectory_m7_take", "trajectory_m7_skip", "single_line_stream_next", "single_circular_stream_next", "_sbrk")]
     runner.run(link, out / "link.log")
     sources=[dict(source=c[c.index("-c")+1], source_sha256=sha256(Path(c[c.index("-c")+1])),
                   object=c[c.index("-o")+1]) for c in compile_jobs]
     return dict(elf=str(elf), elf_sha256=sha256(elf), core=core, production=False,
                 changes=changes, instrumentation="bounded task creation/switch/allocation trace; no TCB layout change",
                 original_main_sha256=sha256(source), generated_main_sha256=sha256(patched),
-                negative=negative, application=application, application_negative=application_negative,
+                stress_profile=stress_profile, repetitions=repetitions, storage_samples=storage_samples, fault_mode=fault_mode, negative=negative, application=application, application_negative=application_negative,
                 compiled_sources=sources)

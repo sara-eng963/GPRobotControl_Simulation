@@ -131,6 +131,13 @@ def render(data):
         f"Capacity observations: validation queue **{a.get('max_validation_queue',0)}/64**, trajectory ring **{a.get('max_trajectory_ring',0)}/512**, F/T ring **{a.get('max_ft_ring',0)}/512**, taught segments **{a.get('max_program_segments',0)}/32**, Supervisor queue **{a.get('max_supervisor_queue',0)}/32**, raw geometry **{a.get('max_raw_geometry',0)}/512**.",
         f"Free heap before operations / after first cycle / after second cycle: **{a.get('heap_at_start_bytes')} / {a.get('heap_after_first_cycle_bytes')} / {a.get('heap_after_second_cycle_bytes')} B**.",
         "Fault assertions cover queue overload, rejected restart, overflow of the actual FT_RX ring and E-stop precedence. A separate ARM image must fail when the storage reader is deliberately failed; it cannot count as a successful workload run.", ""]
+    if r.get("phase_memory"):
+        from .phases import markdown
+        lines += [markdown(r["phase_memory"]), "## SRAM attribution (subsets are not additive)", "", "| Category | Bytes |", "|---|---:|"]
+        attribution=r.get("memory_attribution",{})
+        for key in ("required_production_entry_static_stack_bytes", "test_task_static_stack_bytes", "freertos_heap_arena_bytes", "shared_allocated_sections_bytes", "virtual_device_nonstack_bytes", "test_harness_nonstack_bytes", "other_unattributed_sections_bytes"):
+            lines.append(f"| {key} | {attribution.get(key,'unmeasured')} |")
+        lines += ["", attribution.get("measurement_note",""), ""]
     negative=r.get("negative_test", {})
     lines.append(f"ARM reader-failure negative test: **{negative.get('validation', 'UNVERIFIED')}** ({negative.get('classification', 'not executed')}).")
     tests=data.get("regression_tests_executed",0)
@@ -144,4 +151,7 @@ def render(data):
     for limitation in r.get("unverified", []):
         lines.append("- "+limitation)
     lines += ["", "No minimum replacement MCU or guaranteed worst-case memory is inferred. `--require-full-runtime` remains nonzero while the original topology and unexercised paths remain unverified.", ""]
+    if r.get("runtime_stress_summary"):
+        from .stress import markdown as stress_markdown
+        lines.append(stress_markdown(r["runtime_stress_summary"]))
     return "\n".join(lines)

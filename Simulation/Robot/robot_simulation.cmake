@@ -34,6 +34,8 @@ if(ENABLE_SILKIT)
     file(GLOB ROBOT_STATES CONFIGURE_DEPENDS ${ROBOT_SM}/States/*.c)
     add_executable(robot_simulation
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_runtime.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_guidance_audit.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Robot/host_supervisor_release.c
         ${ROBOT_SM}/supervisor_task.c ${ROBOT_SM}/supervisor_io.c
         ${ROBOT_SM}/state_machine.c ${ROBOT_STATES}
         ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_master.c
@@ -55,6 +57,7 @@ if(ENABLE_SILKIT)
         ${CMAKE_SOURCE_DIR}/Simulation/Renode/Storage/w25q512jv_flash.c
         ${CMAKE_SOURCE_DIR}/Simulation/Renode/Storage/qspi_nor_validated_storage.c)
     target_include_directories(robot_simulation PRIVATE
+        ${CMAKE_SOURCE_DIR}/Simulation/Robot
         ${ROBOT_SM} ${ROBOT_SM}/States ${ROBOT_FW}/Common/Inc
         ${ROBOT_FW}/CM7/Application/Intercore)
     target_compile_definitions(robot_simulation PRIVATE
@@ -76,4 +79,68 @@ if(ENABLE_SILKIT)
         ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
         $<TARGET_FILE:robot_simulation>)
     set_tests_properties(robot_production_virtual_ft PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE)
+
+    add_executable(test_robot_guidance_audit
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_guidance_audit.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_guidance_audit.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Guidance/host_guidance_demo.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_protocol.c
+        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_master.c
+        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_heartbeat.c
+        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_nmt.c
+        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_sdo.c)
+    target_include_directories(test_robot_guidance_audit PRIVATE
+        ${ROBOT_SM} ${ROBOT_FW}/Common/Inc)
+    target_compile_options(test_robot_guidance_audit PRIVATE -Wall -Wextra -Werror
+        -ffunction-sections -fdata-sections)
+    target_compile_definitions(test_robot_guidance_audit PRIVATE
+        ROBOT_FREERTOS_STATIC=1 IPC_POSIX_TEST=1)
+    target_link_options(test_robot_guidance_audit PRIVATE -Wl,--gc-sections)
+    target_link_libraries(test_robot_guidance_audit PRIVATE freertos_config
+        freertos_kernel_include freertos_kernel_port hand_guiding control_core avatar_drives m)
+    add_test(NAME robot_guidance_first_failure COMMAND test_robot_guidance_audit)
+    add_test(NAME robot_guidance_zero_runtime COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_guidance_diagnostics.py
+        ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
+        $<TARGET_FILE:robot_simulation>)
+    set_tests_properties(robot_guidance_zero_runtime PROPERTIES TIMEOUT 70 RUN_SERIAL TRUE)
+    add_executable(test_host_supervisor_release
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_host_supervisor_release.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Robot/host_supervisor_release.c)
+    target_link_libraries(test_host_supervisor_release PRIVATE robot_freertos_kernel
+        robot_freertos_config hand_guiding control_core avatar_drives host_timing_trace m)
+    add_test(NAME host_supervisor_release COMMAND test_host_supervisor_release)
+    set_tests_properties(host_supervisor_release PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+    add_test(NAME host_supervisor_legacy_catchup COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_host_release_legacy.py
+        $<TARGET_FILE:test_host_supervisor_release>)
+    set_tests_properties(host_supervisor_legacy_catchup PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE)
+    add_executable(test_robot_peer_service ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_peer_service.c)
+    target_include_directories(test_robot_peer_service PRIVATE ${ROBOT_FW}/Common/Inc)
+    add_test(NAME robot_peer_service_protocol COMMAND test_robot_peer_service)
+    add_executable(test_virtual_ft_receiver_clock
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_virtual_ft_receiver_clock.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_receiver.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_protocol.c
+        ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_client.c)
+    target_compile_definitions(test_virtual_ft_receiver_clock PRIVATE _POSIX_C_SOURCE=200809L)
+    target_include_directories(test_virtual_ft_receiver_clock PRIVATE
+        ${CMAKE_SOURCE_DIR}/Firmware/Tests/p03_cm4_mocks)
+    target_link_options(test_virtual_ft_receiver_clock PRIVATE -Wl,--wrap=clock_gettime)
+    target_link_libraries(test_virtual_ft_receiver_clock PRIVATE m)
+    add_test(NAME virtual_ft_receiver_monotonic COMMAND test_virtual_ft_receiver_clock)
+    set_tests_properties(virtual_ft_receiver_monotonic PROPERTIES RUN_SERIAL TRUE TIMEOUT 10)
+    add_test(NAME robot_slow_checkpoint_sequence COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_simulation.py
+        ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
+        $<TARGET_FILE:robot_simulation>)
+    set_tests_properties(robot_slow_checkpoint_sequence PROPERTIES
+        ENVIRONMENT "SIM_FLASH_TEST_MODE=checkpoint_delay" TIMEOUT 150 RUN_SERIAL TRUE)
+    foreach(mode IN ITEMS cancel program_fail)
+        add_test(NAME robot_flash_${mode} COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_supervisor_silkit_flash_worker_faults.py
+            ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
+            $<TARGET_FILE:robot_simulation> ${mode})
+        set_tests_properties(robot_flash_${mode} PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE)
+    endforeach()
 endif()

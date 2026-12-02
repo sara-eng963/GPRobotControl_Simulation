@@ -87,6 +87,155 @@ class RuntimeEvidence(unittest.TestCase):
         for log in invalid:
             with self.subTest(log=log), self.assertRaises(BenchmarkError): parse_words(log, {"one", "two"})
 
+    def test_pause_info_interleaved_inside_measurement_marker(self):
+        patterns = (
+            ("MB_WORD[03:10:03.0330] [INFO] memory-benchmark: Machine paused.\n"
+             "_s2_elapsed_us\n0x006B9310\nMB_COMPLETE\n", 0x006B9310),
+            ("M[12:59:35.5734] [INFO] memory-benchmark: Machine paused.\n"
+             "B_WORD_s2_elapsed_us\n0x0F6187D0\nMB_COMPLETE\n", 0x0F6187D0),
+            ("MB_WORD_s2_elapsed_us[14:55:59.5688] [INFO] memory-benchmark: Machine paused.\n"
+             "0x0F6187D0\nMB_COMPLETE\n", 0x0F6187D0),
+        )
+        for original, value in patterns:
+            for newline in ("\n", "\r\n"):
+                corrupted = original.replace("\n", newline)
+                with self.subTest(original=original, newline=newline):
+                    self.assertEqual(parse_words(corrupted, {"s2_elapsed_us"}),
+                                     {"s2_elapsed_us": value})
+                numeric = f"0x{value:08X}"
+                invalid = [
+                    corrupted.replace(numeric + newline, ""),
+                    corrupted.replace(numeric, "0xNOTHEX"),
+                    corrupted.replace("s2_elapsed_us", "unexpected"),
+                    corrupted.replace("s2_elapsed_us", "s2_elapsed_us-broken"),
+                    corrupted.replace("[INFO]", "[ERROR]"),
+                    corrupted.replace("Machine paused.", "Machine paused. [ERROR] failure"),
+                    corrupted.replace("MB_COMPLETE", ""),
+                    corrupted + corrupted,
+                    corrupted + "MB_WORD_s2_elapsed_us" + newline + numeric + newline,
+                    corrupted + "MB_WORD_broken-marker" + newline,
+                    corrupted + "[ERROR] command failed" + newline,
+                    # Reject extra malformed fragments even after every expected
+                    # measurement has already been received successfully.
+                    corrupted + corrupted.replace("s2_elapsed_us", "s2_elapsed_us-broken"),
+                    corrupted + corrupted.replace("s2_elapsed_us", ""),
+                ]
+                for log in invalid:
+                    with self.subTest(log=log), self.assertRaises(BenchmarkError):
+                        parse_words(log, {"s2_elapsed_us"})
+
+    def test_pause_interruption_at_every_marker_and_value_offset(self):
+        marker = "MB_WORD_s2_elapsed_us"
+        value = "0x0F6187D0"
+        pause = "[14:55:59.5688] [INFO] memory-benchmark: Machine paused."
+        for newline in ("\n", "\r\n"):
+            for token_index, original in enumerate((marker, value)):
+                # Includes the latest case: interruption AFTER the whole marker.
+                for offset in range(1, len(original)+1):
+                    tokens = [marker, value, "MB_COMPLETE"]
+                    tokens[token_index] = original[:offset]+pause+newline+original[offset:]
+                    log = newline.join(tokens)+newline
+                    with self.subTest(newline=newline, token=original, offset=offset):
+                        self.assertEqual(parse_words(log, {"s2_elapsed_us"}),
+                                         {"s2_elapsed_us": 0x0F6187D0})
+
+    def test_repeated_benign_interruptions_and_separate_log_lines(self):
+        pause = "[14:55:59.5688] [INFO] memory-benchmark: Machine paused."
+        for newline in ("\n", "\r\n"):
+            log = newline.join(("M"+pause, pause, "B_W"+pause,
+                "ORD_s2_"+pause, "elapsed_us"+pause, "0x0F"+pause,
+                "6187D0"+pause, "MB_COMPLETE", ""))
+            self.assertEqual(parse_words(log, {"s2_elapsed_us"}),
+                             {"s2_elapsed_us": 0x0F6187D0})
+            # Ordinary asynchronous warnings are retained as log lines, never
+            # mistaken for bare monitor values or repaired inside tokens.
+            log = newline.join(("MB_WORD_one",
+                "[14:55:59.5688] [WARNING] cpu: peripheral warning", "0x1", "MB_COMPLETE"))
+            self.assertEqual(parse_words(log, {"one"}), {"one": 1})
+
+    def test_adjacent_records_with_interrupted_boundaries(self):
+        pause = "[14:55:59.5688] [INFO] memory-benchmark: Machine paused."
+        for newline in ("\n", "\r\n"):
+            for split in range(1, len("0x1234")+1):
+                value = "0x1234"
+                log = newline.join(("MB_WORD_one"+pause, value[:split]+pause,
+                                    value[split:], "MB_COMPLETE", ""))
+                self.assertEqual(parse_words(log, {"one"}), {"one": 0x1234})
+            log = newline.join(("MB_WORD_one", "0x1"+pause, "MB"+pause,
+                                "_WORD_two", "0x12"+pause, "0"+pause,
+                                "3", "MB_COMPLETE", ""))
+            self.assertEqual(parse_words(log, {"one", "two"}), {"one": 1, "two": 0x1203})
+
+    def test_only_exact_benign_pause_records_can_interrupt_tokens(self):
+        pause = "[14:55:59.5688] [INFO] memory-benchmark: Machine paused."
+        for newline in ("\n", "\r\n"):
+            for bad_pause in (pause.replace("[INFO]", "[WARNING]"),
+                              pause.replace("memory-benchmark", "other-machine"),
+                              pause.replace("Machine paused.", "Machine resumed."),
+                              pause.replace("14:55:59.5688", "not-a-timestamp"),
+                              pause+" trailing text"):
+                for prefix, suffix in (("M", "B_WORD_one"), ("MB_WORD", "_one"),
+                                       ("MB_WORD_one", ""), ("0x", "1234")):
+                    log = (prefix+bad_pause+newline+suffix+newline+"0x1"+newline+"MB_COMPLETE")
+                    if prefix == "0x":
+                        log = "MB_WORD_one"+newline+log
+                    with self.subTest(log=log), self.assertRaises(BenchmarkError):
+                        parse_words(log, {"one"})
+
+    def test_unknown_log_cannot_turn_a_value_fragment_into_a_measurement(self):
+        pause = "[14:55:59.5688] [INFO] memory-benchmark: Machine paused."
+        warning = "[14:55:59.5688] [WARNING] cpu: unrelated record"
+        for newline in ("\n", "\r\n"):
+            log = newline.join(("MB_WORD_one", "0x12"+pause, warning,
+                                "34", "MB_COMPLETE", ""))
+            with self.assertRaises(BenchmarkError):
+                parse_words(log, {"one"})
+
+    def test_unrecognized_interruptions_after_complete_samples_still_fail(self):
+        valid = "MB_WORD_one\n0x1\nMB_COMPLETE\n"
+        marker = "MB_WORD_one"
+        for newline in ("\n", "\r\n"):
+            for offset in range(1, len(marker)+1):
+                malformed = (marker[:offset]+
+                    "[14:55:59.5688] [WARNING] memory-benchmark: Machine paused."+
+                    newline+marker[offset:]+newline+"0x1"+newline)
+                with self.subTest(offset=offset, newline=newline), self.assertRaises(BenchmarkError):
+                    parse_words(valid.replace("\n", newline)+malformed, {"one"})
+
+    def test_strict_response_and_completion_boundaries(self):
+        valid = "MB_WORD_one\n0x1\nMB_COMPLETE\n"
+        invalid = (
+            valid.replace("0x1", "0xNOTHEX\n0x1"),
+            valid.replace("0x1", "1234\n0x1"),
+            valid.replace("0x1", "0x123456789"),
+            valid.replace("0x1", "0x1\n0x1"),
+            valid+"0x1\n",
+            valid+"MB_COMPLETE\n",
+            valid.replace("MB_COMPLETE", "MB_COMPLETE-broken"),
+            "MB_COMPLETE\nMB_WORD_one\n0x1\n",
+            "MB_WORD_one\nMB_COMPLETE\n0x1\n",
+        )
+        for log in invalid:
+            with self.subTest(log=log), self.assertRaises(BenchmarkError):
+                parse_words(log, {"one"})
+        # Error checking must see even errors before/after a repairable marker.
+        repairable = ("M[14:55:59.5688] [INFO] memory-benchmark: Machine paused.\n"
+                      "B_WORD_one\n0x1\nMB_COMPLETE\n")
+        for error in ("[ERROR] bad command", "[FATAL] CPU failure", "CPU abort", "Could not execute"):
+            for log in (error+"\n"+repairable, repairable+error+"\n"):
+                with self.subTest(log=log), self.assertRaises(BenchmarkError):
+                    parse_words(log, {"one"})
+
+    def test_elapsed_helper_emits_one_complete_record_write(self):
+        # Inspect generated source without executing the host tool or Renode.
+        root = Path(__file__).resolve().parents[2]
+        source = (root/"scripts/membench/runtime.py").read_text()
+        helper = source.split("helper.write_text('''", 1)[1].split("''')", 1)[0]
+        self.assertIn("import sys", helper)
+        self.assertEqual(helper.count("sys.stdout.write("), 1)
+        self.assertIn(r"MB_WORD_%s\\n0x%08X\\n", helper)
+        self.assertNotIn("print 'MB_WORD_'", helper)
+
     def test_stack_units_and_alignment(self):
         self.assertEqual(stack_watermark(b"\xa5"*15+b"\0"+b"\xa5"*16), 3)
         self.assertEqual(stack_watermark(b"\0"*64), 0)
@@ -236,6 +385,79 @@ class ApplicationEvidence(unittest.TestCase):
         with self.assertRaises(BenchmarkError): decode_application([0]*47)
         r=self.evidence(); del r["samples"][-1]["application_words"]
         with self.assertRaises(BenchmarkError): validate_application(r)
+
+
+
+
+class ArcGeometryInstrumentation(unittest.TestCase):
+    def test_arc_wrapper_counts_only_successful_geometry(self):
+        # Compile only the test observer with a controllable callee. The real
+        # production header supplies its types; no robot algorithm is replaced
+        # in the benchmark image. This test executes only when run manually.
+        import shutil
+        compiler = shutil.which("cc")
+        if compiler is None:
+            self.skipTest("native C compiler unavailable")
+        root = Path(__file__).resolve().parents[2]
+        source = (root / "Simulation/Renode/MemoryBenchmark/application_providers.c").read_text()
+        start = source.index("bool __real_generate_arc_waypoints(")
+        end = source.index("TrajectoryReadResult __real_trajectory_m7_take", start)
+        wrapper = source[start:end]
+        fixture = r'''
+#include "ControlCore/Trajectory/circular_path.h"
+#include <assert.h>
+#include <stdint.h>
+enum { MB_MAX_RAW_GEOMETRY, MP_IK };
+static uint32_t membench_application[1];
+static bool succeed;
+static unsigned calls, checkpoints;
+static size_t expected_count;
+static Vec3 points[512];
+static CircularPathInfo info;
+void membench_checkpoint(unsigned phase) { assert(phase==MP_IK); ++checkpoints; }
+bool __real_generate_arc_waypoints(Vec3 start,Vec3 mid,Vec3 end,size_t count,
+                                    Vec3 *out,CircularPathInfo *details)
+{
+    assert(start.v[0]==1 && mid.v[1]==2 && end.v[2]==3);
+    assert(count==expected_count && out==points && details==&info);
+    ++calls;
+    return succeed;
+}
+'''
+        fixture += wrapper + r'''
+static void check(size_t count,bool result,uint32_t peak)
+{
+    Vec3 start={0},mid={0},end={0};
+    start.v[0]=1; mid.v[1]=2; end.v[2]=3;
+    expected_count=count; succeed=result;
+    assert(__wrap_generate_arc_waypoints(start,mid,end,count,points,&info)==result);
+    assert(membench_application[MB_MAX_RAW_GEOMETRY]==peak);
+}
+int main(void)
+{
+    check(512,false,0);  /* failed generation cannot fabricate capacity */
+    check(128,true,128);
+    check(512,true,512);
+    check(64,true,512);  /* successful smaller geometry preserves maximum */
+    check(1024,false,512);
+    assert(calls==5 && checkpoints==5);
+    return 0;
+}
+'''
+        variants = (root / "scripts/membench/variants.py").read_text()
+        self.assertIn('"generate_arc_waypoints"', variants)
+        self.assertIn('"generate_line_waypoints"', variants)
+        self.assertIn("bool __wrap_generate_line_waypoints(", source)
+        scenarios = (root / "Simulation/Renode/MemoryBenchmark/application_scenarios.c").read_text()
+        self.assertIn("MB_ASSERT(membench_application[MB_MAX_RAW_GEOMETRY]==512);", scenarios)
+        with tempfile.TemporaryDirectory() as directory:
+            cfile = Path(directory) / "arc_observer.c"
+            binary = Path(directory) / "arc_observer"
+            cfile.write_text(fixture)
+            subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-I"+str(root), str(cfile), "-o", str(binary)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
 
 
 if __name__ == "__main__": unittest.main()

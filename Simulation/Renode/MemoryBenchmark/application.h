@@ -1,5 +1,7 @@
 #ifndef MEMBENCH_APPLICATION_H
 #define MEMBENCH_APPLICATION_H
+#include "phase_memory.h"
+#include "stress_memory.h"
 /* Isolated ARM test composition. No physical provider or authorization. */
 #include "../../../Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task.h"
 #include "../../../Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.h"

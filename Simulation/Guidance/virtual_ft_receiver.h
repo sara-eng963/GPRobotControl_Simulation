@@ -6,7 +6,8 @@
 
 typedef struct {
     uint64_t polls, accepted, rejected, last_poll_us, max_poll_gap_us;
-    uint64_t last_accept_us, max_accept_gap_us, last_kernel_age_us;
+    uint64_t last_accept_us, max_accept_gap_us, last_arrival_age_bound_us;
+    int last_socket_error;
     uint32_t last_packet_sequence;
     unsigned last_batch;
 } VirtualFtRxDiagnostics;
@@ -15,7 +16,8 @@ typedef struct {
     VirtualFtState before;
     VirtualFtFault reason;
     uint64_t check_mono_us;
-    uint32_t cycle_us, age_us;
+    uint32_t cycle_us;
+    uint64_t age_us;
     VirtualFtRxDiagnostics rx;
 } VirtualFtFirstFailure;
 
@@ -28,6 +30,10 @@ typedef struct {
     bool rejected_reported;
     VirtualFtRxDiagnostics diagnostics;
     VirtualFtFirstFailure first_failure;
+    /* Last monotonic observation of an empty socket queue, sampled before
+     * the nonblocking receive. Lower bound on any subsequent packet arrival. */
+    uint64_t last_empty_us;
+    uint64_t accepted_arrival_bound_us; /* Full width; cannot freshen on a 32-bit age wrap. */
 } VirtualFtReceiver;
 
 bool virtual_ft_receiver_init(VirtualFtReceiver *receiver,

@@ -9,6 +9,8 @@
 #include "../../../HandGuiding/Tests/p05_mock_ft_protocol.h"
 #include <string.h>
 #include <math.h>
+#include "../../../ControlCore/Kinematics/control_fk.h"
+#include "../../../ControlCore/Trajectory/circular_path.h"
 
 volatile uint32_t membench_application[MB_WORDS] = {[MB_MAGIC]=0x4150504D, [MB_VERSION]=1};
 SupervisorTaskConfig mb_config;
@@ -29,7 +31,8 @@ static QspiNorValidatedStorage storage;
 static PathValidationStorage physical_storage;
 static PvExecutionSample first_sample;
 static bool cached;
-#define STORAGE_SAMPLES 10000U
+#define STORAGE_SAMPLES MEMBENCH_STORAGE_SAMPLES
+_Static_assert(sizeof(PvExecutionSample)==24U,"external slot sample format");
 #define SLOT_SIZE ((((4096U+STORAGE_SAMPLES*24U)+4095U)/4096U)*4096U)
 /* External device bytes live in Renode's external memory, NOT MCU .bss. */
 #define NOR_BYTES ((uint8_t *)(uintptr_t)0x90000000)
@@ -37,8 +40,16 @@ static HomingConfig homing;
 static TeachingConfig teaching;
 static PathValidationConfig validation;
 static PathValidationWorkspace workspace;
-static Vec3 raw[512], arc[512];
-static real_t lengths[512], arc_lengths[512];
+/* Guard only the benchmark-owned workspace supplied to real algorithms. */
+static struct { uint32_t lo; Vec3 data[512]; uint32_t hi; } raw_guard={.lo=MB_STRESS_GUARD,.hi=MB_STRESS_GUARD}, arc_guard={.lo=MB_STRESS_GUARD,.hi=MB_STRESS_GUARD};
+static struct { uint32_t lo; real_t data[512]; uint32_t hi; } length_guard={.lo=MB_STRESS_GUARD,.hi=MB_STRESS_GUARD}, arc_length_guard={.lo=MB_STRESS_GUARD,.hi=MB_STRESS_GUARD};
+#define raw raw_guard.data
+#define arc arc_guard.data
+#define lengths length_guard.data
+#define arc_lengths arc_length_guard.data
+static volatile unsigned active_fault;
+static volatile uint32_t active_read_batch;
+volatile int32_t mb_c_heap_current;
 static ADLSInfo ik_scratch;
 static TaughtProgram worker_program;
 static ValidationM7Client client;
@@ -63,9 +74,17 @@ void mb_fail(uint32_t line)
 
 static void enqueue(const CanFrame *f)
 {
+    if (active_fault==MF_HEARTBEAT && f->id>=0x701 && f->id<=0x706) {
+        ++membench_stress[MS_HEARTBEAT_DROPS]; return;
+    }
+    if (active_fault==MF_FEEDBACK && f->id>=0x481 && f->id<=0x486) {
+        ++membench_stress[MS_FEEDBACK_DROPS]; return;
+    }
     /* Like a finite hardware FIFO, discard arriving frames when fault service
      * has stopped normal CAN polling. Overflow during normal work still fails. */
-    if (rx_tail-rx_head==64 && membench_application[MB_PHASE]==MB_FAULTS) return;
+    if (rx_tail-rx_head==64 && (membench_application[MB_PHASE]==MB_FAULTS ||
+        (MEMBENCH_FAULT_MODE!=0 && (membench_application[MB_LAST_STATE]==ROBOT_STATE_FAULT ||
+                                   membench_application[MB_LAST_STATE]==ROBOT_STATE_EMERGENCY_STOP)))) return;
     MB_ASSERT(rx_tail-rx_head < 64);
     rx[rx_tail++ % 64]=*f;
 }
@@ -111,6 +130,7 @@ static void board_post(const SupervisorMessage *message)
 {
     const bool ok=supervisor_task_post(message,0);
     MB_ASSERT(ok || membench_application[MB_MAX_SUPERVISOR_QUEUE]==32);
+    mb_stress_observe();
 }
 static bool inputs(void *unused, SupervisorInputSnapshot *out)
 {
@@ -176,7 +196,10 @@ static bool storage_begin(void *unused)
 static bool storage_write(uint32_t index,const PvExecutionSample *sample,void *unused)
 {
     (void)unused;
+    if (active_fault==MF_STORAGE_WRITE && index>=64U) return false;
     const bool ok=physical_storage.write_sample(index,sample,physical_storage.context);
+    mb_stress_observe();
+    if (index % 64 == 0) membench_checkpoint(MP_STORAGE);
     if (ok) ++membench_application[MB_STORAGE_WRITES];
     return ok;
 }
@@ -184,6 +207,7 @@ static bool storage_commit(const ValidatedTrajectory *meta,void *unused)
 {
     (void)unused;
     const bool ok=physical_storage.commit(meta,physical_storage.context);
+    membench_checkpoint(MP_STORAGE);
     if (ok) ++membench_application[MB_STORAGE_COMMITS];
     return ok;
 }
@@ -210,7 +234,12 @@ static bool read_samples(uint32_t first,TrajectorySample *out,uint32_t count,voi
     return false; /* negative image only: real reader failure path */
 #endif
     const bool ok=qspi_nor_validated_storage_read_samples(first,(PvExecutionSample *)out,count,&storage);
-    if (ok) membench_application[MB_STORAGE_READS]+=count;
+    if (ok) {
+        membench_application[MB_STORAGE_READS]+=count;
+        active_read_batch=count; /* actual successfully filled production read buffer */
+        mb_stress_observe();
+        active_read_batch=0;
+    }
     return ok;
 }
 bool board_m4_supply_trajectory_reader(CommittedTrajectoryReader *out)
@@ -235,9 +264,17 @@ bool __wrap_ft_uart2_dma_service(void)
 {
     if (mb_ft_stopped) return false;
     uint8_t frame[PACKET_LEN];
-    packet(frame,++ft_sequence,1500);
-    if (!ft_serial_isr_receive(serial,frame,sizeof(frame),now_us(NULL))) return false;
+    unsigned burst=1;
+#if defined(MEMBENCH_STRESS_OVERLAP)
+    burst=3; /* 102 valid wire bytes, within the unchanged 128-byte service budget. */
+#endif
+    if (active_fault!=MF_FT_TIMEOUT) for(unsigned i=0;i<burst;i++) {
+        packet(frame,++ft_sequence,1500);
+        if (!ft_serial_isr_receive(serial,frame,sizeof(frame),now_us(NULL))) return false;
+    }
+    mb_stress_observe();
     (void)ft_serial_poll(serial,now_us(NULL),128);
+    membench_stress[MS_FT_TIMEOUTS]=serial->diagnostics.link_timeouts;
     membench_application[MB_FT_FRAMES]=serial->diagnostics.frames_accepted;
     return true;
 }
@@ -262,11 +299,17 @@ void mb_ft_capacity(void)
 }
 void mb_set_manual_pose(unsigned endpoint)
 {
-    const double initial[6]={.2,-1.,1.2,-1.,1.,.5};
+    const double initial[6]={.2,-1.,1.2,-1.,
+#if defined(MEMBENCH_STRESS_IK)
+        .01,
+#else
+        1.,
+#endif
+        .5};
     taskENTER_CRITICAL();
     for (unsigned i=0;i<6;i++) {
         int32_t units;
-        MB_ASSERT(avatar_m_joint_rad_to_position_units(&scales[i],initial[i]+(i==0 ? .02*endpoint : 0),&units));
+        MB_ASSERT(avatar_m_joint_rad_to_position_units(&scales[i],initial[i]+(i==0 ? .02*endpoint : (i==1 && endpoint==2 ? .025 : 0)),&units));
         avatar_m_node_set_actual_position(&nodes[i],units);
         nodes[i].active_target_valid=false;
     }
@@ -287,10 +330,34 @@ void membench_application_switch(void)
 }
 
 /* Observation-only wrappers retain the real implementation and return value. */
+StateStepResult __real_state_path_validation_step(PathValidationState *,uint16_t,PathValidationOutputs *);
+StateStepResult __wrap_state_path_validation_step(PathValidationState *s,uint16_t budget,PathValidationOutputs *out)
+{
+    StateStepResult result=__real_state_path_validation_step(s,budget,out);
+    /* Includes real trajectory generation/IK and validation, not separate
+     * exclusive phases. Lifetime stack values retain earlier call depth. */
+    static unsigned checkpoint_calls;
+    if (++checkpoint_calls % 64 == 0 || result!=STATE_STEP_RUNNING) {
+        membench_checkpoint(MP_IK);
+        membench_checkpoint(MP_VALIDATE);
+    }
+    return result;
+}
 bool __real_generate_line_waypoints(Vec3,Vec3,size_t,Vec3 *);
 bool __wrap_generate_line_waypoints(Vec3 start,Vec3 end,size_t count,Vec3 *out)
 {
     const bool ok=__real_generate_line_waypoints(start,end,count,out);
+    membench_checkpoint(MP_IK);
+    if (ok && count>membench_application[MB_MAX_RAW_GEOMETRY])
+        membench_application[MB_MAX_RAW_GEOMETRY]=count;
+    return ok;
+}
+bool __real_generate_arc_waypoints(Vec3,Vec3,Vec3,size_t,Vec3 *,CircularPathInfo *);
+bool __wrap_generate_arc_waypoints(Vec3 start,Vec3 mid,Vec3 end,size_t count,
+                                    Vec3 *out,CircularPathInfo *info)
+{
+    const bool ok=__real_generate_arc_waypoints(start,mid,end,count,out,info);
+    membench_checkpoint(MP_IK);
     if (ok && count>membench_application[MB_MAX_RAW_GEOMETRY])
         membench_application[MB_MAX_RAW_GEOMETRY]=count;
     return ok;
@@ -309,6 +376,21 @@ TrajectoryReadResult __wrap_trajectory_m7_skip(TrajectoryConsumer *c,uint32_t in
     if (result==TRAJECTORY_READ_OK) membench_application[MB_SKIPPED_PLAYBACK_SAMPLES]+=count;
     return result;
 }
+/* Count successful real stream samples independently of artifact metadata. */
+bool __real_single_line_stream_next(SingleLineStream *,SingleLineStreamSample *);
+bool __wrap_single_line_stream_next(SingleLineStream *s,SingleLineStreamSample *out)
+{
+    const bool ok=__real_single_line_stream_next(s,out);
+    if(ok) ++membench_stress[MS_GENERATED];
+    return ok;
+}
+bool __real_single_circular_stream_next(SingleCircularStream *,SingleCircularStreamSample *);
+bool __wrap_single_circular_stream_next(SingleCircularStream *s,SingleCircularStreamSample *out)
+{
+    const bool ok=__real_single_circular_stream_next(s,out);
+    if(ok) ++membench_stress[MS_GENERATED];
+    return ok;
+}
 void *__real__sbrk(ptrdiff_t);
 void *__wrap__sbrk(ptrdiff_t increment)
 {
@@ -316,6 +398,7 @@ void *__wrap__sbrk(ptrdiff_t increment)
     void *result=__real__sbrk(increment);
     if (result!=(void *)-1) {
         current+=increment;
+        mb_c_heap_current=(int32_t)current;
         if (current>(ptrdiff_t)membench_application[MB_C_HEAP_GROWTH])
             membench_application[MB_C_HEAP_GROWTH]=current;
     }
@@ -331,6 +414,10 @@ void mb_providers_initialize(void)
         MB_ASSERT(avatar_m_position_scale_default(&scales[i],50));
         MB_ASSERT(avatar_m_node_init(&nodes[i],i+1));
     }
+#if defined(MEMBENCH_STRESS_IK)
+    /* Explicit near wrist-singular virtual configuration, not different IK. */
+    robot.configuration.home[4]=0.01;
+#endif
     mb_set_manual_pose(0);
     backend=(CanBackend){.send=send_frame,.receive=receive_frame,.close=close_bus};
     const CanopenMasterConfig mc={.backend=&backend,.node_ids={1,2,3,4,5,6},.node_count=6,
@@ -342,6 +429,10 @@ void mb_providers_initialize(void)
     MB_ASSERT(qspi_nor_validated_storage_set_bus(&bus));
     MB_ASSERT(qspi_nor_validated_storage_init(&storage,0,STORAGE_SAMPLES));
     qspi_nor_validated_storage_bind(&storage,&physical_storage);
+    membench_stress[MS_SAMPLE_BYTES]=sizeof(PvExecutionSample);
+    membench_stress[MS_SLOT_BYTES]=storage.slot_bytes;
+    membench_stress[MS_DRIVER_CAP]=(W25Q512JV_SIZE_BYTES/2U-W25Q512JV_SECTOR_BYTES)/sizeof(PvExecutionSample);
+    MB_ASSERT(2U*storage.slot_bytes<=W25Q512JV_SIZE_BYTES);
     homing=(HomingConfig){.duration=.02,.dt=.002,.positionTolerance=.001,.requiredStableCycles=2,.maxVerificationCycles=100};
     teaching=(TeachingConfig){.default_speed_mps=.010f,.minimum_speed_mps=.001f,.maximum_speed_mps=.1f,
         .speed_low_mps=.005f,.speed_medium_mps=.010f,.speed_high_mps=.025f,
@@ -352,6 +443,24 @@ void mb_providers_initialize(void)
         .maximum_fk_position_error_m=.002,.maximum_fk_orientation_error_rad=.02,
         .minimum_singularity_sigma=0,.maximum_joint_step_rad=.2,
         .maximum_position_quantization_error_rad=.001,.geometry_points_per_segment=512,.arc_length_spacing_m=.005};
+#if defined(MEMBENCH_STRESS_LONG_LINE) || defined(MEMBENCH_STRESS_CAPACITY)
+    double qa[6]={.2,-1,1.2,-1,1,.5}, qb[6]={.22,-1,1.2,-1,1,.5};
+    double ta[4][4],tb[4][4];
+    control_fk(&robot,qa,ta); control_fk(&robot,qb,tb);
+    double distance=0;
+    for (unsigned i=0;i<3;i++) distance+=(ta[i][3]-tb[i][3])*(ta[i][3]-tb[i][3]);
+    double speed=sqrt(distance)/18.0; /* legacy long-line: ~9000 samples */
+#if defined(MEMBENCH_STRESS_CAPACITY)
+    /* Input selection only. All actual samples still traverse production IK,
+     * numerical validation, asynchronous storage and CRC-checked playback.
+     * Leave 256 samples for S-curve ramps/float endpoint quantization; assert
+     * the actual result lies in the final 512 entries of the configured slot. */
+    speed=sqrt(distance)/((STORAGE_SAMPLES-256U)*PATH_VALIDATION_SAMPLE_PERIOD_S);
+#endif
+    teaching.minimum_speed_mps=.000001f;
+    teaching.default_speed_mps=(float)speed;
+    validation.default_tcp_speed_mps=speed;
+#endif
     adls_default_parameters(&validation.ik_parameters);
     workspace=(PathValidationWorkspace){.geometry_capacity=512,.raw_geometry=raw,.arc_geometry=arc,
         .l_original=lengths,.l_arc=arc_lengths,.ik_scratch=&ik_scratch};
@@ -408,4 +517,57 @@ void mb_providers_initialize(void)
         .safety_evidence={.verify=verify,.max_age_ms=100},.ipc_session={.issue=issue},
         .guidance_dry_run=hand_guiding_dry_run_port(&mb_guidance)};
     previous_tick=xTaskGetTickCount();
+}
+
+void mb_arm_fault(unsigned mode)
+{
+    MB_ASSERT(mode==MEMBENCH_FAULT_MODE && mode!=MF_NONE && active_fault==MF_NONE);
+    membench_stress[MS_INJECT_TICK]=xTaskGetTickCount();
+    active_fault=mode;
+    membench_checkpoint(MP_FAULT);
+}
+void mb_stress_guards(void)
+{
+    MB_ASSERT(membench_stress[MS_GUARD]==MB_STRESS_GUARD && membench_stress[MB_STRESS_WORDS-1]==MB_STRESS_GUARD);
+    MB_ASSERT(raw_guard.lo==MB_STRESS_GUARD && raw_guard.hi==MB_STRESS_GUARD);
+    MB_ASSERT(arc_guard.lo==MB_STRESS_GUARD && arc_guard.hi==MB_STRESS_GUARD);
+    MB_ASSERT(length_guard.lo==MB_STRESS_GUARD && length_guard.hi==MB_STRESS_GUARD);
+    MB_ASSERT(arc_length_guard.lo==MB_STRESS_GUARD && arc_length_guard.hi==MB_STRESS_GUARD);
+}
+extern volatile uint32_t membench_phases[404];
+/* TASK CONTEXT ONLY: never invoke queue/task APIs from the PendSV trace hook. */
+void mb_stress_observe(void)
+{
+    if (!membench_application[MB_PHASE]) return;
+    taskENTER_CRITICAL();
+    const ValidationShared *v=(const ValidationShared *)(uintptr_t)SRAM4_VALIDATION_BASE;
+    const TrajectoryShared *t=(const TrajectoryShared *)(uintptr_t)SRAM4_TRAJECTORY_BASE;
+    const uint32_t vd=v->magic==VALIDATION_MAGIC ? v->head-v->tail : 0;
+    const uint32_t td=t->magic==TRAJECTORY_MAGIC ? t->written-t->consumed : 0;
+    const uint32_t fd=serial ? atomic_load(&serial->write_cursor)-atomic_load(&serial->read_cursor) : 0;
+    QueueHandle_t queue=supervisor_task_queue();
+    const uint32_t qd=queue ? uxQueueMessagesWaiting(queue) : 0;
+    const uint32_t cd=rx_tail-rx_head;
+    MB_ASSERT(vd<=VALIDATION_QUEUE_CAPACITY && td<=TRAJECTORY_CAPACITY && fd<=FT_SERIAL_RING_SIZE);
+    MB_ASSERT(qd<=32 && storage.page_used<=256 && cd<=64 && active_read_batch<=TRAJECTORY_BATCH);
+    unsigned p=membench_application[MB_PHASE];
+    unsigned slot=p==MB_STARTUP ? MP_STARTUP : p==MB_IDLE ? MP_IDLE : p==MB_TEACHING ? MP_TEACH :
+        p==MB_VALIDATION ? MP_VALIDATE : p==MB_PLAYBACK ? MP_PLAYBACK : p==MB_CAPACITY ? MP_CAPACITY :
+        p==MB_FAULTS ? MP_FAULT : MP_PAUSE;
+    if (active_fault) slot=MP_FAULT;
+    volatile uint32_t *r=&membench_stress[20+MB_STRESS_CYCLES*48+slot*16];
+    const uint32_t score=vd*1024/VALIDATION_QUEUE_CAPACITY+td*1024/TRAJECTORY_CAPACITY+
+        fd*1024/FT_SERIAL_RING_SIZE+qd*1024/32+storage.page_used*1024/256;
+    if (!r[0] || score>r[15]) {
+        r[1]=xTaskGetTickCount(); r[2]=slot; r[3]=vd; r[4]=td; r[5]=fd; r[6]=qd;
+        r[7]=storage.page_used; r[8]=active_read_batch; r[9]=uxTaskGetNumberOfTasks();
+        r[10]=xPortGetFreeHeapSize(); r[11]=xPortGetMinimumEverFreeHeapSize();
+        r[12]=membench_phases[4+slot*40+6]; r[13]=membench_phases[4+slot*40+7];
+        r[14]=membench_application[MB_C_HEAP_GROWTH]; r[15]=score;
+    }
+    const uint32_t occupancy[6]={vd,td,fd,qd,storage.page_used,active_read_batch};
+    for(unsigned i=0;i<6;i++) if(occupancy[i]>membench_stress[MB_STRESS_WORDS-7+i])
+        membench_stress[MB_STRESS_WORDS-7+i]=occupancy[i];
+    ++r[0]; ++membench_stress[MS_OBSERVATIONS];
+    taskEXIT_CRITICAL();
 }

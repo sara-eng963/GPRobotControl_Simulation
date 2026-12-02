@@ -65,6 +65,9 @@ static const TimingDefinition defs[TIMING_SOURCE_COUNT] = {
     {"supervisor_2ms", "periodic", 2000U},
     {"guidance_observer", "activity", 0U},
     {"guidance_dispatch", "event", 0U},
+    {"host_release_gap_us", "gauge", 0U},
+    {"host_missed_periods", "counter", 0U},
+    {"host_sustained_low_service", "gauge", 0U},
 };
 static TimingRing rings[TIMING_SOURCE_COUNT];
 static FILE *output;
