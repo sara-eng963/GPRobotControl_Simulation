@@ -155,3 +155,68 @@ checks. Extend the existing negative acceptance test with real temporary
 Git history cases for a renamed descendant, detached descendant and
 unrelated history. No runtime or hardware policy change.
 Local verification pending.
+
+Local C10.3 evidence at 95bc68d: both acceptance tests passed, including
+rejection of incomplete integrated evidence and unrelated Git history;
+committed whitespace check, working-tree diff check and clean status.
+
+## C11 — final software cleanup acceptance (PASS)
+
+Date: 2026-12-02. Exact verified revision:
+`95bc68da839b3afeece7fec276cab2ad57afcb60`, branch
+`sara/can-replacement-cleanup`.
+
+Operator-reported local WSL results, fresh build at
+`build/robot-c11-final`, SIL Kit 5.0.7, Renode enabled, four build jobs.
+The verifier returned VERIFICATION PASS with no failed or NOT RUN gates.
+
+| Gate | Result | Wall seconds |
+| --- | --- | ---: |
+| Fresh configure | PASS | 32.213 |
+| Complete build | PASS | 17.434 |
+| Mandatory test registration | PASS (99 registered) | — |
+| All registered CTests | PASS | 407.132 |
+| Independent P05 acceptance | PASS | 264.033 |
+| Git diff check | PASS | 0.028 |
+
+Recorded gate durations total 720.840 s. The P05 results.json records the
+same verified revision and all 19 gates PASS: configure/build, connected
+host runner, full CTest, P04/P05 compiled and in-chain mutations,
+production Supervisor source gate, negative acceptance, complete evidence,
+CM7 and CM4 Debug/Release builds, UART ARM link and firmware integration
+checks for both configurations, and diff check.
+
+Local evidence retained at `~/GP-Evidence/C11-20261202-183107` (370 MB),
+including summary.json, registered-tests.json, complete logs and P05
+results. Evidence is local, not uploaded to this repository.
+
+### Final workspace inventory
+
+- 776 tracked entries, 37 Markdown files, clean Git status, no untracked files.
+- Expected ignored paths only: .vscode/, Firmware/Tests/__pycache__/,
+  scripts/__pycache__/ and build/.
+- Raylib submodule at recorded commit
+  c1ab645ca298a2801097931d1079b10ff7eb9df8 (5.5).
+- Workspace approximately 1.4 GB, including 1003 MB of build outputs,
+  250 MB Git history and 115 MB external dependencies.
+- Retained builds: robot-clean-final (158 MB), robot-c11-final (177 MB),
+  stm32 (277 MB), robot-simulation (393 MB). No deletion necessary to
+  establish cleanliness; retain the earlier baseline and final evidence
+  rather than discard them for cosmetic size reduction.
+
+### Closure and limitations
+
+C01–C11 software cleanup campaign complete. This closure changes only
+this Markdown record; the tested source, build and test composition are
+identical to the verified revision. Stop cosmetic refactoring and proceed
+to controlled hardware integration.
+
+GitHub push workflow-run queries returned no runs for the final tested
+revision; remote CI execution is not verified. The intermittent host
+cyclic-feedback fault is not proven eliminated. Native Windows MATLAB
+rendering, the separate production host timing benchmark, same-session
+authorized fault recovery, physical board/drive/storage/F/T commissioning,
+inter-core hardware operation, physical safety and deterministic timing
+remain unverified. A successful software gate grants no physical motion
+authorization. Preserve independent safety controls and fail-closed
+provider requirements during integration.
