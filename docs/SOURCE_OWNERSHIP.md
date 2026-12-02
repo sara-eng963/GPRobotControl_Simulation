@@ -129,6 +129,47 @@ and master regressions, host build/CTest and both ARM builds on the local
 toolchain. Further implementation consolidation is deferred until that gate
 passes.
 
+## C03.1 verification (local WSL)
+
+At commit `9194244`, the reported local console results were:
+
+- A02.1: PASS, matching host/firmware CanopenMaster size (432 bytes),
+  alignment (8) and member offsets; real adapters and permission vetoes passed.
+- C2B: production authorization and fault containment PASS, all 9/9
+  executable mutations rejected.
+- CM7 Debug: PASS, 103 translation units, text/data/bss = 230768/112/114632 B.
+- CM4 Debug: PASS, 48 translation units, text/data/bss = 34800/100/38656 B.
+
+Both ARM builds were repeated with identical size reports. These are local
+reported results, not new remote test executions. Full host CTest and hardware
+commissioning remain unverified.
+
+## C03.2 — shared CAN protocol implementation
+
+Three byte-identical target C files now compile the corresponding canonical
+root implementation:
+
+- `CANComm/CANopen/canopen_heartbeat.c`
+- `CANComm/CANopen/canopen_nmt.c`
+- `CANComm/CANopen/canopen_sdo.c`
+
+Each file uses only the shared local CAN headers established in C03.1 and
+standard library headers. The original target C paths are retained as explicit
+compatibility translation units, each including exactly one canonical root
+source. This deliberately preserves CubeIDE resource paths, CMake target
+composition and native/mutation runners that compile the original paths.
+Do not add the root implementation a second time to an image already
+compiling its compatibility unit. No build files, tests or function bodies
+were edited. A later build-system pass may replace the compatibility units
+with direct links only when every affected build consumer is migrated.
+
+Current Application counts: 30 identical full copies, 8 divergent files,
+41 forwarding headers and 3 compatibility translation units. The production
+CANopen master and all safety policy remain separate and untouched.
+
+Gate for this batch: rerun A02.1, C2B, both ARM builds and host CTest.
+No C03.2 compilation or runtime result is claimed yet.
+
 ## Application inventory
 
 Paths below are relative to the named Application tree and also identify the
