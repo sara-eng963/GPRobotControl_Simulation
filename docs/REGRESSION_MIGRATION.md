@@ -455,3 +455,24 @@ the fixture and always terminates the child registry. The original manual
 URI default remains available. All four new registrations are required by
 the full verifier. Standalone builds remain pending consumer checks.
 No physical firmware or control policy changes. Runtime validation pending.
+
+Local C08.2 evidence at e09668c: build PASS and six of seven selected
+regressions PASS, including all four newly registered SIL Kit tests.
+Production sequence failed with 0x60012 (cyclic feedback) at sample 197/598;
+maximum observed host release gap 40.716 ms. Three isolated repetitions
+produced two passes and one failure at sample 403/598 (23.150 ms maximum
+gap). The previously built C06 executables passed all three baseline runs.
+The C06 motor bank with the current Supervisor also passed three runs,
+with reported maximum gaps 78.506, 30.217 and 10.175 ms. These are small,
+nonrandomized samples; the fault predates C08 and the maximum gap does not
+identify the triggering axis, timestamp or rejection condition.
+
+## C08.2a — conservative runtime composition rollback
+
+Restore the exact pre-C08.2 motor-bank target source list, include paths,
+compile features and link dependencies. Retain all new CTest registrations,
+fixture libraries and registry runner. This intentionally trades duplicate
+compilation across separate executables for stability of the established
+runtime build. No production C sources, fixture assertions, feedback timeout
+or fault/restart policies changed. This is not a proven root-cause fix;
+rebuild and repeated regression verification remain pending.

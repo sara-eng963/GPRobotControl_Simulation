@@ -10,9 +10,48 @@ if(ENABLE_SILKIT)
     target_compile_features(avatar_m_silkit_node PUBLIC cxx_std_17)
     target_link_libraries(avatar_m_silkit_node PUBLIC avatar_m_node_model silkit_can_backend)
 
-    add_executable(avatar_m_silkit_motor_bank
-        ${CMAKE_SOURCE_DIR}/Simulation/AvatarM_CAN/avatar_m_silkit_motor_bank.cpp)
-    target_link_libraries(avatar_m_silkit_motor_bank PRIVATE avatar_m_silkit_node)
+    # Keep the previously verified runtime composition; fixture libraries
+    # remain shared by the independent tests below.
+    add_executable(
+        avatar_m_silkit_motor_bank
+
+        ${CMAKE_SOURCE_DIR}/Simulation/AvatarM_CAN/avatar_m_silkit_motor_bank.cpp
+        ${CMAKE_SOURCE_DIR}/Simulation/AvatarM_CAN/avatar_m_silkit_node.cpp
+
+        ${CMAKE_SOURCE_DIR}/ServoDrive/AvatarM/Sim/avatar_m_node_sim.c
+        ${CMAKE_SOURCE_DIR}/ServoDrive/AvatarM/avatar_m_pdo.c
+        ${CMAKE_SOURCE_DIR}/ServoDrive/AvatarM/avatar_m_position.c
+        ${CMAKE_SOURCE_DIR}/ServoDrive/CiA402/cia402.c
+    )
+
+    target_compile_features(
+        avatar_m_silkit_motor_bank
+        PRIVATE
+        cxx_std_17
+    )
+
+    target_include_directories(
+        avatar_m_silkit_motor_bank
+        PRIVATE
+
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/CANComm
+        ${CMAKE_SOURCE_DIR}/CANComm/CANopen
+        ${CMAKE_SOURCE_DIR}/CANComm/SILKit
+        ${CMAKE_SOURCE_DIR}/ServoDrive/AvatarM
+        ${CMAKE_SOURCE_DIR}/ServoDrive/AvatarM/Sim
+        ${CMAKE_SOURCE_DIR}/ServoDrive/CiA402
+        ${CMAKE_SOURCE_DIR}/Simulation/AvatarM_CAN
+    )
+
+    target_link_libraries(
+        avatar_m_silkit_motor_bank
+        PRIVATE
+
+        silkit_can_backend
+        Threads::Threads
+        m
+    )
 
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     function(add_silkit_registry_test target)
