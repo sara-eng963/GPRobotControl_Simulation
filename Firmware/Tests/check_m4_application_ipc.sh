@@ -32,11 +32,17 @@ for symbol in application_ipc_service_initialize application_ipc_service_run app
     echo "FAIL: missing $symbol" >&2; exit 1;
   }
 done
-python3 - "$FW/CM4/Core/Src/main.c" "$FW/Common/Src/ipc_mailbox_freertos.c" <<'PY'
+python3 - "$FW/CM4/Core/Src/main.c" "$FW/Common/Src/ipc_mailbox_freertos.c" "$ROOT/Intercore/ipc_mailbox_freertos.c" <<'PY'
 from pathlib import Path
+import re
 import sys
 main = Path(sys.argv[1]).read_text()
-ipc = Path(sys.argv[2]).read_text()
+wrapper = Path(sys.argv[2])
+canonical = Path(sys.argv[3])
+body = re.sub(r"/\*.*?\*/|//[^\n]*", "", wrapper.read_text(), flags=re.S).strip()
+assert body == '#include "../../../../Intercore/ipc_mailbox_freertos.c"'
+assert (wrapper.parent / "../../../../Intercore/ipc_mailbox_freertos.c").resolve() == canonical.resolve()
+ipc = canonical.read_text()
 start = main.index('/* USER CODE BEGIN 5 */')
 end = main.index('/* USER CODE END 5 */', start)
 block = main[start:end]

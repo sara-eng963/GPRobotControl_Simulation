@@ -170,6 +170,44 @@ CANopen master and all safety policy remain separate and untouched.
 Gate for this batch: rerun A02.1, C2B, both ARM builds and host CTest.
 No C03.2 compilation or runtime result is claimed yet.
 
+## C03.2 verification (local WSL)
+
+At commit `39a7e6a`, local A02.1 and C2B passed, including all 9/9
+production-master mutations. CM7 and CM4 Debug builds passed with identical
+translation-unit counts and text/data/bss sizes to C03.1. Full host CTest
+remains outstanding.
+
+## C03.3 — shared Intercore protocol foundation
+
+The five byte-identical Common-to-root protocol files now forward to the
+canonical root implementations and declarations:
+
+- `Common/Inc/ipc_mailbox.h` → `Intercore/ipc_mailbox.h`
+- `Common/Inc/trajectory_stream.h` → `Intercore/trajectory_stream.h`
+- `Common/Inc/validation_storage_wire.h` → `Intercore/validation_storage_wire.h`
+- `Common/Src/ipc_mailbox_freertos.c` → `Intercore/ipc_mailbox_freertos.c`
+- `Common/Src/trajectory_stream.c` → `Intercore/trajectory_stream.c`
+
+Existing Common paths and build graph are preserved; the C compatibility
+units must not be compiled alongside their root source in the same image.
+The IPC ABI selection, FreeRTOS include selection, trajectory protocol and
+nonblocking send/receive operations are unchanged. The original portable
+protocol check now requires the exact canonical include for each shared
+unit and continues token parity checks on the six unswitched storage files
+and compiles/runs the existing target protocol fixtures. The CM4 IPC
+source-policy check likewise verifies the wrapper and inspects the canonical
+nonblocking transport, retaining its existing assertions.
+
+The eight Application Intercore copies remain separate in this batch:
+their headers depend directly or transitively on state-machine declarations,
+including the divergent path execution interface. Review those dependencies
+before consolidation. No Supervisor, storage service, IPC policy, shared
+memory mapping, vendor source or build metadata was changed.
+
+Gate: portable protocol fixtures, CM4 application IPC check, shared layout,
+both ARM builds and firmware integration check. Full host CTest remains
+required before final acceptance. These tests have not yet run for C03.3.
+
 ## Application inventory
 
 Paths below are relative to the named Application tree and also identify the

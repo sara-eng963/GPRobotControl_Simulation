@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify exact host/target protocol parity and run target protocol fixtures."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -30,10 +31,21 @@ def main():
         ("trajectory_stream_path_port.h", APP),
         ("trajectory_stream_path_port.c", APP),
     ]:
-        expected = tokens((ROOT / "Intercore" / name).read_text())
-        actual = tokens((directory / name).read_text())
-        assert expected == actual, f"Protocol token drift beyond identifier renames: {name}"
-        print("PASS: host/target token parity:", name, flush=True)
+        canonical = ROOT / "Intercore" / name
+        target = directory / name
+        expected = tokens(canonical.read_text())
+        actual = tokens(target.read_text())
+        if directory in (COMMON / "Inc", COMMON / "Src"):
+            # Shared units must contain exactly one include of the canonical
+            # file, with no extra declarations or implementation.
+            relative = Path(os.path.relpath(canonical, target.parent)).as_posix()
+            assert actual == tokens(f'#include "{relative}"'), (
+                f"Shared protocol wrapper drift: {name}")
+            assert (target.parent / relative).resolve() == canonical.resolve()
+            print("PASS: canonical host/target protocol source:", name, flush=True)
+        else:
+            assert expected == actual, f"Protocol token drift beyond identifier renames: {name}"
+            print("PASS: host/target token parity:", name, flush=True)
     with tempfile.TemporaryDirectory(prefix="firmware-protocol-") as tmp:
         tmp = Path(tmp)
         sources = [COMMON / "Src/trajectory_stream.c",
