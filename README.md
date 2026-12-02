@@ -31,11 +31,11 @@ For setup, smoke tests, verification, logs and troubleshooting, see the
 | Directory | Responsibility |
 | --- | --- |
 | [ControlCore](ControlCore) | Robot configuration, kinematics, math, trajectory generation and execution buffers |
-| [CANComm](CANComm) | Host CANopen stack, transport interfaces and SIL Kit backend |
+| [CANComm](CANComm) | Canonical CAN transport/protocol helpers, legacy master and SIL Kit backend |
 | [ServoDrive](ServoDrive) | AVATAR M / CiA-402 protocol and joint-drive adapters |
-| [StateMachine](StateMachine) | Host state machine and Supervisor implementation |
+| [StateMachine](StateMachine) | Canonical shared state logic; legacy Boot, PathExecution and Supervisor |
 | [HandGuiding](HandGuiding) | F/T transport and processing, admittance and command gating |
-| [Intercore](Intercore) | Host IPC, validation and trajectory storage/streaming services |
+| [Intercore](Intercore) | Canonical IPC, validation, HMI lifecycle and trajectory storage/streaming services; host path adapter |
 | [Firmware/STM32H745](Firmware/STM32H745) | Authoritative STM32 target: CM7 application, CM4 services, shared target IPC, board and vendor code |
 | [Simulation](Simulation) | Unified host runtime, legacy host regressions, virtual drives, F/T and storage models, Renode |
 | [HMI](HMI) / [MATLAB](MATLAB) | Operator applications and visualization |
@@ -44,10 +44,12 @@ For setup, smoke tests, verification, logs and troubleshooting, see the
 The unified `robot_simulation` target builds production CM7 Supervisor,
 CANopen and state sources together with target IPC/storage services and
 host-specific adapters. The older `supervisor_silkit_sim` target and root
-host implementations still serve regression paths. They are not interchangeable
-with the production variants. Do not copy one implementation over the other.
-Portable math, drive and guidance sources are linked into STM32 via CubeIDE
-resources; forwarding headers are not independent implementations.
+host implementations still serve regression paths. Only the divergent master,
+Boot, PathExecution, Supervisor and PathExecution-dependent adapter remain
+separate; do not copy one variant over the other. Shared CAN, StateMachine
+and Intercore definitions are edited at repository root. Target forwarding
+headers and compatibility translation units preserve existing build paths.
+Portable math, drive and guidance sources are linked via CubeIDE resources.
 See [firmware source ownership](Firmware/README.md).
 
 ## Build and test

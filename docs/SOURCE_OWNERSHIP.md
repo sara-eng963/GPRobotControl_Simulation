@@ -1,8 +1,10 @@
 # Source ownership audit — C03
 
-Scope: committed cleanup baseline `2ac8bd1`. Local uncommitted Supervisor,
-guidance, simulation build and memory benchmark changes are not included.
-This inventory is not a build or runtime verification result.
+The initial inventory used cleanup baseline `2ac8bd1`; the implementation
+batches use development checkpoint `fb43408` and its descendants. The audit
+counts and Application inventory below are historical baseline counts.
+Current ownership and targeted verification are summarized here and in the
+individual batch records.
 
 ## Current ownership
 
@@ -11,11 +13,13 @@ This inventory is not a build or runtime verification result.
 | Portable kinematics, configuration and trajectories | `ControlCore/`; CM7 links selected root C files |
 | AVATAR M / CiA-402 and joint-drive adapters | `ServoDrive/`; CM7 links selected root C files |
 | Admittance, F/T processing and guidance | `HandGuiding/`; CM7 links selected root C files |
-| Production CANopen coordinator and state machine | `Firmware/STM32H745/CM7/Application/CANComm/` and `StateMachine/` under the same Application directory |
-| Legacy host CANopen and state machine | Root `CANComm/` and `StateMachine/`; retained for host regressions |
-| Target IPC, trajectory wire protocol and safety contracts | `Firmware/STM32H745/Common/` |
-| Target validation and playback storage services | `Firmware/STM32H745/CM7/Application/Intercore/`; CM4 links two worker C units from this location |
-| Host IPC/storage regression services | Root `Intercore/` |
+| Shared CAN transport and protocol helpers | Root `CANComm/`; target paths forward to these definitions |
+| Shared StateMachine logic and declarations | Root `StateMachine/`; target paths forward to these definitions |
+| Production master, Boot, PathExecution and Supervisor | `Firmware/STM32H745/CM7/Application/CANComm/` and `StateMachine/` under that Application directory |
+| Legacy host master, Boot, PathExecution and Supervisor | Root `CANComm/` and `StateMachine/`; retained for host regressions |
+| Shared IPC, HMI lifecycle, validation and playback storage | Root `Intercore/`; target Common and Application entry paths forward to these definitions |
+| PathExecution-dependent stream adapter | Root and target `Intercore/trajectory_stream_path_port.c/.h`; deliberately separate |
+| Target-specific IPC startup and safety contracts | `Firmware/STM32H745/Common/` |
 | Physical target integration | CM4/CM7 `Core/`, CM7 `Board/`, target Common and CubeIDE metadata |
 | Unified host integration | `Simulation/Robot/` |
 | Legacy host integration | `Simulation/supervisor_silkit_main.c` |
@@ -42,7 +46,7 @@ This inventory is not a build or runtime verification result.
 - [ARM build tool](../Firmware/Tests/build_stm32.py) resolves the CubeIDE
   resource and include graphs. Do not change one build graph in isolation.
 
-## Audit counts
+## Initial audit counts (before consolidation)
 
 Same relative path under root and CM4/CM7 Application:
 
@@ -320,7 +324,54 @@ Gate: portable protocol, full state-machine alignment including mutations,
 production CANopen ABI, both ARM builds and firmware integration.
 Full host CTest is still required; no C03.5 runtime results are claimed.
 
-## Application inventory
+## C03.5 verification and final ownership review
+
+At commit `55eaed8`, all requested local targeted tests passed:
+portable protocol fixtures, production and desktop state-machine alignment,
+11 injected-time P04 scenarios, 19 behavioral mutations, CANopen ABI and
+adapter tests, both ARM Debug builds and firmware integration. CM7 and CM4
+sizes stayed at 230768/112/114632 and 34800/100/38656 bytes (text/data/bss),
+respectively. The shared SRAM4 allocations and translation-unit counts
+(103 CM7, 48 CM4) also remained unchanged.
+
+Compared with checkpoint `fb43408`, the implementation batches changed
+43 duplicate files into forwarding entries (25 headers and 18 C units),
+eliminating 339313 bytes of redundant source text. The canonical sources,
+all eight divergent production/host files, both PathExecution-dependent
+adapter copies, and build metadata are byte-identical to that checkpoint.
+Three test scripts were adapted; no original test cases were removed.
+No tracked files were deleted in these consolidation batches.
+
+| Application classification | Initial | Current |
+| --- | ---: | ---: |
+| Identical full copies | 37 | 2 |
+| Divergent non-forwarding files | 11 | 8 |
+| Forwarding headers | 34 | 56 |
+| Compatibility C units | 0 | 16 |
+
+The five Common protocol wrappers are additional (three headers and two C units).
+The two identical adapter copies remain separate because selecting the wrong
+PathExecution declaration could change the production interface. The eight
+genuinely divergent files are not duplication targets without a deliberate
+behavior/API migration. Further consolidation is not needed for C03.
+
+**Status:** source ownership consolidation and targeted local regressions
+complete; broad host integration gate pending. Run the existing unified
+verification launcher with a new external evidence directory, with all
+dependencies present and other simulation instances stopped:
+
+~~~bash
+./scripts/run_robot_simulation.sh --verify \\
+  --output "$HOME/c03-verification-$(date +%Y%m%d-%H%M%S)"
+~~~
+
+This uses the existing gate (all registered CTests, required registration
+checks, P05 acceptance, ARM builds and mutation checks). A failed or NOT RUN
+gate is not a pass. Review failures before C04; compare with the development
+checkpoint when necessary to distinguish pre-existing failures from cleanup
+regressions. Hardware timing and commissioning remain unverified.
+
+## Application inventory (historical baseline)
 
 Paths below are relative to the named Application tree and also identify the
 corresponding root path. Forwarding entries are physical wrappers, not copies.

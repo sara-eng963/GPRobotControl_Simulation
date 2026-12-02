@@ -21,18 +21,21 @@ These reports describe their recorded revisions, not new verification of this ch
 - STM32H745/CM7: Supervisor/CANopen integration, generated initialization,
   ZITX startup and FLASH/RAM linker scripts.
 - STM32H745/CM4: generated initialization, IPC/HMI and separate validation task.
-- STM32H745/Common: single target IPC/trajectory headers and transport sources,
-  SRAM4 map and EXTI notifications.
+- STM32H745/Common: target IPC/trajectory entry paths forwarding to canonical
+  root Intercore sources, plus target-owned SRAM4 map and EXTI notifications.
 - STM32H745/Drivers and Middlewares: target HAL, CMSIS and FreeRTOS dependencies.
 
 CM4 links the two storage worker sources from CM7/Application/Intercore;
-each image compiles its own copy, with one M4 task owning physical callbacks.
+each image compiles the shared implementation, with one M4 task owning physical callbacks.
 CM7 never calls flash storage in its control loop; unused M4 operations are
 discarded from its ELF. The 34 portable ControlCore/ServoDrive/HandGuiding C
 units are Eclipse-linked to the repository implementation. Forwarding headers
-preserve include paths without another editable definition.
-The root host API remains separate. Firmware-specific Supervisor, CANopen and
-Intercore variants stay in the target tree; do not stage host copies over them.
+preserve include paths without another editable definition. The C03 shared
+CAN, Intercore and StateMachine units use canonical root implementations via
+compatibility translation units. Compile each entry or its canonical source,
+never both in one image. The production CANopen master, Boot, PathExecution,
+Supervisor and PathExecution-dependent stream adapter stay in the target tree.
+See [the source ownership audit](../docs/SOURCE_OWNERSHIP.md) for the full map.
 The unified host simulation compiles these target application sources using
 host adapters; see [its build composition](../Simulation/Robot/robot_simulation.cmake).
 
