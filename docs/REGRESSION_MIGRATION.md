@@ -33,7 +33,7 @@ recovery claim, and do not loosen the freshness or authorization checks.
 
 Source registration: [legacy CMake](../supervisor_silkit_sim.cmake) and
 [production CMake](../Simulation/Robot/robot_simulation.cmake).
-All 21 CTest registrations that invoke the legacy Supervisor executable
+All 22 CTest registrations that invoke the legacy Supervisor executable
 are accounted for below. Counts are registrations, not distinct scripts.
 
 | Legacy registration(s) | Count | Current production coverage | Disposition |
@@ -44,9 +44,9 @@ are accounted for below. Counts are registrations, not distinct scripts.
 | supervisor_silkit_guidance_sim_motor_{none,stale_ft,bad_feedback} | 3 | robot_production_virtual_ft and robot_guidance_first_failure partially exercise motion/faults | Migrate nominal motion and distinct stale-input/bad-feedback rejection coverage |
 | supervisor_silkit_guidance_4f1_sustained | 1 | robot_guidance_zero_runtime checks sustained zero-force, clocks and dropout; nonzero sustained motion is distinct | Migrate trace duration, movement, fault-free and dispatch metrics |
 | supervisor_silkit_virtual_ft_input | 1 | robot_production_virtual_ft uses the same Python fixture with robot_simulation | Already registered against production; retain production result |
-| supervisor_silkit_virtual_ft_3b_{matrix,mixed,sustained,duplicate,out_of_order,nonfinite,truncated,disabled,range,dropout} | 9 | Single virtual-F/T sequence and receiver/clock tests provide partial coverage; no production registrations for this matrix | Run existing nine scenarios against production; retain force direction, decay, feedback freshness, step/tracking limits and fault rejection assertions |
+| supervisor_silkit_virtual_ft_3b_{matrix,mixed,sustained,duplicate,out_of_order,nonfinite,truncated,disabled,range,dropout} | 10 | Single virtual-F/T sequence and receiver/clock tests provide partial coverage; no production registrations for this matrix | Run existing ten scenarios against production; retain force direction, decay, feedback freshness, step/tracking limits and fault rejection assertions |
 | supervisor_silkit_flash_{cancel,program_fail} | 2 | robot_flash_{cancel,program_fail} use the same Python fixture against robot_simulation | Already registered against production; retain production results |
-| Total | 21 | 3 directly reused; 2 partial sequence replacements; 16 remaining migration/comparison | No registrations removed yet |
+| Total | 22 | 3 directly reused; 2 partial sequence replacements; 17 remaining migration/comparison | No registrations removed yet |
 
 The independent guidance analyzer fixture, virtual F/T protocol/sensor/client/
 controls, P06 GUI timing, SIL Kit backend/motor tests and Renode QSPI tests
@@ -83,7 +83,7 @@ share the legacy CMake file and must remain available.
    regression and strengthen existing E-stop observation to verify accepted
    operator events and continued inhibition. Keep the original failure
    documented; do not claim successful in-session recovery.
-2. C04.1b: register the existing nine virtual-F/T matrix cases against
+2. C04.1b: register the existing ten virtual-F/T matrix cases against
    robot_simulation; run them individually and investigate failures without
    weakening assertions. Compare storage-sequence-specific assertions.
 3. C04.1c: map synthetic guidance observer, bad-feedback, nominal motion
@@ -113,4 +113,39 @@ nonzero fault code, wire feed off and no reset acknowledgement. Native
 production regressions still directly test revoked CAN permission; these
 host observations alone are not proof of every CAN frame or physical stop.
 The strict verifier now requires the new test registration. No controller
-or legacy test was modified or removed. Local execution is pending.
+or legacy test was modified or removed.
+
+Local evidence at `ff05769`: full incremental build passed; verification
+contracts, external fault and slow-checkpoint sequence passed. The first
+nominal sequence run failed during preview at sample 300/598 with code
+393234 (0x00060012, PATH_EXEC_ERR_CYCLIC_FEEDBACK). Maximum host release
+gap was 35.779 ms, above the 20-ms watchdog; exact failing axis/age was
+not captured, so host scheduling is plausible, not proven. Three isolated
+nominal sequence reruns passed (39.06, 38.74, 38.93 s). Every targeted test
+now has passing evidence, but the intermittent failure remains recorded.
+No watchdog change, automatic retry in the strict gate or reliability
+claim is justified by these reruns.
+
+## C04.1b — production virtual F/T matrix registration
+
+Corrected an arithmetic error in the initial inventory: Stage 3B contains
+ten cases (three nominal scenarios and seven fault scenarios), making 22
+legacy runtime registrations, not 21. All ten are now additionally
+registered against robot_simulation and required by the full verifier.
+The Python fixture, scenario inputs, assertion thresholds and 190-second
+CTest timeout are unchanged. All registrations run serially to avoid
+shared CAN/UDP port contention. Legacy registrations remain until migration
+passes. Production execution of the ten cases is pending.
+
+Storage comparison: the legacy flash sequence's additional requirements
+are live validation telemetry (at least two validation packets, no
+observed inter-packet gap over 500 ms) and a durable commit/reload marker.
+The existing production robot_flash_cancel and robot_flash_program_fail
+fixtures apply the same validation telemetry check during successful
+revalidation and require exactly one successful recovered commit.
+They also test cancellation while erase is in flight (RESET within 500 ms),
+page-program failure, and successful re-teaching. The production sequence
+checks durable NOR reload, CRC-verified playback, full and partial stream
+release and MATLAB UDP. The legacy expectation of same-session recovery
+is deliberately not claimed by these tests. Preserve all of these tests
+and the unresolved recovery limitation when retiring the legacy runtime.

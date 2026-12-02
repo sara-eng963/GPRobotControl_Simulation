@@ -85,6 +85,19 @@ if(ENABLE_SILKIT)
         $<TARGET_FILE:robot_simulation>)
     set_tests_properties(robot_production_virtual_ft PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE)
 
+    # Preserve the original Stage 3B fixture and limits against production sources.
+    foreach(stage3b_case IN ITEMS
+            matrix mixed sustained duplicate out_of_order nonfinite
+            truncated disabled range dropout)
+        add_test(NAME robot_production_virtual_ft_3b_${stage3b_case}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_supervisor_silkit_virtual_ft_3b.py
+                ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
+                $<TARGET_FILE:robot_simulation> ${stage3b_case})
+        set_tests_properties(robot_production_virtual_ft_3b_${stage3b_case}
+            PROPERTIES TIMEOUT 190 RUN_SERIAL TRUE)
+    endforeach()
+
     add_executable(test_robot_guidance_audit
         ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_guidance_audit.c
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_guidance_audit.c
