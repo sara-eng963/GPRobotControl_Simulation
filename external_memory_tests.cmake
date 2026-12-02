@@ -34,7 +34,7 @@ endforeach()
 
 add_executable(path_execution_prefetch_test
     StateMachine/Tests/test_path_execution_prefetch.c
-    StateMachine/States/state_path_execution.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.c
     Simulation/Storage/trajectory_prefetch.c)
 target_compile_options(path_execution_prefetch_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 add_test(NAME path_execution_prefetch_test COMMAND path_execution_prefetch_test)

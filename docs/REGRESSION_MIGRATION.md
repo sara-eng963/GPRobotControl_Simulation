@@ -237,3 +237,26 @@ also rejected before authorization. All mocked state/timestamps are
 unit-test inputs, not real drive measurements. No production source changes.
 The root Boot implementation remains only for remaining desktop Supervisor
 consumers. Local compilation and execution are pending.
+
+## C04.2b.3 — PathExecution and stream adapter regression migration
+
+Local evidence at c2f7a29: incremental build PASS; joint_drive_boot_test
+and supervisor_interface_test PASS (2/2).
+
+The prefetch execution regression now compiles the authoritative target
+PathExecution implementation and includes its header. The comparison
+found only the host timing instrumentation macro and the legacy
+configurable feedback-age override differ in the C implementation.
+The production configuration has no override. Replace the obsolete
+100-ms host-window test with an exact fixed-watchdog boundary check:
+20 ms accepted, 21 ms rejected, wire off, one controlled-stop request,
+no additional target. All other existing prefill, pacing, skip, final
+feedback, pause/resume, replay, starvation, permission and fault checks
+remain. The trajectory path adapter library and fixture now compile and
+include the target adapter. Its bodies are byte-identical to the root
+adapter, but the production PathExecution type is the authoritative one.
+No firmware source, threshold or protocol change. The root execution
+source remains for the two desktop Supervisor build consumers and
+alignment runner; the old root adapter is retained until the final
+consumer audit. Mock inputs are unit-test evidence only. Local build
+and execution are pending.

@@ -113,7 +113,7 @@ set_tests_properties(intercore_trajectory_stream_test
 # Verify the actual PathExecutionServices callback ABI can consume the
 # M7-owned side of the cross-core stream. Existing SIL Kit path unchanged.
 add_library(intercore_trajectory_path_port STATIC
-    Intercore/trajectory_stream_path_port.c)
+    Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.c)
 target_link_libraries(intercore_trajectory_path_port PUBLIC
     intercore_trajectory_stream)
 target_compile_features(intercore_trajectory_path_port PUBLIC c_std_11)

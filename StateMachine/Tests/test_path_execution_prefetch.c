@@ -1,6 +1,6 @@
 /* Real execution state + SRAM prefetch + fake six-axis drive port.
  * No physical motor behavior or wall-clock deadline claims. */
-#include "../States/state_path_execution.h"
+#include "../../Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.h"
 #include "../../Simulation/Storage/trajectory_prefetch.h"
 #include "fake_joint_drive.h"
 #include <assert.h>
@@ -92,7 +92,10 @@ static void enter(Test *t, RobotExecutionMode mode)
         .expected_source_revision = t->metadata.source_revision,
         .expected_artifact_crc = t->metadata.artifact_crc
     };
-    PathExecutionConfig config = {1000, 1, 0};
+    PathExecutionConfig config = {
+        .controlled_stop_timeout_ms = 1000U,
+        .clearance_stable_cycles = 1U
+    };
     PathExecutionServices services = {
         .read_sample = take, .set_wire_feed_enabled = relay,
         .prepare_retraction = retract_prepare, .step_retraction = retract_step,
@@ -461,28 +464,37 @@ static void test_async_prefill_window(void)
     puts("[PASS] bounded async prefill does not enable drives/wire before 512 samples");
 }
 
-static void test_host_feedback_window(void)
+static void test_production_feedback_boundary(void)
 {
     Test t;
     init(&t, 128U, 2U, UINT32_MAX);
-    t.execution.config.feedback_max_age_us = 100000U;
     t.drive.auto_feedback = false;
-    for (uint32_t ms = 0U; ms <= 102U; ++ms) {
+    /* First command at 2 ms. A missing axis is tolerated through exactly
+     * 20 ms, but not one millisecond beyond the production watchdog. */
+    for (uint32_t ms = 0U; ms <= 22U; ++ms) {
         for (size_t axis = 1U; axis < JOINT_DRIVE_AXES; ++axis) {
             ++t.drive.sequence[axis];
             t.drive.axis[axis].timestamp_us = (uint64_t)ms * 1000U;
         }
         assert(step_at(&t, ms) == STATE_STEP_RUNNING);
     }
-    assert(step_at(&t, 103U) == STATE_STEP_FAILED);
+    assert(t.execution.feedback_age_us[0] == 20000U);
+    assert(t.stop_calls == 0U && t.wire);
+    const unsigned commands = t.drive.commands;
+    for (size_t axis = 1U; axis < JOINT_DRIVE_AXES; ++axis) {
+        ++t.drive.sequence[axis];
+        t.drive.axis[axis].timestamp_us = 23000U;
+    }
+    assert(step_at(&t, 23U) == STATE_STEP_FAILED);
     assert(t.execution.error == PATH_EXEC_ERR_CYCLIC_FEEDBACK);
-    assert(t.stop_calls == 1U && !t.wire);
-    puts("[PASS] Host window tolerates delay and still stops a missing axis");
+    assert(t.execution.feedback_age_us[0] == 21000U);
+    assert(t.stop_calls == 1U && !t.wire && t.drive.commands == commands);
+    puts("[PASS] Production watchdog accepts 20 ms and rejects 21 ms without another target");
 }
 
 int main(void)
 {
-    test_host_feedback_window();
+    test_production_feedback_boundary();
     test_time_paced_feedback_and_skips();
     test_async_prefill_window();
     test_following_error_and_permission_loss_hold();
