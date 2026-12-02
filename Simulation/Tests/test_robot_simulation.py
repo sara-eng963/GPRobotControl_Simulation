@@ -360,10 +360,18 @@ try:
     # The real Supervisor must release a partially consumed stream on HOME,
     # and automatically prepare it again for the next production execution.
     send(9)
-    wait_for(
-        lambda w: w[3] == 6 and w[55] >= sequence and as_float(w[33]) > 0,
+    # The previous completed execution can leave a progress value of 1.0
+    # visible during the transition into the next PATH_EXECUTION. UDP
+    # receipt alone does not establish consumption of this stream. Wait
+    # for strictly interior progress with ample remaining samples before
+    # issuing HOME; the release log below still proves actual consumption.
+    abort_status = wait_for(
+        lambda w: w[3] == 6 and w[55] >= sequence
+                  and 0.10 <= as_float(w[33]) <= 0.50,
         10,
     )
+    print(f"HOME ABORT requested at progress={as_float(abort_status[33]):.6f}",
+          flush=True)
     send(13)
     wait_for(lambda w: w[3] == 2 and w[55] >= sequence, 15)
     print("EXECUTION HOME ABORT DONE", flush=True)
@@ -468,4 +476,7 @@ if "[ROBOT_PLAYBACK]" not in supervisor_text:
 
 releases=re.findall(r"released epoch=(\d+) consumed=(\d+) total=(\d+)",supervisor_text)
 assert sum(int(n)==int(total) and int(n)>0 for _,n,total in releases)>=2, releases
-assert any(0<int(n)<int(total) for _,n,total in releases), "missing partial-stream release"
+print("PLAYBACK RELEASES (epoch, consumed, total):", releases, flush=True)
+assert any(0<int(n)<int(total) for _,n,total in releases), (
+    "missing partial-stream release", releases
+)
