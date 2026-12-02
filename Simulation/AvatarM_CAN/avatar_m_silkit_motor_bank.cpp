@@ -1,6 +1,7 @@
 #include "avatar_m_silkit_node.h"
 
 #include "../../ServoDrive/AvatarM/avatar_m_position.h"
+#include "../../ServoDrive/AvatarM/avatar_m_registers.h"
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <array>
@@ -18,6 +19,10 @@ namespace
 constexpr std::size_t kNodeCount = 6U;
 constexpr uint32_t kBitrate = 1000000U;
 constexpr double kMotionRateUnitsPerSecond = 1000000.0;
+// Simulation-only convention: target unit = motor RPM, feedback = 0.1 RPM.
+// These are not commissioned physical AVATAR scaling values.
+constexpr double kSpeedCountsPerSecondPerUnit = AVATAR_M_MANUAL_UNITS_PER_MOTOR_REV / 60.0;
+constexpr double kSpeedFeedbackPerUnit = 10.0;
 constexpr const char *kNetworkName = "CAN1";
 constexpr const char *kDefaultRegistryUri = "silkit://localhost:8500";
 
@@ -254,6 +259,13 @@ int main()
             static_cast<double>(
                 initial_position
             );
+        if (!avatar_m_node_configure_speed_model(&nodes[i].motor,
+                kSpeedCountsPerSecondPerUnit,kSpeedFeedbackPerUnit))
+        {
+            std::fprintf(stderr,"Could not configure ideal speed model for node %zu.\n",i+1U);
+            close_nodes(nodes,created_count);
+            return 1;
+        }
     }
 
     std::printf(
@@ -290,6 +302,10 @@ int main()
             continue;
         }
 
+        // Keep real elapsed time for the speed-mode watchdog. Preserve the
+        // legacy 100 ms cap for the position follower.
+        const auto velocity_elapsed_ms = static_cast<uint32_t>(
+            elapsed_ms > 0xFFFFFFFFLL ? 0xFFFFFFFFLL : elapsed_ms);
         if (elapsed_ms > 100)
         {
             elapsed_ms = 100;
@@ -313,7 +329,8 @@ int main()
             AvatarMNodeSim &motor =
                 nodes[i].motor;
 
-            if (motor.active_target_valid)
+            if (motor.work_mode!=(uint8_t)AVATAR_M_MODE_SPEED &&
+                motor.active_target_valid)
             {
                 const double target =
                     static_cast<double>(
@@ -350,10 +367,12 @@ int main()
             const AvatarMSilKitStepResult heartbeat_result =
                 avatar_m_silkit_node_tick_ms(
                     &nodes[i],
-                    static_cast<uint32_t>(
-                        elapsed_ms
-                    )
+                    motor.work_mode==(uint8_t)AVATAR_M_MODE_SPEED
+                        ? velocity_elapsed_ms : static_cast<uint32_t>(elapsed_ms)
                 );
+
+            if (motor.work_mode==(uint8_t)AVATAR_M_MODE_SPEED)
+                simulated_positions[i]=static_cast<double>(motor.actual_position);
 
             if (heartbeat_result == AVATAR_M_SILKIT_ERROR)
             {

@@ -132,28 +132,22 @@ AvatarMSilKitStepResult avatar_m_silkit_node_tick_ms(
         return AVATAR_M_SILKIT_ERROR;
     }
 
-    CanFrame heartbeat{};
-
-    if (!avatar_m_node_tick_ms(
-            &node->motor,
-            elapsed_ms,
-            &heartbeat))
+    CanFrame heartbeat{}, position{};
+    bool sent=false;
+    if (avatar_m_node_tick_ms(&node->motor,elapsed_ms,&heartbeat))
     {
-        return AVATAR_M_SILKIT_IDLE;
+        if (can_backend_send(&node->backend,&heartbeat)!=CAN_BACKEND_OK)
+            return AVATAR_M_SILKIT_ERROR;
+        sent=true;
     }
-
-    const CanBackendResult send_result =
-        can_backend_send(
-            &node->backend,
-            &heartbeat
-        );
-
-    if (send_result != CAN_BACKEND_OK)
+    /* Both may be due on the same tick. Do not return after the heartbeat. */
+    if (avatar_m_node_take_position_event(&node->motor,&position))
     {
-        return AVATAR_M_SILKIT_ERROR;
+        if (can_backend_send(&node->backend,&position)!=CAN_BACKEND_OK)
+            return AVATAR_M_SILKIT_ERROR;
+        sent=true;
     }
-
-    return AVATAR_M_SILKIT_FRAME_SENT;
+    return sent ? AVATAR_M_SILKIT_FRAME_SENT : AVATAR_M_SILKIT_IDLE;
 }
 
 

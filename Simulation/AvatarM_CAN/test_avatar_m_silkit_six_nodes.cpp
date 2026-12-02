@@ -155,10 +155,11 @@ bool pump_until_target_active(
     return false;
 }
 
-bool receive_all_tpdo4(
+bool receive_all_feedback(
     CanBackend *controller,
     std::array<CanFrame, kNodeCount> *frames,
-    std::chrono::milliseconds timeout
+    std::chrono::milliseconds timeout,
+    uint16_t base=0x480U
 )
 {
     std::array<bool, kNodeCount> received{};
@@ -194,7 +195,7 @@ bool receive_all_tpdo4(
                 static_cast<uint8_t>(i + 1U);
 
             const uint16_t expected_id =
-                static_cast<uint16_t>(0x480U + node_id);
+                static_cast<uint16_t>(base + node_id);
 
             if (
                 frame.id == expected_id &&
@@ -358,6 +359,8 @@ int main()
             return 1;
         }
 
+        CHECK(avatar_m_node_configure_speed_model(&motors[i].motor,2.0,10.0),
+              "Explicit simulation-only speed scaling");
         /* Vendor-documented CANopen interpolation work mode. */
         avatar_m_node_set_work_mode(
             &motors[i].motor,
@@ -530,7 +533,7 @@ int main()
     std::array<CanFrame, kNodeCount> tpdo_frames{};
 
     CHECK(
-        receive_all_tpdo4(
+        receive_all_feedback(
             &controller,
             &tpdo_frames,
             5s
@@ -671,6 +674,136 @@ int main()
         all_heartbeats_correct,
         "All 6 operational heartbeat payloads are 0x05"
     );
+
+    /* Reuse the very same participants, switching via actual bus SDOs.
+     * Every SDO must receive its own write acknowledgement. */
+    CanFrame preop{}; preop.id=0; preop.dlc=2; preop.data[0]=0x80;
+    CHECK(send_with_timeout(&controller,&preop,3s),"Broadcast pre-operational");
+    for (auto &motor : motors)
+        CHECK(pump_until_nmt_state(&motor,AVATAR_M_NMT_PRE_OPERATIONAL,3s),
+              "Node enters pre-operational for mode change");
+
+    auto write_all = [&](uint8_t cmd,uint16_t index,uint8_t sub,uint32_t value) {
+        bool ok=true;
+        for (std::size_t i=0;i<kNodeCount;++i) {
+            CanFrame f{};
+            f.id=static_cast<uint16_t>(0x601U+i); f.dlc=8;
+            f.data[0]=cmd; f.data[1]=static_cast<uint8_t>(index);
+            f.data[2]=static_cast<uint8_t>(index>>8); f.data[3]=sub;
+            for (unsigned j=0;j<4;++j) f.data[4+j]=static_cast<uint8_t>(value>>(8*j));
+            if (!send_with_timeout(&controller,&f,3s)) ok=false;
+        }
+        for (auto &motor:motors)
+            if (!pump_until_tpdo_sent(&motor,3s)) ok=false;
+        std::array<CanFrame,kNodeCount> replies{};
+        if (!receive_all_feedback(&controller,&replies,5s,0x580U)) return false;
+        for (const auto &f:replies)
+            if (f.dlc!=8 || f.data[0]!=0x60 ||
+                f.data[1]!=static_cast<uint8_t>(index) ||
+                f.data[2]!=static_cast<uint8_t>(index>>8) || f.data[3]!=sub) ok=false;
+        return ok;
+    };
+    CHECK(write_all(0x2F,0x6060,0,3),"All six accept mode-3 SDO");
+    CHECK(write_all(0x23,0x60FF,0,0),"All six initialize zero speed");
+    CHECK(write_all(0x2B,0x1800,5,10),"All six configure 10 ms TPDO1");
+    CHECK(write_all(0x2B,0x6040,0,6),"Shutdown sequence");
+    CHECK(write_all(0x2B,0x6040,0,7),"Switch-on sequence");
+    CHECK(write_all(0x2B,0x6040,0,15),"Enable-operation sequence");
+    CHECK(send_with_timeout(&controller,&nmt_start,3s),"Start six speed-mode nodes");
+    for (auto &motor:motors)
+        CHECK(pump_until_nmt_state(&motor,AVATAR_M_NMT_OPERATIONAL,3s),
+              "Speed-mode node operational");
+    CanFrame host_hb{};
+    host_hb.id=0x77F; host_hb.dlc=1; host_hb.data[0]=5;
+    CHECK(send_with_timeout(&controller,&host_hb,3s),"Host heartbeat sent");
+    bool armed=true;
+    for (auto &motor:motors) {
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!motor.motor.consumer_heartbeat_seen &&
+               std::chrono::steady_clock::now()<deadline) {
+            if (avatar_m_silkit_node_pump_once(&motor)==AVATAR_M_SILKIT_ERROR) break;
+            std::this_thread::sleep_for(2ms);
+        }
+        armed=armed && motor.motor.consumer_heartbeat_seen;
+    }
+    CHECK(armed,"All six watchdogs armed");
+    const std::array<int32_t,kNodeCount> speeds={100,-200,300,-400,500,-600};
+    auto send_speeds = [&](bool zero) {
+        bool ok=true;
+        for (std::size_t i=0;i<kNodeCount;++i) {
+            CanFrame f{};
+            if (!avatar_m_build_rpdo3(static_cast<uint8_t>(i+1),0x000F,
+                    zero?0:speeds[i],&f) || !send_with_timeout(&controller,&f,3s)) ok=false;
+        }
+        for (auto &motor:motors)
+            if (!pump_until_tpdo_sent(&motor,3s)) ok=false;
+        std::array<CanFrame,kNodeCount> replies{};
+        if (!receive_all_feedback(&controller,&replies,5s,0x380U)) return false;
+        for (std::size_t i=0;i<kNodeCount;++i) {
+            AvatarMVelocityFeedback v{};
+            if (!avatar_m_parse_tpdo3(static_cast<uint8_t>(i+1),&replies[i],&v) ||
+                v.actual_speed!=(zero?0:speeds[i]*10) ||
+                motors[i].motor.active_target_speed!=(zero?0:speeds[i])) ok=false;
+        }
+        return ok;
+    };
+    CHECK(send_speeds(false),"Six independent signed RPDO3 commands and TPDO3 replies without SYNC");
+    bool no_jump=true;
+    for (std::size_t i=0;i<kNodeCount;++i)
+        no_jump=no_jump && motors[i].motor.actual_position==kActualPositions[i];
+    CHECK(no_jump,"No instantaneous position jump");
+    for (auto &motor:motors)
+        CHECK(avatar_m_silkit_node_tick_ms(&motor,10)==AVATAR_M_SILKIT_FRAME_SENT,
+              "Periodic TPDO1 sent");
+    std::array<CanFrame,kNodeCount> positions{};
+    CHECK(receive_all_feedback(&controller,&positions,5s,0x180U),"Six TPDO1 frames received");
+    bool position_ok=true;
+    for (std::size_t i=0;i<kNodeCount;++i) {
+        AvatarMFeedback p{};
+        position_ok=position_ok &&
+            avatar_m_parse_tpdo1(static_cast<uint8_t>(i+1),&positions[i],&p) &&
+            p.actual_position==kActualPositions[i]+speeds[i]/50;
+    }
+    CHECK(position_ok,"Six independent integrated positions match 10 ms reference");
+    CHECK(send_speeds(true),"Six zero-speed commands acknowledged");
+    // Both heartbeat and TPDO1 are due at the next tick; collect together
+    // so neither frame type can be accidentally discarded by a filter.
+    for (auto &motor:motors)
+        CHECK(avatar_m_silkit_node_tick_ms(&motor,990)==AVATAR_M_SILKIT_FRAME_SENT,
+              "Coincident heartbeat and position event tick");
+    std::array<bool,kNodeCount> got_hb{},got_pos{};
+    std::size_t received=0;
+    const auto deadline=std::chrono::steady_clock::now()+5s;
+    while (received<2*kNodeCount && std::chrono::steady_clock::now()<deadline) {
+        CanFrame f{};
+        const auto result=can_backend_receive(&controller,&f);
+        if (result==CAN_BACKEND_ERROR) break;
+        if (result==CAN_BACKEND_WOULD_BLOCK) {
+            std::this_thread::sleep_for(2ms); continue;
+        }
+        for (std::size_t i=0;i<kNodeCount;++i) {
+            if (f.id==0x701U+i && !got_hb[i] && f.dlc==1 && f.data[0]==5) {
+                got_hb[i]=true; ++received;
+            }
+            if (f.id==0x181U+i && !got_pos[i]) {
+                AvatarMFeedback p{};
+                if (avatar_m_parse_tpdo1(static_cast<uint8_t>(i+1),&f,&p) &&
+                    p.actual_position==kActualPositions[i]+speeds[i]/50) {
+                    got_pos[i]=true; ++received;
+                }
+            }
+        }
+    }
+    CHECK(received==2*kNodeCount,"All 12 coincident feedback and heartbeat frames received; zero speed holds");
+    CHECK(send_speeds(false),"Fresh velocity commands before watchdog timeout");
+    bool stopped=true;
+    for (auto &motor:motors) {
+        if (avatar_m_silkit_node_tick_ms(&motor,1100)==AVATAR_M_SILKIT_ERROR) stopped=false;
+        stopped=stopped && motor.motor.communication_drop_alarm &&
+            motor.motor.active_target_speed==0 && motor.motor.actual_speed==0;
+    }
+    CHECK(stopped,"All six watchdogs clear speed on timeout");
+    std::puts("V04.4B SIX-NODE SIL KIT VELOCITY TRANSPORT");
 
     can_backend_close(&controller);
 

@@ -63,9 +63,8 @@ AvatarMSilKitStepResult avatar_m_silkit_node_pump_once(
 );
 
 /*
- * Advance the AVATAR heartbeat timer by elapsed_ms.
- *
- * If a heartbeat becomes due, it is transmitted through SIL Kit.
+ * Advance the virtual motor and its timers by elapsed_ms.
+ * Forward both due heartbeat and periodic TPDO1 (at most one each).
  */
 AvatarMSilKitStepResult avatar_m_silkit_node_tick_ms(
     AvatarMSilKitNode *node,
