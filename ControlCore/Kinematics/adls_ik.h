@@ -220,4 +220,16 @@ bool adls_ik(
 );
 
 
+/* Same solver with explicit finite, positive convergence tolerances. */
+bool adls_ik_with_tolerances(
+    const RobotConfig *robot,
+    const double T_B_TCP_target[4][4],
+    const double qSeed[ROBOT_DOF],
+    const ADLSParameters *parameters,
+    double positionTolerance,
+    double orientationTolerance,
+    double qSolution[ROBOT_DOF],
+    ADLSInfo *info
+);
+
 #endif /* ADLS_IK_H */

@@ -463,11 +463,13 @@ void adls_default_parameters(
  * ============================================================================
  */
 
-bool adls_ik(
+bool adls_ik_with_tolerances(
     const RobotConfig *robot,
     const double T_B_TCP_target[4][4],
     const double qSeed[ROBOT_DOF],
     const ADLSParameters *parameters,
+    double positionTolerance,
+    double orientationTolerance,
     double qSolution[ROBOT_DOF],
     ADLSInfo *info
 )
@@ -488,7 +490,9 @@ bool adls_ik(
         T_B_TCP_target == NULL ||
         qSeed == NULL ||
         qSolution == NULL ||
-        info == NULL
+        info == NULL ||
+        !isfinite(positionTolerance) || positionTolerance <= 0.0 ||
+        !isfinite(orientationTolerance) || orientationTolerance <= 0.0
     )
     {
         return false;
@@ -856,8 +860,8 @@ bool adls_ik(
          */
 
         if (
-            positionError <= ADLS_POSITION_TOLERANCE &&
-            orientationError <= ADLS_ORIENTATION_TOLERANCE
+            positionError <= positionTolerance &&
+            orientationError <= orientationTolerance
         )
         {
             info->converged =
@@ -1369,4 +1373,14 @@ if (
 
 
     return false;
+}
+
+/* Preserve the original convergence contract for existing callers. */
+bool adls_ik(const RobotConfig *robot, const double target[4][4],
+             const double seed[ROBOT_DOF], const ADLSParameters *parameters,
+             double solution[ROBOT_DOF], ADLSInfo *info)
+{
+    return adls_ik_with_tolerances(robot,target,seed,parameters,
+                                  ADLS_POSITION_TOLERANCE,
+                                  ADLS_ORIENTATION_TOLERANCE,solution,info);
 }
