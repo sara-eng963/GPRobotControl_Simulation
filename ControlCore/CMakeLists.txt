@@ -31,6 +31,7 @@ add_library(
     Trajectory/quintic_time_scaling.c
     Trajectory/joint_trajectory.c
     Trajectory/path_progress_cubic.c
+    Trajectory/path_progress_reference.c
 
     Execution/trajectory_buffer.c
 
@@ -74,6 +75,10 @@ add_executable(
 )
 target_link_libraries(path_progress_cubic_test PRIVATE control_core m)
 add_test(NAME path_progress_cubic_test COMMAND path_progress_cubic_test)
+
+add_executable(path_progress_reference_test Tests/path_progress_reference_test.c)
+target_link_libraries(path_progress_reference_test PRIVATE control_core m)
+add_test(NAME path_progress_reference_test COMMAND path_progress_reference_test)
 
 add_executable(
     single_segment_line_test
