@@ -72,6 +72,15 @@ if(ENABLE_SILKIT)
     target_link_libraries(avatar_m_silkit_six_node_test PRIVATE avatar_m_silkit_node)
     add_silkit_registry_test(avatar_m_silkit_six_node_test)
 
+    # Production master and SI adapter against six real SIL Kit participants.
+    add_executable(canopen_silkit_velocity_test
+        ${CMAKE_SOURCE_DIR}/Simulation/AvatarM_CAN/test_canopen_silkit_velocity.cpp
+        ${CMAKE_SOURCE_DIR}/ServoDrive/JointDrive/canopen_joint_drive_port.c)
+    target_compile_features(canopen_silkit_velocity_test PRIVATE c_std_11 cxx_std_17)
+    target_link_libraries(canopen_silkit_velocity_test PRIVATE
+        avatar_m_silkit_node canopen_stack)
+    add_silkit_registry_test(canopen_silkit_velocity_test)
+
     if(TARGET raylib)
 
         add_executable(
