@@ -381,3 +381,35 @@ mutation runners, without removing another editable implementation. Do not
 merge the static POSIX production kernel with independent test kernels
 whose allocation policies differ. Full clean build and strict regression
 verification pending; CI and physical commissioning remain unverified.
+
+## C06 — final software verification (PASS)
+
+Date: 2026-12-02. Verified revision: `9ef9fe129a27ad85f9b429284424e683deded84d`.
+Evidence reported by the local WSL verification run, using a fresh build
+at `build/robot-clean-final` and evidence directory
+`~/c06-verification-20261202-163504`.
+
+| Gate | Result |
+| --- | --- |
+| configure | PASS |
+| build_all | PASS |
+| required test registration | PASS (required by verifier before all_ctest) |
+| all_ctest | PASS |
+| p05_acceptance | PASS |
+| git_diff_check | PASS |
+| Overall verifier result | VERIFICATION PASS |
+
+C01 through C06 are complete for the planned software cleanup. Exact
+CTest counts, elapsed times and detailed P05 artifacts are available in
+the local evidence directory; they are not inferred from the console
+summary. This documentation-only closure does not modify the verified
+source or build configuration. The original branch remains independent.
+
+Remaining engineering limitations: physical actuator and safety-system
+commissioning, actual hardware timing, native Windows MATLAB operation,
+updated CI execution and the separate production timing benchmark were
+not established by this gate. The previously observed intermittent host
+feedback-watchdog fault is retained as historical evidence; one clean
+pass does not demonstrate hard real-time determinism. The superseded
+same-session fault recovery behavior is not claimed as verified. The
+existing enum-range warning was recorded earlier, not corrected here.
