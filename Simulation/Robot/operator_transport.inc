@@ -702,7 +702,7 @@ static void trace_state(const SupervisorDiagnostics *s)
         fflush(stderr);
     }
     previous_diagnostic_state = s->machine.activeState;
-    if (host_guidance_enabled)
+    if (virtual_ft_mode)
         host_guidance_flush(&host_guidance_demo, host_guidance_trace_path);
 
     static bool started, file_failed;

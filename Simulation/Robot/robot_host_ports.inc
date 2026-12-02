@@ -147,7 +147,7 @@ static void robot_configure_guidance(SupervisorTaskConfig *c)
 {
     robot_guided_targets=xQueueCreate(1U,sizeof(int32_t)*6U);
     if (!robot_guided_targets) { fprintf(stderr,"Host guidance mailbox failed\n"); exit(1); }
-    if (host_guidance_enabled) robot_observer=host_guidance_port(&host_guidance_demo);
+    if (virtual_ft_mode) robot_observer=host_guidance_port(&host_guidance_demo);
     diagnostic_gate_limits.maximum_candidate_age_us=10000U;
     for (unsigned j=0;j<6;j++) {
         diagnostic_gate_limits.max_step_rad[j]=0.008;

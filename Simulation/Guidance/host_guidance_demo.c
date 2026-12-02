@@ -29,58 +29,53 @@ const char *host_guidance_failure_name(HostGuidanceFailure reason)
     }
 }
 
-static bool synthetic_ft(void *context, FtSensorSample *out)
+static bool read_virtual_ft(void *context, FtSensorSample *out)
 {
     HostGuidanceDemo *d = (HostGuidanceDemo *)context;
     if (d == NULL || out == NULL) return false;
     memset(out, 0, sizeof(*out));
-    if (d->virtual_ft_receiver != NULL) {
-        double requested[6], measured[ROBOT_DOF];
-        const SupervisorGuidanceDryRunCycle *cycle = d->sample_cycle;
-        if (cycle == NULL || cycle->scales == NULL) {
-            d->last_failure = HOST_GUIDANCE_FAIL_PRE_SAMPLE;
-            return false;
-        }
-        /* Use the Supervisor cycle's authoritative timestamp for BOTH
-         * input freshness and the simulated sensor sample. Reading
-         * xTaskGetTickCount() again here could cross an RTOS tick boundary:
-         * sample_time > cycle.now_us then falsely fails ft_sensor_sample_usable
-         * (unsigned age wraps to ~2^32). This was a rare intermittent E061
-         * even while the GUI UDP stream was healthy. */
-        const uint32_t now_us = (uint32_t)cycle->now_us;
-        if (!virtual_ft_receiver_read(d->virtual_ft_receiver,
-                                         now_us, requested)) {
-            d->last_failure = HOST_GUIDANCE_FAIL_INPUT;
-            return false;
-        }
-        for (size_t i=0; i<ROBOT_DOF; ++i)
-            if (!cycle->feedback[i].feedback_valid ||
-                !avatar_m_position_units_to_joint_rad(&cycle->scales[i],
-                    cycle->feedback[i].actual_position_units, &measured[i]))
-            {
-                d->last_failure = HOST_GUIDANCE_FAIL_FEEDBACK_CONVERSION;
-                return false;
-            }
-        if (!virtual_ft_sensor_sample(requested,
-                &d->adapter.config.pipeline_config.sensor,
-                &d->synthetic_observation_robot, measured, now_us, out)) {
-            d->last_failure = HOST_GUIDANCE_FAIL_SENSOR_FRAME;
-            return false;
-        }
-        if (d->inject_ft_active)
-            out->received_time_us -= 40000U;
-        d->last_failure = HOST_GUIDANCE_FAIL_NONE; /* sample accepted */
-        d->diagnostic_sample = *out;
-        memcpy(d->diagnostic_measured_q, measured, sizeof(measured));
-        d->diagnostic_sample_ready = true;
-        return true;
+    if (d->virtual_ft_receiver == NULL) {
+        d->last_failure = HOST_GUIDANCE_FAIL_INPUT;
+        return false;
     }
-    out->valid = true;
-    const uint64_t now = d->sample_cycle->now_us;
-    out->received_time_us = (uint32_t)(
-        d->inject_ft_active ? now - UINT64_C(40000) : now);
-    out->force_N[0] = 0.5; /* fake handle load, N */
-    d->last_failure = HOST_GUIDANCE_FAIL_NONE;
+    double requested[6], measured[ROBOT_DOF];
+    const SupervisorGuidanceDryRunCycle *cycle = d->sample_cycle;
+    if (cycle == NULL || cycle->scales == NULL) {
+        d->last_failure = HOST_GUIDANCE_FAIL_PRE_SAMPLE;
+        return false;
+    }
+    /* Use the Supervisor cycle's authoritative timestamp for BOTH
+     * input freshness and the simulated sensor sample. Reading
+     * xTaskGetTickCount() again here could cross an RTOS tick boundary:
+     * sample_time > cycle.now_us then falsely fails ft_sensor_sample_usable
+     * (unsigned age wraps to ~2^32). This was a rare intermittent E061
+     * even while the GUI UDP stream was healthy. */
+    const uint32_t now_us = (uint32_t)cycle->now_us;
+    if (!virtual_ft_receiver_read(d->virtual_ft_receiver,
+                                     now_us, requested)) {
+        d->last_failure = HOST_GUIDANCE_FAIL_INPUT;
+        return false;
+    }
+    for (size_t i=0; i<ROBOT_DOF; ++i)
+        if (!cycle->feedback[i].feedback_valid ||
+            !avatar_m_position_units_to_joint_rad(&cycle->scales[i],
+                cycle->feedback[i].actual_position_units, &measured[i]))
+        {
+            d->last_failure = HOST_GUIDANCE_FAIL_FEEDBACK_CONVERSION;
+            return false;
+        }
+    if (!virtual_ft_sensor_sample(requested,
+            &d->adapter.config.pipeline_config.sensor,
+            &d->observation_robot, measured, now_us, out)) {
+        d->last_failure = HOST_GUIDANCE_FAIL_SENSOR_FRAME;
+        return false;
+    }
+    if (d->inject_ft_active)
+        out->received_time_us -= 40000U;
+    d->last_failure = HOST_GUIDANCE_FAIL_NONE; /* sample accepted */
+    d->diagnostic_sample = *out;
+    memcpy(d->diagnostic_measured_q, measured, sizeof(measured));
+    d->diagnostic_sample_ready = true;
     return true;
 }
 
@@ -96,7 +91,7 @@ static HostGuidanceFailure classify_failed_pipeline(
         return HOST_GUIDANCE_FAIL_PIPELINE_AFTER_SAMPLE;
 
     const HandGuidingPipelineConfig *cfg = &before->config;
-    const RobotConfig *robot = &d->synthetic_observation_robot;
+    const RobotConfig *robot = &d->observation_robot;
     const double *q = d->diagnostic_measured_q;
     double wrench[ADMITTANCE_AXES] = {0};
     if (!wrench_frame_sensor_to_base_tcp(
@@ -212,7 +207,7 @@ static bool tick(void *context, const SupervisorGuidanceDryRunCycle *cycle)
     HostGuidanceDemo *d = (HostGuidanceDemo *)context;
     if (d == NULL || cycle == NULL) return false;
     SupervisorGuidanceDryRunCycle observation = *cycle;
-    observation.robot = &d->synthetic_observation_robot;
+    observation.robot = &d->observation_robot;
     if (d->cycles < UINT32_MAX) ++d->cycles;
     const bool inject = d->inject != HOST_GUIDANCE_INJECT_NONE &&
         d->cycles >= d->inject_after;
@@ -257,7 +252,7 @@ static bool tick(void *context, const SupervisorGuidanceDryRunCycle *cycle)
         d->gate_audit.has_last = true;
         taskEXIT_CRITICAL();
     }
-    if (d->virtual_ft_receiver != NULL) observe_motion(d, cycle, accepted);
+    observe_motion(d, cycle, accepted);
     HostGuidanceTraceRow r = {0};
     r.time_us = cycle->now_us;
     r.cycle = d->cycles;
@@ -316,21 +311,18 @@ static bool take_candidate(void *context, SupervisorGuidanceCandidate *out)
 
 bool host_guidance_init(HostGuidanceDemo *d,
                            const RobotConfig *robot,
+                           VirtualFtReceiver *receiver,
                            HostGuidanceFaultKind kind, unsigned after)
 {
-    if (d == NULL || robot == NULL ||
+    if (d == NULL || robot == NULL || receiver == NULL ||
         (kind != HOST_GUIDANCE_INJECT_NONE && after < 5U)) return false;
     memset(d, 0, sizeof(*d));
-    d->simulation_robot = robot;
-    d->synthetic_observation_robot = *robot;
-    /* Only this observation fixture is perturbed: actual SIL Kit motors,
-     * FK and HOMING continue using the UNMODIFIED reference model.
-     * The reference simulated home has a singular wrist (q5=0). */
-    d->synthetic_observation_robot.kinematics.thetaOffset[4] += 0.15;
+    d->virtual_ft_receiver = receiver;
+    d->observation_robot = *robot;
     d->inject = kind;
     d->inject_after = after;
     HandGuidingDryRunConfig cfg = {0};
-    cfg.read_sample = synthetic_ft;
+    cfg.read_sample = read_virtual_ft;
     cfg.sample_context = d;
     cfg.max_sensor_age_us = 30000U;
     cfg.max_feedback_age_us = 100000U; /* generous POSIX-host fixture */
@@ -356,19 +348,6 @@ bool host_guidance_init(HostGuidanceDemo *d,
         cfg.pipeline_config.mapper.tracking_error_limit[i] = 0.2;
     }
     return hand_guiding_dry_run_init(&d->adapter, &cfg);
-}
-
-void host_guidance_use_virtual_ft(HostGuidanceDemo *d,
-                                     VirtualFtReceiver *receiver)
-{
-    if (d != NULL && d->simulation_robot != NULL) {
-        d->virtual_ft_receiver = receiver;
-        /* Interactive motion must share FK/Jacobian geometry with teaching
-         * and MATLAB. Keep the perturbed model only for the old fixture. */
-        d->synthetic_observation_robot = *d->simulation_robot;
-        if (receiver == NULL)
-            d->synthetic_observation_robot.kinematics.thetaOffset[4] += 0.15;
-    }
 }
 
 SupervisorGuidanceDryRunPort host_guidance_port(HostGuidanceDemo *d)

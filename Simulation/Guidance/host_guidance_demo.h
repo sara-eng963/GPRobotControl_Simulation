@@ -2,8 +2,8 @@
 #define HOST_GUIDANCE_DEMO_H
 
 /* Host-only candidate producer; only Supervisor can dispatch to drives.
- * The old observation fixture perturbs geometry. Interactive F/T uses the
- * shared simulation model. All tuning remains synthetic. */
+ * Virtual F/T uses the unmodified shared simulation model.
+ * All tuning remains synthetic. */
 #include "../../HandGuiding/supervisor_dry_run_adapter.h"
 #include <stdio.h>
 #include "virtual_ft_receiver.h"
@@ -58,8 +58,7 @@ typedef struct {
 
 typedef struct {
     HandGuidingDryRunState adapter;
-    const RobotConfig *simulation_robot; /* immutable, outlives this adapter */
-    RobotConfig synthetic_observation_robot;
+    RobotConfig observation_robot;
     HostGuidanceFaultKind inject;
     unsigned inject_after;
     unsigned cycles;
@@ -85,15 +84,14 @@ typedef struct {
     unsigned drops_reported;
     FILE *csv;
     bool open_attempted;
-    VirtualFtReceiver *virtual_ft_receiver; /* NULL => original 0.5 N */
+    VirtualFtReceiver *virtual_ft_receiver; /* required at initialization */
     const SupervisorGuidanceDryRunCycle *sample_cycle; /* only during tick */
 } HostGuidanceDemo;
 
 bool host_guidance_init(HostGuidanceDemo *demo,
                            const RobotConfig *simulation_robot,
+                           VirtualFtReceiver *receiver,
                            HostGuidanceFaultKind kind, unsigned inject_after);
-void host_guidance_use_virtual_ft(HostGuidanceDemo *demo,
-                                     VirtualFtReceiver *receiver);
 SupervisorGuidanceDryRunPort host_guidance_port(HostGuidanceDemo *demo);
 /* Call only from the lower-priority HMI task; no CSV I/O on Supervisor. */
 void host_guidance_flush(HostGuidanceDemo *demo, const char *filename);

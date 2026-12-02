@@ -55,6 +55,10 @@ if(ENABLE_SILKIT)
     target_link_libraries(robot_simulation PRIVATE silkit_can_backend robot_freertos_kernel
         robot_freertos_config hand_guiding control_core avatar_drives host_timing_trace pthread m)
     set_target_properties(robot_simulation PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME robot_guidance_mode_contract COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_guidance_modes.py
+        $<TARGET_FILE:robot_simulation>)
+    set_tests_properties(robot_guidance_mode_contract PROPERTIES TIMEOUT 15)
     add_test(NAME robot_production_silkit_sequence COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_simulation.py
         ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>

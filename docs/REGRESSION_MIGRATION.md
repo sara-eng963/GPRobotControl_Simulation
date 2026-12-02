@@ -333,3 +333,23 @@ physical firmware implementation changed. Targeted runtime verification
 is pending. Do not infer that independent RAM-storage and synthetic
 observer test fixtures are dead code simply because the full legacy
 runtime was removed.
+
+## C04.3b — retire obsolete synthetic host guidance mode
+
+Local evidence at f006e85: incremental build PASS; production sequence,
+external fault, virtual F/T, slow checkpoint, flash cancel and page
+program failure tests PASS (6/6, 156.16 s).
+
+The only active observer callback is inside virtual_ft_mode. Remove the
+old constant 0.5 N sample fallback, perturbed geometry and unused
+receiver setter. Initialization requires an actual virtual F/T receiver;
+missing input returns failure rather than generating a force sample.
+Both supported modes remain: all three existing guidance flags disabled
+(Cartesian mailbox), or all enabled (virtual F/T). The six partial flag
+combinations now fail explicitly before network or storage initialization
+instead of silently configuring an unused observer. The launcher flags
+are retained for compatibility. New startup regression checks all six
+invalid configurations; existing live tests cover the supported modes.
+The stale-F/T and bad-feedback injections, numerical fixtures, observer
+limits, diagnostic traces, CAN gates and physical firmware are unchanged.
+Runtime verification pending.

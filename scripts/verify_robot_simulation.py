@@ -19,6 +19,7 @@ REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_
                   'robot_production_external_fault',
                   'robot_production_observer_stale_ft', 'robot_production_observer_bad_feedback',
                   'robot_guidance_first_failure', 'robot_guidance_zero_runtime',
+                  'robot_guidance_mode_contract',
                   'test_supervisor_dry_run_adapter', 'test_hand_guiding_pipeline',
                   'test_guidance_command_gate', 'guidance_4f1_analyzer_fixture',
                   'robot_launcher_contracts', 'robot_windows_matlab_contracts',

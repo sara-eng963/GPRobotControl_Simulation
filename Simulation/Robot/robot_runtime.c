@@ -41,7 +41,6 @@ static CanopenMaster can_boot_master;
 static JointDrivePort retraction_drive;
 static AvatarMPositionScale avatar_position_scales[SIM_NUM_AXES];
 static HostGuidanceDemo host_guidance_demo;
-static bool host_guidance_enabled;
 static bool virtual_ft_mode;
 static bool virtual_motion_settled;
 static VirtualFtReceiver virtual_ft_receiver;
@@ -840,6 +839,23 @@ static bool configure_silkit_can(void)
     );
 }
 
+/* Keep the existing three environment flags for launcher compatibility.
+ * Only the two supported full-runtime modes may be selected. */
+static bool configure_guidance_mode(void)
+{
+    const char *observer = getenv("HAND_GUIDING_DRY_RUN");
+    const char *dispatch = getenv("HAND_GUIDING_SIM_MOTION");
+    const char *virtual_ft = getenv("HAND_GUIDING_VIRTUAL_FT");
+    const bool observe = observer && strcmp(observer, "1") == 0;
+    const bool move = dispatch && strcmp(dispatch, "1") == 0;
+    virtual_ft_mode = virtual_ft && strcmp(virtual_ft, "1") == 0;
+    if (observe != virtual_ft_mode || move != virtual_ft_mode) {
+        fprintf(stderr, "[VFT] unsupported guidance mode: enable all three flags or none\n");
+        return false;
+    }
+    return true;
+}
+
 static bool start_system(void)
 {
     robot_host_initialize();
@@ -847,33 +863,14 @@ static bool start_system(void)
     guidance_pose_queue = xQueueCreate(1U, sizeof(SimGuidancePose));
     if (guidance_pose_queue == NULL) return false;
     if (!host_flash_initialize()) return false;
-    /* Strict host opt-in only. Never wired into production STM32 firmware. */
-    const char *guidance_opt = getenv("HAND_GUIDING_DRY_RUN");
-    host_guidance_enabled = guidance_opt && strcmp(guidance_opt, "1") == 0;
-    const char *dispatch_opt = getenv("HAND_GUIDING_SIM_MOTION");
-    const bool sim_guidance_dispatch =
-        dispatch_opt && strcmp(dispatch_opt, "1") == 0;
-    const char *virtual_opt = getenv("HAND_GUIDING_VIRTUAL_FT");
-    virtual_ft_mode = virtual_opt && strcmp(virtual_opt, "1") == 0;
-    if (virtual_ft_mode && (!host_guidance_enabled ||
-                            !sim_guidance_dispatch)) {
-        fprintf(stderr, "[VFT] requires HAND_GUIDING_DRY_RUN=1 and "
-                        "HAND_GUIDING_SIM_MOTION=1\\n");
-        return false;
-    }
-    if (sim_guidance_dispatch && !host_guidance_enabled) {
-        fprintf(stderr, "[4E3] HAND_GUIDING_SIM_MOTION requires "
-                        "HAND_GUIDING_DRY_RUN=1\\n");
-        return false;
-    }
     /* Interactive home is nonsingular in the unmodified simulation model.
      * Teaching FK, guidance and MATLAB all see the actual J5 angle. */
     configure_robot();configure_state_dependencies();
     host_guidance_trace_path = getenv("HAND_GUIDING_TRACE_FILE");
-    if (host_guidance_enabled && (!host_guidance_trace_path ||
+    if (virtual_ft_mode && (!host_guidance_trace_path ||
                                   !*host_guidance_trace_path))
         host_guidance_trace_path = "guidance_dry_run.csv";
-    if (host_guidance_enabled) {
+    if (virtual_ft_mode) {
         const char *fault = getenv("HAND_GUIDING_INJECT");
         HostGuidanceFaultKind kind = HOST_GUIDANCE_INJECT_NONE;
         if (fault && strcmp(fault, "stale_ft") == 0)
@@ -884,16 +881,12 @@ static bool start_system(void)
             fprintf(stderr, "[4E2B] Invalid HAND_GUIDING_INJECT value\n");
             return false;
         }
-        if (!host_guidance_init(&host_guidance_demo, &robot, kind, 20U))
+        const VirtualFtLimits limits = {5.0, 1.0,
+                                        VIRTUAL_FT_DEFAULT_TIMEOUT_US};
+        if (!virtual_ft_receiver_init(&virtual_ft_receiver, &limits) ||
+            !host_guidance_init(&host_guidance_demo, &robot,
+                                &virtual_ft_receiver, kind, 20U))
             return false;
-        if (virtual_ft_mode) {
-            const VirtualFtLimits limits = {5.0, 1.0,
-                                            VIRTUAL_FT_DEFAULT_TIMEOUT_US};
-            if (!virtual_ft_receiver_init(&virtual_ft_receiver, &limits))
-                return false;
-            host_guidance_use_virtual_ft(&host_guidance_demo,
-                                           &virtual_ft_receiver);
-        }
         fprintf(stderr, "[4E2B] guidance candidate producer enabled; "
                         "fault=%s, trace=%s\n",
                 fault ? fault : "none", host_guidance_trace_path);
@@ -1006,6 +999,7 @@ static bool start_system(void)
 }
 int main(void)
 {
+    if (!configure_guidance_mode()) return 1;
     udp=socket(AF_INET,SOCK_DGRAM,0);
     struct sockaddr_in addr={0};addr.sin_family=AF_INET;addr.sin_port=htons(HMI_CONTROLLER_PORT);addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(udp<0 || bind(udp,(struct sockaddr*)&addr,sizeof(addr))<0){perror("GUI command port 5010");return 1;}
