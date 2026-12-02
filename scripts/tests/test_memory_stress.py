@@ -5,7 +5,7 @@ import tempfile
 import sys
 import unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'benchmarks'))
 from membench.common import BenchmarkError
 from membench.application import FIELDS, EXPECTED_TASKS, validate as validate_application
 from membench.stress import (HEADER,CYCLES,WORDS,GUARD,DRIVER_CAPACITY,PROFILES,FAULTS,
@@ -77,11 +77,11 @@ class StressConfiguration(unittest.TestCase):
 
     def test_real_build_and_cli_wiring(self):
         root=Path(__file__).resolve().parents[2]
-        variants=(root/"scripts/membench/variants.py").read_text()
+        variants=(root/"scripts/benchmarks/membench/variants.py").read_text()
         for token in ('support/"stress_memory.c"','MEMBENCH_REPETITIONS','MEMBENCH_STORAGE_SAMPLES','MEMBENCH_FAULT_MODE',
                       '"single_line_stream_next"','"single_circular_stream_next"'):
             self.assertIn(token,variants)
-        cli=(root/"scripts/memory_benchmark.py").read_text()
+        cli=(root/"scripts/benchmarks/memory_benchmark.py").read_text()
         for token in ('choices=PROFILES','"--repetitions"','"--storage-samples"'): self.assertIn(token,cli)
 
 

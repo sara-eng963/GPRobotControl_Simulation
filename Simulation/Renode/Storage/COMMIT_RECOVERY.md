@@ -75,7 +75,7 @@ Run the existing host script, which now includes both storage suites and uses
 fresh temporary runtime/output directories:
 
 ```bash
-./scripts/run_host_flash_tests.sh
+./scripts/verification/run_host_flash_tests.sh
 ctest --test-dir <isolated-build> -R 'w25q512jv_verified|qspi_storage_power_loss' --output-on-failure
 ```
 

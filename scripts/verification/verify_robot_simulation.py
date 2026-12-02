@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_ft',
                   'robot_production_external_fault',
                   'robot_production_observer_stale_ft', 'robot_production_observer_bad_feedback',

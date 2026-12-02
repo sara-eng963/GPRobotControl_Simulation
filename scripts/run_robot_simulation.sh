@@ -17,7 +17,7 @@ for argument in "$@"; do
 done
 if ((VERIFY)); then
     # Python validates the complete argument list; incompatible smoke/GUI flags fail.
-    exec python3 "$ROOT/scripts/verify_robot_simulation.py" "$@"
+    exec python3 "$ROOT/scripts/verification/verify_robot_simulation.py" "$@"
 fi
 if ((HELP)); then
     cat <<'EOF'
@@ -35,4 +35,4 @@ EOF
     exit 0
 fi
 # Force independent MATLAB and UDP telemetry regardless of external defaults.
-exec bash "$ROOT/scripts/run_full_can_silkit_simulation.sh" --virtual-ft "$@" --no-matlab
+exec bash "$ROOT/scripts/simulation/run_full_can_silkit_simulation.sh" --virtual-ft "$@" --no-matlab

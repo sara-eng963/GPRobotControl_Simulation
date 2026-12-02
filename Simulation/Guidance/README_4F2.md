@@ -49,7 +49,7 @@ cd ~/freertos-pc-test
 git fetch origin sara/can-replacement
 git switch sara/can-replacement
 git pull --ff-only origin sara/can-replacement
-bash scripts/run_full_can_silkit_simulation.sh --virtual-ft
+bash scripts/simulation/run_full_can_silkit_simulation.sh --virtual-ft
 ```
 
 In `supervisor_panel`, wait for IDLE and select LINE / TEACHING.
@@ -274,7 +274,7 @@ ctest --test-dir /tmp/virtual-ft-integration \
 
 ```bash
 cd ~/freertos-pc-test
-bash scripts/run_full_can_silkit_simulation.sh --virtual-ft
+bash scripts/simulation/run_full_can_silkit_simulation.sh --virtual-ft
 ```
 
 This extends the existing canonical launcher; **without** `--virtual-ft`
@@ -295,7 +295,7 @@ log. No separate set of terminals is necessary.
 For faster subsequent starts once everything has been compiled:
 
 ```bash
-bash scripts/run_full_can_silkit_simulation.sh --virtual-ft --no-build
+bash scripts/simulation/run_full_can_silkit_simulation.sh --virtual-ft --no-build
 ```
 
 The incompatible combination `--virtual-ft --no-gui` is rejected: active

@@ -13,7 +13,7 @@ set -Eeuo pipefail
 # host IP used by the Supervisor for UDP telemetry.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build-can-silkit}"
 SILKIT_ROOT="${SILKIT_ROOT:-$HOME/silkit_test/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc/SilKit}"
 REGISTRY_URI="${SILKIT_REGISTRY_URI:-silkit://localhost:8500}"
@@ -29,7 +29,7 @@ SUPERVISOR_TARGET=robot_simulation
 usage() {
     cat <<'EOF'
 Usage:
-  ./scripts/run_full_can_silkit_simulation.sh [options]
+  ./scripts/simulation/run_full_can_silkit_simulation.sh [options]
 
 Options:
   --headless   Zero-force startup smoke test only; no GUIs or MATLAB.
@@ -438,7 +438,7 @@ if ((VIRTUAL_FT)); then
 fi
 echo " Host timing CSV:"
 echo "   $TIMING_CSV"
-echo " Analyze: python3 scripts/analyze_timing_csv.py $TIMING_CSV"
+echo " Analyze: python3 scripts/analysis/analyze_timing_csv.py $TIMING_CSV"
 echo
 echo " CAN metrics log:"
 echo "   $CAN_METRICS_LOG"

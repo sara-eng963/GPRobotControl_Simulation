@@ -7,8 +7,8 @@ one-time migration helper is required.
 ## Use
 
 ```bash
-./scripts/run_host_flash_tests.sh
-python3 scripts/run_renode_qspi_tests.py
+./scripts/verification/run_host_flash_tests.sh
+python3 scripts/verification/run_renode_qspi_tests.py
 ```
 
 The runners build firmware and retain diagnostics in temporary directories.
@@ -24,7 +24,7 @@ The host test is a stateful flash-device model. It simulates WEL/WIP, program/er
 ## Limits and validation gates
 
 1. Verify host test passes without errors.
-2. Run 7.4/7.5 Renode tests with `python3 scripts/run_renode_qspi_tests.py`; the runner builds each firmware image and executes its `.resc` script in isolation. Four-byte opcodes may **not** be implemented in your Renode `SPI.GenericSpiFlash` model. If unsupported, do not treat simulator test failures as physical chip failures. An expanded SPI flash model is required for those scenarios.
+2. Run 7.4/7.5 Renode tests with `python3 scripts/verification/run_renode_qspi_tests.py`; the runner builds each firmware image and executes its `.resc` script in isolation. Four-byte opcodes may **not** be implemented in your Renode `SPI.GenericSpiFlash` model. If unsupported, do not treat simulator test failures as physical chip failures. An expanded SPI flash model is required for those scenarios.
 3. Existing 7.1/7.2/7.3 bare-metal QSPI tests still use 24-bit opcodes; do **not** use them to claim full 64-MiB compatibility.
 4. Flash data can be read with 32-byte chunks through this conservative adapter; FIFO behavior and WIP status timings need physical STM32 validation. It does not establish 2-ms worst-case execution timing.
 5. No hardware has been accessed from this environment. Never actuate a real robot using an unvalidated flash trajectory. Keep CAN drives disabled during first hardware tests.

@@ -2,7 +2,7 @@
 
 ## Scope and observed run
 
-The five existing `.resc` firmware tests ran on Renode **1.17.0** in the project WSL Ubuntu environment on 2026-10-09. The user's headless run of `scripts/run_renode_qspi_tests.py` reported **5/5 PASS, 54 asserted 32-bit result words**. The assistant reviewed the implementation and assertion mapping but did not independently execute that WSL run.
+The five existing `.resc` firmware tests ran on Renode **1.17.0** in the project WSL Ubuntu environment on 2026-10-09. The user's headless run of `scripts/verification/run_renode_qspi_tests.py` reported **5/5 PASS, 54 asserted 32-bit result words**. The assistant reviewed the implementation and assertion mapping but did not independently execute that WSL run.
 
 | Firmware/test | Checks | Functional interpretation |
 |---|---:|---|
@@ -27,9 +27,9 @@ The Python runner compiles each freestanding Cortex-M7 firmware through its exis
 Execute manually from repository root:
 
 ```bash
-python3 scripts/run_renode_qspi_tests.py --self-test
-python3 scripts/run_renode_qspi_tests.py
-python3 scripts/run_renode_qspi_tests.py --test qspi_storage_backend_test
+python3 scripts/verification/run_renode_qspi_tests.py --self-test
+python3 scripts/verification/run_renode_qspi_tests.py
+python3 scripts/verification/run_renode_qspi_tests.py --test qspi_storage_backend_test
 ```
 
 Configure with CMake option `ENABLE_RENODE_TESTS=ON` (the default). When Python3, `arm-none-eabi-gcc`, `arm-none-eabi-objcopy`, `make` and Renode are available, five tests named `renode_qspi_*` and a runner self-test are registered with CTest. The Renode executable is searched on PATH and in `$HOME/renode_portable`, and can be supplied via `-DRENODE_EXECUTABLE=/path/to/renode`.

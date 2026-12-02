@@ -16,7 +16,7 @@ COLUMNS = [
 
 def main() -> None:
     if len(sys.argv) != 2:
-        raise SystemExit("Usage: test_analyzer.py scripts/analyze_timing_csv.py")
+        raise SystemExit("Usage: test_analyzer.py scripts/analysis/analyze_timing_csv.py")
     with tempfile.TemporaryDirectory(prefix="timing-analyzer-") as folder:
         root = Path(folder)
         source = root / "synthetic.csv"

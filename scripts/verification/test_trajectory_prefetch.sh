@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 test_build_dir="${PREFETCH_TEST_BUILD_DIR:-$(mktemp -d /tmp/trajectory-prefetch.XXXXXX)}"
 mkdir -p "$test_build_dir"
 for test_name in test_trajectory_prefetch test_trajectory_prefetch_concurrent; do

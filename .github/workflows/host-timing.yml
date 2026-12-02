@@ -4,8 +4,8 @@ on:
   push:
     paths:
       - 'Simulation/Timing/**'
-      - 'scripts/analyze_timing_csv.py'
-      - 'scripts/run_timing_benchmark.sh'
+      - 'scripts/analysis/analyze_timing_csv.py'
+      - 'scripts/benchmarks/run_timing_benchmark.sh'
       - '.github/workflows/host-timing.yml'
   workflow_dispatch:
 
@@ -28,4 +28,4 @@ jobs:
         run: |
           set -euo pipefail
           timeout 10s ./build-timing/trace_smoke
-          python3 Simulation/Timing/test_analyzer.py scripts/analyze_timing_csv.py
+          python3 Simulation/Timing/test_analyzer.py scripts/analysis/analyze_timing_csv.py

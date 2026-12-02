@@ -222,7 +222,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME host_timing_analyzer_test
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Simulation/Timing/test_analyzer.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analyze_timing_csv.py)
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analysis/analyze_timing_csv.py)
     set_tests_properties(host_timing_analyzer_test PROPERTIES TIMEOUT 10)
 endif()
 

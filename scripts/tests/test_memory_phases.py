@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 import unittest
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'benchmarks'))
 from membench.phases import summarize, attribution
 from membench.common import BenchmarkError
 

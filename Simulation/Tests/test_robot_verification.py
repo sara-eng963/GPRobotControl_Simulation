@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 ROOT=Path(__file__).resolve().parents[2]
-spec=importlib.util.spec_from_file_location('robot_verify',ROOT/'scripts/verify_robot_simulation.py')
+spec=importlib.util.spec_from_file_location('robot_verify',ROOT/'scripts/verification/verify_robot_simulation.py')
 verify=importlib.util.module_from_spec(spec);spec.loader.exec_module(verify)
 
 

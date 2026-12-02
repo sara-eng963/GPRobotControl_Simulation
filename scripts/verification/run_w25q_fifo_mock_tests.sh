@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 test_build_dir="${W25Q_FIFO_TEST_BUILD_DIR:-$(mktemp -d /tmp/w25q-fifo.XXXXXX)}"
 mkdir -p "$test_build_dir"
 cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \

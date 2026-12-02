@@ -14,8 +14,8 @@ class Launchers(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='robot-launcher-contract-')
         self.root = Path(self.temp.name)
-        (self.root/'scripts').mkdir()
-        for name in ('run_robot_simulation.sh', 'run_full_can_silkit_simulation.sh'):
+        (self.root/'scripts/simulation').mkdir(parents=True)
+        for name in ('run_robot_simulation.sh', 'simulation/run_full_can_silkit_simulation.sh'):
             shutil.copy2(ROOT/'scripts'/name, self.root/'scripts'/name)
         (self.root/'Simulation/Robot').mkdir(parents=True)
         shutil.copy2(ROOT/'Simulation/Robot/zero_ft_sender.py', self.root/'Simulation/Robot/zero_ft_sender.py')
@@ -47,7 +47,7 @@ while True: time.sleep(.1)
         self.temp.cleanup()
 
     def launch(self, unified, *args):
-        name = 'run_robot_simulation.sh' if unified else 'run_full_can_silkit_simulation.sh'
+        name = 'run_robot_simulation.sh' if unified else 'simulation/run_full_can_silkit_simulation.sh'
         return subprocess.run(['bash', str(self.root/'scripts'/name), '--no-build', '--duration', '1', *args],
                               env=self.env, text=True, capture_output=True, timeout=25)
 

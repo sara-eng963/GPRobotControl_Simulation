@@ -64,9 +64,9 @@ Run commands from the repository root. Scripts use fresh `/tmp` directories
 by default, preserving existing builds:
 
 ```bash
-./scripts/run_host_flash_tests.sh
-./scripts/run_w25q_fifo_mock_tests.sh
-./scripts/test_trajectory_prefetch.sh
+./scripts/verification/run_host_flash_tests.sh
+./scripts/verification/run_w25q_fifo_mock_tests.sh
+./scripts/verification/test_trajectory_prefetch.sh
 ```
 
 Output overrides are `W25Q_TEST_BUILD_DIR`, `W25Q_FIFO_TEST_BUILD_DIR`, and
@@ -80,7 +80,7 @@ the test process allows TSan to run:
 
 ```bash
 setarch "$(uname -m)" -R env PREFETCH_SANITIZERS=thread \
-  TSAN_OPTIONS=halt_on_error=1 ./scripts/test_trajectory_prefetch.sh
+  TSAN_OPTIONS=halt_on_error=1 ./scripts/verification/test_trajectory_prefetch.sh
 ```
 
 CMake/CTest includes existing memory tests and new concurrency/execution tests.

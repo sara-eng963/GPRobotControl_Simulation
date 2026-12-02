@@ -97,7 +97,7 @@ if(ENABLE_RENODE_TESTS)
     if(Python3_Interpreter_FOUND)
         add_test(NAME renode_qspi_runner_self_test
             COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_renode_qspi_tests.py" --self-test)
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/verification/run_renode_qspi_tests.py" --self-test)
         set_tests_properties(renode_qspi_runner_self_test PROPERTIES
             LABELS "renode;external_memory" TIMEOUT 10)
     endif()
@@ -112,7 +112,7 @@ if(ENABLE_RENODE_TESTS)
             qspi_streaming_test)
             add_test(NAME renode_${case}
                 COMMAND "${Python3_EXECUTABLE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_renode_qspi_tests.py"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/verification/run_renode_qspi_tests.py"
                     --renode "${RENODE_EXECUTABLE}" --test "${case}" --timeout 150)
             set_tests_properties(renode_${case} PROPERTIES
                 LABELS "renode;external_memory" TIMEOUT 210 RUN_SERIAL TRUE)

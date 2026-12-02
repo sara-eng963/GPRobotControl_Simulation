@@ -15,7 +15,7 @@ on:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'supervisor_silkit_sim.cmake'
-      - 'scripts/run_timing_benchmark.sh'
+      - 'scripts/benchmarks/run_timing_benchmark.sh'
   workflow_dispatch:
 jobs:
   production-host-timing:
@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           BUILD_DIR="$RUNNER_TEMP/build-production" \
           TIMING_RESULTS_DIR="$GITHUB_WORKSPACE/.timing-results/production" \
-            bash scripts/run_timing_benchmark.sh --path-only --path-runs=3 --no-plots
+            bash scripts/benchmarks/run_timing_benchmark.sh --path-only --path-runs=3 --no-plots
           # The historical RAM/flash comparison used a different controller.
           # Preserve the raw current traces and analyzed reports without
           # claiming equivalent path-command instrumentation or STM32 WCET.

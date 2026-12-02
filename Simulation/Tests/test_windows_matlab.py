@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('windows_matlab', ROOT/'scripts/windows_matlab.py')
+spec = importlib.util.spec_from_file_location('windows_matlab', ROOT/'scripts/simulation/windows_matlab.py')
 matlab = importlib.util.module_from_spec(spec); spec.loader.exec_module(matlab)
 
 

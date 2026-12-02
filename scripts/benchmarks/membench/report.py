@@ -144,9 +144,9 @@ def render(data):
     native=(f"**{sum(w['status']=='PASS' for w in data['workloads'])}/{len(data['workloads'])}** stages passed"
             if data.get("workloads") else "not requested in this run")
     lines += [f"Tool regressions: **{tests}** executed. Additional native/standalone checks: {native}. Startup-only evidence is retained in diagnostics.md.", "",
-        "## Reproduction and limitations", "", "```sh", "python3 scripts/memory_benchmark.py",
+        "## Reproduction and limitations", "", "```sh", "python3 scripts/benchmarks/memory_benchmark.py",
         "# ARM application + negative test only, still with fresh production builds:",
-        "python3 scripts/memory_benchmark.py --application-only", "```", "",
+        "python3 scripts/benchmarks/memory_benchmark.py --application-only", "```", "",
         "See commands.json for exact commands and logs, inputs.json for source hashes, application/run/run.resc and platform.repl for emulator setup, and results.json for all samples/ELF identities.", ""]
     for limitation in r.get("unverified", []):
         lines.append("- "+limitation)

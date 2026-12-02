@@ -58,7 +58,7 @@ cmake --build build/a02_2_desktop -j 4
 ctest --test-dir build/a02_2_desktop --output-on-failure
 
 # Requires installed SIL Kit SDK; optionally run the real full simulation:
-SILKIT_ROOT=/path/to/SilKit bash scripts/run_full_can_silkit_simulation.sh --no-gui
+SILKIT_ROOT=/path/to/SilKit bash scripts/simulation/run_full_can_silkit_simulation.sh --no-gui
 ```
 
 Use a configured, pinned SIL Kit SDK and review the simulation script's

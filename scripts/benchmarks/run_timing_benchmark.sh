@@ -3,7 +3,7 @@
 # Each scenario writes its own raw CSV and analyzed summary/plots.
 set -Eeuo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/robot-simulation}"
 LOG_DIR="${TIMING_RESULTS_DIR:-$BUILD_DIR/timing-benchmark-production}"
@@ -24,7 +24,7 @@ for arg in "$@"; do
         --no-plots) NO_PLOTS=1 ;;
         --path-runs=*) PATH_RUNS="${arg#--path-runs=}" ;;
         *)
-            echo "Usage: bash scripts/run_timing_benchmark.sh [--flash-only|--path-only] [--path-runs=N] [--include-faults] [--no-plots]" >&2
+            echo "Usage: bash scripts/benchmarks/run_timing_benchmark.sh [--flash-only|--path-only] [--path-runs=N] [--include-faults] [--no-plots]" >&2
             exit 2 ;;
     esac
 done
@@ -65,7 +65,7 @@ run_scenario() {
         echo "[FAIL] Scenario produced no timing CSV: $csv" >&2
         exit 1
     fi
-    python3 scripts/analyze_timing_csv.py "$csv" \
+    python3 scripts/analysis/analyze_timing_csv.py "$csv" \
         --output-dir "$analysis_dir" "${PLOT_ARGS[@]}"
     echo "[TIMING] Raw: $csv"
     echo "[TIMING] Summary: $analysis_dir/summary_metrics.csv"

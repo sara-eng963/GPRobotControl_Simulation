@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Connected software demonstration. All builds/evidence stay outside checkout.
 set -euo pipefail
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ $# -gt 1 ]]; then echo 'usage: run_p05_virtual_end_to_end.sh [NEW_OUTPUT_DIRECTORY]' >&2; exit 2; fi
 if [[ $# == 1 ]]; then
     OUT="$(realpath -m -- "$1")"

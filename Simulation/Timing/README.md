@@ -2,7 +2,7 @@
 
 ## Current production-only benchmark
 
-Run `bash scripts/run_timing_benchmark.sh --no-plots` from the repository
+Run `bash scripts/benchmarks/run_timing_benchmark.sh --no-plots` from the repository
 root. The benchmark now runs robot_production_silkit_sequence against
 the production-source runtime with NOR storage, plus optional
 `--include-faults` storage-fault cases or `--path-only --path-runs=N`.
@@ -29,15 +29,15 @@ measurement rows are dropped rather than delaying the control loop.
 From the repository root, with the existing SIL Kit build configuration:
 
 ```bash
-bash scripts/run_timing_benchmark.sh
+bash scripts/benchmarks/run_timing_benchmark.sh
 # optionally add cancellation and flash program failure:
-bash scripts/run_timing_benchmark.sh --include-faults
+bash scripts/benchmarks/run_timing_benchmark.sh --include-faults
 
 # Resume only the flash scenario after baseline has completed:
-bash scripts/run_timing_benchmark.sh --flash-only --no-plots
+bash scripts/benchmarks/run_timing_benchmark.sh --flash-only --no-plots
 
 # Analyze a saved baseline without rerunning SIL Kit:
-python3 scripts/analyze_timing_csv.py \
+python3 scripts/analysis/analyze_timing_csv.py \
   build-can-silkit/timing-benchmark/baseline.csv --no-plots
 ```
 
@@ -55,8 +55,8 @@ Results are under \`build-can-silkit/timing-benchmark/\`:
 Or collect manually while using the GUIs:
 
 ```bash
-bash scripts/run_full_can_silkit_simulation.sh
-python3 scripts/analyze_timing_csv.py build-can-silkit/logs/timing-metrics.csv
+bash scripts/simulation/run_full_can_silkit_simulation.sh
+python3 scripts/analysis/analyze_timing_csv.py build-can-silkit/logs/timing-metrics.csv
 ```
 
 The launcher sets HOST_TIMING_CSV automatically, and overwrites the previous
@@ -100,7 +100,7 @@ baseline.csv/flash.csv remain unchanged:
 git fetch origin
 git switch fix/path-execution-timing-diagnostics
 cmake -S . -B build-can-silkit
-bash scripts/run_timing_benchmark.sh --path-only --no-plots
+bash scripts/benchmarks/run_timing_benchmark.sh --path-only --no-plots
 ```
 
 Results:

@@ -149,7 +149,7 @@ def make_platform(renode, core, out):
         for index, address in enumerate((0x10000000, 0x10020000, 0x10040000), 1):
             text += f'sram{index}: @ {{ sysbus 0x{address:08X}; sysbus 0x{address+0x20000000:08X} }}\n'
     # QSPI implementation reused from the repository platform.
-    text += (Path(__file__).resolve().parents[2] / "Simulation/Renode/stm32h7_qspi_flash.repl").read_text().split("\n", 1)[1]
+    text += (Path(__file__).resolve().parents[3] / "Simulation/Renode/stm32h7_qspi_flash.repl").read_text().split("\n", 1)[1]
     path = out / "platform.repl"
     path.write_text(text)
     return path

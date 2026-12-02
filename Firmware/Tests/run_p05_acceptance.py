@@ -69,7 +69,7 @@ def main():
     compiled = configured and record('build_host', ['cmake','--build',str(build),
                                                      '--parallel','4'])
     if compiled:
-        record('p05_connected_host_runner', ['bash', str(ROOT / 'scripts/run_p05_virtual_end_to_end.sh'), str(output / 'p05_connected')])
+        record('p05_connected_host_runner', ['bash', str(ROOT / 'scripts/verification/run_p05_virtual_end_to_end.sh'), str(output / 'p05_connected')])
         record('p05_and_full_ctest', ['ctest','--test-dir',str(build),
                                         '--output-on-failure','--no-tests=error',
                                         '--parallel','2'])

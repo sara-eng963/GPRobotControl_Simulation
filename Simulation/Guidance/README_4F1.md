@@ -17,7 +17,7 @@ The existing offline analyzer remains available for compatible recorded
 guidance and timing CSV files:
 
 ~~~bash
-python3 scripts/analyze_guidance_4f1.py \
+python3 scripts/analysis/analyze_guidance_4f1.py \
   --guidance /path/to/guidance.csv \
   --timing /path/to/timing.csv \
   --output-dir /path/to/analysis

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'benchmarks'))
 from membench.common import BenchmarkError, Runner
 from membench.static import aggregate, length, map_regions, physical, sections, split_banks, symbols, union
 from membench.runtime import decode_trace, parse_words, stack_watermark, validate_diagnostic
@@ -229,7 +229,7 @@ class RuntimeEvidence(unittest.TestCase):
     def test_elapsed_helper_emits_one_complete_record_write(self):
         # Inspect generated source without executing the host tool or Renode.
         root = Path(__file__).resolve().parents[2]
-        source = (root/"scripts/membench/runtime.py").read_text()
+        source = (root/"scripts/benchmarks/membench/runtime.py").read_text()
         helper = source.split("helper.write_text('''", 1)[1].split("''')", 1)[0]
         self.assertIn("import sys", helper)
         self.assertEqual(helper.count("sys.stdout.write("), 1)
@@ -300,7 +300,7 @@ class ExecutionFailures(unittest.TestCase):
     def test_cli_missing_dependency_still_writes_failure_artifacts(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "missing-renode"
-            p = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]/"memory_benchmark.py"),
+            p = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]/"benchmarks/memory_benchmark.py"),
                                 "--renode", str(Path(d)/"does-not-exist"), "--output", str(out)],
                                capture_output=True, text=True, timeout=30)
             self.assertEqual(p.returncode, 1, p.stdout+p.stderr)
@@ -444,7 +444,7 @@ int main(void)
     return 0;
 }
 '''
-        variants = (root / "scripts/membench/variants.py").read_text()
+        variants = (root / "scripts/benchmarks/membench/variants.py").read_text()
         self.assertIn('"generate_arc_waypoints"', variants)
         self.assertIn('"generate_line_waypoints"', variants)
         self.assertIn("bool __wrap_generate_line_waypoints(", source)

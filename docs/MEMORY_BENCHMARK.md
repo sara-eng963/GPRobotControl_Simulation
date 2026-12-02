@@ -4,7 +4,7 @@ Run in WSL/Linux from this checkout (Python standard library, ARM GCC/newlib,
 native C compiler, CMake/CTest, make, and the installed portable Renode):
 
 ```sh
-python3 scripts/memory_benchmark.py
+python3 scripts/benchmarks/memory_benchmark.py
 ```
 
 Every run creates a new `build/memory-benchmark/<UTC timestamp>/` directory.
@@ -17,9 +17,9 @@ builds are intentional and identified; the tool never resets or cleans Git.
 
 ```sh
 # A CI purchase-qualification gate must remain nonzero without full coverage.
-python3 scripts/memory_benchmark.py --require-full-runtime
+python3 scripts/benchmarks/memory_benchmark.py --require-full-runtime
 # Build and linker audit only; no runtime claim.
-python3 scripts/memory_benchmark.py --static-only
+python3 scripts/benchmarks/memory_benchmark.py --static-only
 # Independent parser/accounting/evidence regressions.
 python3 -m unittest discover -s scripts/tests -p test_memory_benchmark.py -v
 ```
@@ -171,9 +171,9 @@ characterization and an engineering margin policy.
 
 ```sh
 # Fresh production builds, tool tests, ARM application and ARM negative test:
-python3 scripts/memory_benchmark.py --application-only
+python3 scripts/benchmarks/memory_benchmark.py --application-only
 # Bound simulated execution and wall execution independently:
-python3 scripts/memory_benchmark.py --application-only --application-seconds 60 --application-timeout 600
+python3 scripts/benchmarks/memory_benchmark.py --application-only --application-seconds 60 --application-timeout 600
 ```
 
 The same application runs in the default command. `report.md` is a concise
@@ -266,7 +266,7 @@ feedback loss, stale/forged safety samples, peer reboot/loss, hardware deadlines
 full artifact capacity, storage power loss and exhaustive fault interleavings.
 The report lists these explicitly. Native tests remain supporting evidence only.
 No measured value is converted into a minimum MCU requirement or a worst-case
-bound. See `scripts/membench/application.py` for the executable acceptance contract.
+bound. See `scripts/benchmarks/membench/application.py` for the executable acceptance contract.
 
 ## Phase memory extension (source-only change; not verified by execution)
 
@@ -315,10 +315,10 @@ Run manually (nothing was run while implementing this extension):
 
 ```sh
 python3 -m unittest discover -s scripts/tests -p 'test_memory*.py' -v
-python3 scripts/memory_benchmark.py
-python3 scripts/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
-python3 scripts/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
 ```
 
 Each run writes report.md, results.json and raw phases.bin beside the existing
@@ -461,14 +461,14 @@ Run from the repository with its existing toolchain and Renode installation:
 ```sh
 cd ~/freertos-pc-test
 python3 -m unittest discover -s scripts/tests -p 'test_memory*.py' -v
-python3 scripts/memory_benchmark.py
-python3 scripts/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
-python3 scripts/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
 # Optional: after creating actual policy/candidate JSON files:
-python3 scripts/memory_benchmark.py --static-only --memory-policy path/to/policy.json --candidate-map path/to/candidate.json
+python3 scripts/benchmarks/memory_benchmark.py --static-only --memory-policy path/to/policy.json --candidate-map path/to/candidate.json
 # Deliberately nonzero until full original runtime is established:
-python3 scripts/memory_benchmark.py --require-full-runtime
+python3 scripts/benchmarks/memory_benchmark.py --require-full-runtime
 ```
 
 Each command writes a new timestamped output directory. Review report.md,
@@ -637,19 +637,19 @@ Run these yourself from the existing repository/toolchain environment:
 ```sh
 cd ~/freertos-pc-test
 python3 -m unittest discover -s scripts/tests -p 'test_memory*.py' -v
-python3 scripts/memory_benchmark.py
-python3 scripts/memory_benchmark.py --application-only --stress-profile capacity --storage-samples 20000 --application-seconds 600 --application-timeout 7200
-python3 scripts/memory_benchmark.py --application-only --repetitions 8 --application-seconds 300 --application-timeout 3600
-python3 scripts/memory_benchmark.py --application-only --stress-profile overlap --repetitions 4 --application-seconds 180 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile can-heartbeat-loss --application-seconds 120 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile can-feedback-loss --application-seconds 120 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile ft-timeout --application-seconds 120 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile storage-write-failure --application-seconds 120 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile ipc-interruption --application-seconds 120 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile capacity --storage-samples 20000 --application-seconds 600 --application-timeout 7200
+python3 scripts/benchmarks/memory_benchmark.py --application-only --repetitions 8 --application-seconds 300 --application-timeout 3600
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile overlap --repetitions 4 --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile can-heartbeat-loss --application-seconds 120 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile can-feedback-loss --application-seconds 120 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile ft-timeout --application-seconds 120 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile storage-write-failure --application-seconds 120 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile ipc-interruption --application-seconds 120 --application-timeout 1800
 # Existing profile compatibility:
-python3 scripts/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
-python3 scripts/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
-python3 scripts/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile long-line --application-seconds 600 --application-timeout 3600
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile arc --application-seconds 180 --application-timeout 1800
+python3 scripts/benchmarks/memory_benchmark.py --application-only --stress-profile ik --application-seconds 180 --application-timeout 1800
 ```
 
 A successful command still means only its explicitly asserted workload evidence

@@ -30,7 +30,7 @@ from membench.application import execute as execute_application
 from membench.qualification import build as qualify, markdown as qualification_markdown, policy
 from membench.stress import PROFILES, configuration as stress_configuration
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def arguments():

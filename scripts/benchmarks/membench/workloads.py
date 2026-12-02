@@ -61,7 +61,7 @@ def execute(runner, renode, out):
                     records[-1]["status"] = "FAIL"
                     records[-1]["missing_evidence"] = ["Expected twelve executed passing F/T tests"]
                 records[-1]["test_names"] = [t.get("name") for t in tests]
-    case("qspi-storage-streaming", [sys.executable, "scripts/run_renode_qspi_tests.py",
+    case("qspi-storage-streaming", [sys.executable, "scripts/verification/run_renode_qspi_tests.py",
                                     "--renode", renode, "--workdir", out / "qspi"],
          "standalone ARM QSPI/storage/trajectory stream tests in Renode; no production scheduler",
          ["[SUMMARY] 5/5 PASS; 0 FAIL"], timeout=600)
@@ -69,7 +69,7 @@ def execute(runner, renode, out):
     # Honor its policy, then retain all generated evidence/build logs in our run.
     with tempfile.TemporaryDirectory(prefix="membench-connected-") as temp:
         evidence = Path(temp) / "evidence"
-        case("connected-virtual-controller", ["bash", "scripts/run_p05_virtual_end_to_end.sh", evidence],
+        case("connected-virtual-controller", ["bash", "scripts/verification/run_p05_virtual_end_to_end.sh", evidence],
              "native connected virtual CANopen six-axis control, F/T teaching, validation, durable trajectory playback and seven injected faults; production Supervisor with mocked scheduling",
              ["PASS: complete P05 software-only acceptance", "P05 host virtual chain PASS"], timeout=600)
         if evidence.is_dir():

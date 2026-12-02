@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 FIRMWARE = ROOT / "Simulation" / "Renode" / "Firmware"
 SCRIPTS = ROOT / "Simulation" / "Renode"
 PASS = 0x50415353

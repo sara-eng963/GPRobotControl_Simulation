@@ -74,10 +74,10 @@ jobs:
       - name: SRAM prefetch and timing analyzer regressions
         run: |
           set -euo pipefail
-          PREFETCH_SANITIZERS=undefined bash scripts/test_trajectory_prefetch.sh
+          PREFETCH_SANITIZERS=undefined bash scripts/verification/test_trajectory_prefetch.sh
           cc -std=c11 -Wall -Wextra -Werror -O2 -pthread \
             Simulation/Timing/host_timing_trace.c \
             Simulation/Timing/test_host_timing_trace.c \
             -o build-path-regression/test_host_timing
           timeout 10s ./build-path-regression/test_host_timing
-          python3 Simulation/Timing/test_analyzer.py scripts/analyze_timing_csv.py
+          python3 Simulation/Timing/test_analyzer.py scripts/analysis/analyze_timing_csv.py

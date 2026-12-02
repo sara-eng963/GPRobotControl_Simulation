@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 OUT_DIR="$(mktemp -d /tmp/flash-prefetch.XXXXXX)"
 EXE="$OUT_DIR/flash_prefetch_500hz"
 printf '[INFO] Build/log directory: %s\n' "$OUT_DIR"
