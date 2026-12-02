@@ -1,6 +1,6 @@
 /* Stage C2: exercise exact CANopen master with a continuously ready RX backend.
  * Host only; measures operation count, not STM32 WCET or physical bus timing. */
-#include "../CANopen/canopen_master.h"
+#include "../../Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.h"
 #include "../../ServoDrive/AvatarM/avatar_m_pdo.h"
 #include <assert.h>
 #include <stdint.h>

@@ -197,3 +197,22 @@ and keep MATLAB manual. Timing runner uses production-only measurements
 in a distinct output directory; old RAM/flash comparisons remain
 historical. No firmware or numerical/safety behavior changed. Full build,
 launcher contracts and production regression verification are pending.
+
+## C04.2b.1 — CANopen standalone test migration
+
+Local C04.2a evidence at 05383c2: both launcher shell syntax checks and
+incremental build passed; launcher contracts, verifier contracts,
+production sequence and production virtual F/T passed (4/4, 66.39 s).
+Timing benchmark runtime was not exercised by these checks.
+
+The general canopen_stack library now compiles the authoritative target
+CANopen master with the existing portable NMT, SDO and heartbeat helpers.
+Both standalone master and bounded-RX tests include its real header.
+The master fixture retains its original protocol, adapter and owner
+assertions, and explicitly tests initial denial, denial before owner
+binding, explicit authorization, foreign-owner denial and revocation.
+The test uses only its existing fake CAN transport. No production source
+or safety threshold changes. The two old desktop Supervisor build
+consumers explicitly link legacy_canopen_stack until their migration;
+the alignment runner still needs the root source. Do not delete it yet.
+Targeted compilation and runtime tests remain pending.

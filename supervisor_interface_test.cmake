@@ -1,5 +1,5 @@
 # Supervisor interface integration test (CANopen protocol comes from
-# canopen_stack / avatar_drives instead of per-executable source duplication).
+# legacy_canopen_stack / avatar_drives during desktop fixture migration).
 add_executable(supervisor_interface_test
     ${CMAKE_SOURCE_DIR}/StateMachine/Tests/test_supervisor_interfaces.c
     ${CMAKE_SOURCE_DIR}/StateMachine/supervisor_task.c
@@ -28,7 +28,7 @@ target_include_directories(supervisor_interface_test PRIVATE
     ${CMAKE_SOURCE_DIR}/StateMachine/States
 )
 target_link_libraries(supervisor_interface_test PRIVATE
-    freertos_kernel freertos_config control_core canopen_stack intercore_ipc pthread m
+    freertos_kernel freertos_config control_core legacy_canopen_stack intercore_ipc pthread m
 )
 add_test(NAME supervisor_interface_test COMMAND supervisor_interface_test)
 set_tests_properties(supervisor_interface_test PROPERTIES TIMEOUT 15)

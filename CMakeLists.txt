@@ -257,16 +257,26 @@ target_include_directories(avatar_drives PUBLIC
 )
 target_link_libraries(avatar_drives PUBLIC m)
 
-file(GLOB CANOPEN_STACK_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/CANComm/CANopen/*.c"
-)
-add_library(canopen_stack STATIC ${CANOPEN_STACK_SOURCES})
-target_compile_features(canopen_stack PUBLIC c_std_11)
-target_include_directories(canopen_stack PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/CANComm
-    ${CMAKE_CURRENT_SOURCE_DIR}/CANComm/CANopen
-)
-target_link_libraries(canopen_stack PUBLIC avatar_drives)
+# Authoritative CANopen coordinator; portable leaf protocol helpers are shared.
+set(CANOPEN_LEAF_SOURCES
+    CANComm/CANopen/canopen_nmt.c
+    CANComm/CANopen/canopen_sdo.c
+    CANComm/CANopen/canopen_heartbeat.c)
+add_library(canopen_stack STATIC
+    Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.c
+    ${CANOPEN_LEAF_SOURCES})
+# Temporary compatibility for the two remaining desktop Supervisor consumers.
+# Do not link both coordinator variants into the same executable.
+add_library(legacy_canopen_stack STATIC
+    CANComm/CANopen/canopen_master.c
+    ${CANOPEN_LEAF_SOURCES})
+foreach(stack IN ITEMS canopen_stack legacy_canopen_stack)
+    target_compile_features(${stack} PUBLIC c_std_11)
+    target_include_directories(${stack} PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/CANComm
+        ${CMAKE_CURRENT_SOURCE_DIR}/CANComm/CANopen)
+    target_link_libraries(${stack} PUBLIC avatar_drives)
+endforeach()
 
 # Raylib-based user interfaces, unchanged source/dependency lists.
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -361,7 +371,7 @@ target_link_libraries(supervisor_task_compile_check PRIVATE
     freertos_kernel
     freertos_config
     control_core
-    canopen_stack
+    legacy_canopen_stack
     intercore_ipc
 )
 

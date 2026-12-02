@@ -1,4 +1,4 @@
-#include "../CANopen/canopen_master.h"
+#include "../../Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.h"
 #include "../../ServoDrive/JointDrive/canopen_joint_drive_port.h"
 #include "../../ServoDrive/AvatarM/avatar_m_pdo.h"
 #include "../../ServoDrive/AvatarM/avatar_m_position.h"
@@ -228,6 +228,23 @@ int main(void)
         5000,
         6000
     };
+
+    /* Production defaults to denied, even if a caller attempts to grant
+     * permission before binding the owner. This is a fake CAN transport. */
+    CHECK(!master.drive_command_permission, "Master starts with motion denied");
+    canopen_master_set_drive_permission(&master, true);
+    CHECK(!master.drive_command_permission &&
+          !canopen_master_send_target_cycle(&master, targets, 6U) &&
+          !canopen_master_send_sync(&master) && fake.tx_count == 0U,
+          "Unbound master cannot grant motion or send RPDO/SYNC");
+    bool on_owner = true;
+    CHECK(canopen_master_bind_runtime_owner(&master, fake_runtime_owner,
+                                            &on_owner),
+          "Bind a single CANopen runtime owner");
+    CHECK(!canopen_master_send_target_cycle(&master, targets, 6U) &&
+          fake.tx_count == 0U, "Owner binding alone does not authorize motion");
+    canopen_master_set_drive_permission(&master, true);
+    CHECK(master.drive_command_permission, "Bound owner explicitly authorizes fixture motion");
 
     CHECK(
         canopen_master_send_target_cycle(
@@ -488,18 +505,16 @@ int main(void)
         "AVATAR position conversion round-trips joint radians"
     );
 
-    /* Runtime owner is bound only after initialization. Wrong callers must
-     * fail without emitting CAN frames or accessing live drive objects. */
-    bool on_owner = true;
-    CHECK(canopen_master_bind_runtime_owner(&master, fake_runtime_owner,
-                                            &on_owner),
-          "Bind a single CANopen runtime owner");
+    /* Wrong callers must fail without emitting CAN frames or accessing
+     * live drive objects, even when the actual owner has granted permission. */
     CHECK(!canopen_master_bind_runtime_owner(&master, fake_runtime_owner,
                                              &on_owner),
           "Second owner binding is rejected");
     const size_t tx_before_foreign = fake.tx_count;
     const int32_t foreign_targets[6] = {1, 2, 3, 4, 5, 6};
     on_owner = false;
+    canopen_master_set_drive_permission(&master, false);
+    CHECK(master.drive_command_permission, "Foreign task cannot alter permission");
     CHECK(!canopen_master_poll(&master, 400U),
           "Foreign task cannot poll CANopen");
     CHECK(!canopen_master_send_target_cycle(&master, foreign_targets, 6U),
@@ -511,6 +526,12 @@ int main(void)
     on_owner = true;
     CHECK(canopen_master_drive(&master, 0U) != NULL,
           "Owner retains drive feedback access");
+    canopen_master_set_drive_permission(&master, false);
+    CHECK(!master.drive_command_permission &&
+          !canopen_master_send_target_cycle(&master, targets, 6U) &&
+          !canopen_master_send_sync(&master) &&
+          fake.tx_count == tx_before_foreign,
+          "Revoked permission blocks subsequent RPDO/SYNC traffic");
 
     printf(
         "\nTests failed: %d\n",
