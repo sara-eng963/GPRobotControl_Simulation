@@ -99,6 +99,10 @@ add_executable(path_progress_program_test Tests/path_progress_program_test.c)
 target_link_libraries(path_progress_program_test PRIVATE control_core m)
 add_test(NAME path_progress_program_test COMMAND path_progress_program_test)
 
+add_executable(path_progress_matlab_parity_test Tests/path_progress_matlab_parity_test.c)
+target_link_libraries(path_progress_matlab_parity_test PRIVATE control_core m)
+add_test(NAME path_progress_matlab_parity_test COMMAND path_progress_matlab_parity_test)
+
 add_executable(
     single_segment_line_test
     Tests/single_segment_line_test.c
