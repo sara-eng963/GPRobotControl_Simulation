@@ -149,3 +149,28 @@ checks durable NOR reload, CRC-verified playback, full and partial stream
 release and MATLAB UDP. The legacy expectation of same-session recovery
 is deliberately not claimed by these tests. Preserve all of these tests
 and the unresolved recovery limitation when retiring the legacy runtime.
+
+## C04.1c — remaining hand-guiding coverage
+
+Local C04.1b evidence at 345e596: incremental build PASS; all ten production
+Stage 3B scenarios and verification contracts PASS (11/11, 138.46 s).
+
+The seven older synthetic guidance registrations are mapped as follows:
+
+| Legacy behavior | Production replacement |
+| --- | --- |
+| Dry-run nominal candidate evolution without drive writes | test_supervisor_dry_run_adapter and test_hand_guiding_pipeline: real observer/pipeline with explicit mathematical fixture and zero drive writes |
+| Dry-run stale F/T and bad feedback: zero invalid output | robot_production_observer_stale_ft and robot_production_observer_bad_feedback: existing observer injection after 20 cycles while real virtual F/T UDP remains healthy; valid preceding reference evolution, cleared invalid output and actual no-dispatch diagnostic |
+| Simulated motor nominal motion | Passing robot_production_virtual_ft and ten Stage 3B scenarios (including signed force response and actual feedback movement) |
+| Simulated motor stale F/T and bad feedback | The two new observer scenarios plus exact callback/gate/CAN negative test robot_guidance_first_failure; no rejected-cycle dispatch, fault latch and retry denial |
+| Sustained nonzero motion and dispatch metric | Existing stronger Stage 3B sustained assertions (15 s, 2500 accepted cycles, real movement, no fault during nominal interval, ordered time and bounded references); production-only sustained_dispatch extension then deliberately drops UDP to obtain actual successful CAN dispatch count >100 from first-failure diagnostic |
+
+The old synthetic observer uses perturbed geometry and a constant synthetic
+load; production virtual F/T uses the unmodified simulation model and the
+same existing observer fault injection. No second controller, timing
+fabrication, production source changes or altered thresholds. The original
+Stage 3B cases are unchanged; the production sustained registration now
+adds a final evidence check. All seven legacy registrations are retained
+until the targeted verification passes. The strict verifier now requires
+the relevant native, observer and sustained regressions. Runtime validation
+of the additions remains pending.

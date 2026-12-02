@@ -8,6 +8,7 @@ import csv
 import math
 import os
 import pathlib
+import re
 import socket
 import struct
 import subprocess
@@ -26,7 +27,9 @@ AXES = tuple(f"q{i}" for i in range(1, 7))
 ACTUAL = tuple(f"actual_q{i}" for i in range(1, 7))
 FAULTS = ("duplicate", "out_of_order", "nonfinite", "truncated",
           "disabled", "range", "dropout")
-SCENARIOS = ("matrix", "mixed", "sustained") + FAULTS
+OBSERVER_FAULTS = {"observer_stale_ft": "stale_ft",
+                   "observer_bad_feedback": "bad_feedback"}
+SCENARIOS = ("matrix", "mixed", "sustained") + FAULTS + tuple(OBSERVER_FAULTS) + ("sustained_dispatch",)
 
 
 def read_trace(path):
@@ -212,7 +215,7 @@ class Rig:
             time.sleep(.075)
         raise AssertionError("trace condition timed out")
 
-    def start(self):
+    def start(self, observer_fault=None):
         registry, motors, supervisor = self.binaries
         self.launch("registry", [registry, "--listen-uri", "silkit://localhost:8500"])
         time.sleep(.7)
@@ -224,17 +227,24 @@ class Rig:
         env.update(HAND_GUIDING_DRY_RUN="1", HAND_GUIDING_SIM_MOTION="1",
                    HAND_GUIDING_VIRTUAL_FT="1", HAND_GUIDING_TRACE_FILE=str(self.trace),
                    SILKIT_REGISTRY_URI="silkit://localhost:8500")
+        if observer_fault is not None:
+            env["HAND_GUIDING_INJECT"] = observer_fault
         self.launch("supervisor", [supervisor], env)
         self.status = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.status.bind(("127.0.0.1", 5012))
         self.status.settimeout(.2)
         self.hmi = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.state(2, 25)  # HOMING -> IDLE
+        if observer_fault is not None:
+            self.sender.set_wrench((.25, 0., 0., 0., 0., 0.))
         self.sender.begin()
-        time.sleep(.35)  # Prime UDP stream with valid zero wrench.
+        time.sleep(.35)  # Prime UDP stream before TEACHING.
         self.command(1)  # LINE / TEACHING
-        self.state(3, 10)
-        self.wait_trace(lambda rr: len(eligible(rr)) >= 30)
+        if observer_fault is None:
+            self.state(3, 10)
+            self.wait_trace(lambda rr: len(eligible(rr)) >= 30)
+        # Injected observer faults fire on cycle 20, before 30 valid rows.
+        # The caller must check the actual successful cycles and failure.
 
     def cleanup(self, error):
         self.sender.close()
@@ -374,6 +384,74 @@ def run_fault(rig, scenario):
     print(f"PASS Stage 3B {scenario}: FAULT latched, no post-fault guidance", flush=True)
 
 
+def require_observer_failure(rig, reason, min_dispatches):
+    """Read the actual first-failure diagnostic; no fabricated CAN evidence."""
+    deadline = time.monotonic() + 3.0
+    log = rig.logs["supervisor"]
+    while time.monotonic() < deadline:
+        rig.check_alive()
+        data = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0)
+        text = data.decode("utf-8", errors="replace")
+        first = re.search(r"\[E061 FIRST\] ([^\n]+)\n", text)
+        if first:
+            line = first[1]
+            assert "stage=observer" in line and f"reason={reason} " in line, line
+            assert "dispatch_called=0" in line and "fault_posted=1" in line, line
+            count = re.search(r"successful_dispatches=(\d+)", line)
+            assert count and int(count[1]) >= min_dispatches, line
+            print(line, flush=True)
+            return
+        time.sleep(.025)
+    raise AssertionError("missing production first-failure diagnostic")
+
+
+def run_observer_fault(rig, scenario):
+    fault = rig.state(11, 10)
+    assert fault[20] == 0, "Record available after observer fault"
+    rows = rig.wait_trace(lambda rr: any(r["fault"] == "1" for r in rr))
+    first_fault = next(i for i, row in enumerate(rows) if row["fault"] == "1")
+    good = eligible(rows[:first_fault])
+    assert len(good) >= 5, "fault occurred before nominal guidance was exercised"
+    assert any(abs(float(row["vx"])) > 1e-7 for row in good)
+    assert any(abs(float(row[k]) - float(good[0][k])) > 1e-12
+               for row in good[1:] for k in AXES), "joint reference never evolved"
+    validate_trace(rows)
+    reason = ("sensor_to_base_tcp_wrench_rejected" if scenario == "observer_stale_ft"
+              else "pre_sample_safety_or_feedback_gate")
+    require_observer_failure(rig, reason, 5)
+    # Healthy UDP continues; attempting LINE again must not clear the fault.
+    rig.command(1)
+    deadline = time.monotonic() + 3.0
+    observed = 0
+    while time.monotonic() < deadline and observed < 3:
+        rig.check_alive()
+        try:
+            words = struct.unpack("!57I", rig.status.recv(400))
+        except socket.timeout:
+            continue
+        assert words[3] == 11 and words[20] == 0, "observer fault did not remain latched"
+        if words[55] >= rig.hmi_sequence:
+            observed += 1
+    assert observed == 3, "missing LINE retry receipt"
+    rows = read_trace(rig.trace)
+    assert rows[first_fault:], "missing rejection trace"
+    for row in rows[first_fault:]:
+        assert row["valid"] == "0" and row["accepted"] == "0"
+        assert all(float(row[k]) == 0.0 for k in COMPONENTS + TWIST + AXES)
+    print(f"PASS production {scenario}: invalid output cleared, no rejected-cycle dispatch", flush=True)
+
+
+def run_sustained_dispatch(rig):
+    run_sustained(rig)
+    # A real UDP dropout terminates the successful run and exposes the exact
+    # accumulated successful CAN dispatch count in the existing diagnostic.
+    rig.sender.inject("dropout")
+    fault = rig.state(11, 6)
+    assert fault[20] == 0
+    require_observer_failure(rig, "virtual_ft_input_unavailable", 101)
+    print("PASS sustained production CAN dispatch evidence", flush=True)
+
+
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == "--selftest":
         test_assertions()
@@ -385,8 +463,12 @@ def main():
     rig = Rig(registry, motors, supervisor)
     error = None
     try:
-        rig.start()
-        if scenario == "matrix":
+        rig.start(OBSERVER_FAULTS.get(scenario))
+        if scenario in OBSERVER_FAULTS:
+            run_observer_fault(rig, scenario)
+        elif scenario == "sustained_dispatch":
+            run_sustained_dispatch(rig)
+        elif scenario == "matrix":
             run_matrix(rig)
         elif scenario == "mixed":
             run_mixed(rig)
