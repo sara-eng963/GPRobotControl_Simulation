@@ -23,9 +23,13 @@ def main():
     # These state declarations are dependencies of the canonical services.
     for name in ("state_machine_types.h", "States/state_teaching.h",
                  "States/state_path_validation.h"):
-        assert tokens((ROOT / "StateMachine" / name).read_text()) == tokens(
-            (SM / name).read_text()), f"Shared service state declaration drift: {name}"
-        print("PASS: shared service state declaration parity:", name, flush=True)
+        canonical = ROOT / "StateMachine" / name
+        target = SM / name
+        relative = Path(os.path.relpath(canonical, target.parent)).as_posix()
+        assert tokens(target.read_text()) == tokens(f'#include "{relative}"'), (
+            f"Shared service state declaration drift: {name}")
+        assert canonical.is_file() and (target.parent / relative).resolve() == canonical.resolve()
+        print("PASS: canonical service state declaration:", name, flush=True)
     for name, directory in [
         ("hmi_lifecycle.h", CM4_APP),
         ("hmi_lifecycle.c", CM4_APP),

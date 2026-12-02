@@ -253,6 +253,73 @@ Gate: portable protocol fixtures, state-machine alignment tests, CM4
 validation service tests, both ARM builds, and firmware integration check.
 No compilation or runtime result is claimed for this new commit yet.
 
+## C03.4 verification (local WSL)
+
+At commit `792e01a`, the user-reported portable protocol fixtures, production
+and desktop state-machine alignment tests, P04 integrated injected-time
+scenarios, all 19 alignment mutations, CM4 storage worker policy checks,
+both ARM builds and firmware integration checks passed. The CM7 and CM4
+translation-unit counts and text/data/bss sizes remained unchanged.
+Hardware timing and the full host CTest suite remain unverified.
+
+## C03.5 — shared StateMachine implementations and declarations
+
+All 22 byte-identical StateMachine Application copies are now forwarding
+headers or compatibility translation units referencing the canonical root
+`StateMachine/` files:
+
+- `States/state_approach.c`
+- `States/state_approach.h`
+- `States/state_emergency_stop.c`
+- `States/state_emergency_stop.h`
+- `States/state_fault.c`
+- `States/state_fault.h`
+- `States/state_homing.c`
+- `States/state_homing.h`
+- `States/state_idle.c`
+- `States/state_idle.h`
+- `States/state_path_validation.c`
+- `States/state_path_validation.h`
+- `States/state_paused.c`
+- `States/state_paused.h`
+- `States/state_teaching.c`
+- `States/state_teaching.h`
+- `state_machine.c`
+- `state_machine.h`
+- `state_machine_types.h`
+- `supervisor_guidance_dry_run_port.h`
+- `supervisor_io.c`
+- `supervisor_io.h`
+
+Their includes use the shared portable ControlCore, ServoDrive and common
+state declarations; none of these units depends on a divergent Boot,
+PathExecution or Supervisor interface. The original target paths, build
+graph and canonical source contents remain unchanged. Compile only the
+existing target entry or canonical root source per image, never both.
+
+The production alignment runner verifies all 22 exact forwarding paths.
+For existing mutations of shared Approach, Homing, Teaching and the state
+machine, it mutates the canonical implementation and substitutes the
+mutated object for the original production entry. Target-only mutations
+continue to read their actual target sources. The protocol checker verifies
+the new canonical state dependency wrappers. No test fixtures, mutation
+cases or runtime assertions were removed.
+
+After this batch, two identical full Application copies remain
+(`trajectory_stream_path_port.c/.h`), eight genuinely divergent files,
+56 forwarding headers and 16 compatibility translation units. The five
+Common protocol wrappers remain a separate count.
+
+The eight divergent files comprise the CANopen master pair and the Boot,
+PathExecution and Supervisor pairs. Preserve these until intentional
+policy and API refactoring, rather than deduplication by text, is justified.
+The two remaining identical Intercore adapter files depend on the differing
+PathExecution interfaces and are intentionally not shared yet.
+
+Gate: portable protocol, full state-machine alignment including mutations,
+production CANopen ABI, both ARM builds and firmware integration.
+Full host CTest is still required; no C03.5 runtime results are claimed.
+
 ## Application inventory
 
 Paths below are relative to the named Application tree and also identify the

@@ -16,6 +16,31 @@ TESTS = ROOT / "Firmware/Tests"
 FW = ROOT / "Firmware/STM32H745"
 SM = FW / "CM7/Application/StateMachine"
 
+SHARED_STATE_FILES = (
+    "States/state_approach.c",
+    "States/state_approach.h",
+    "States/state_emergency_stop.c",
+    "States/state_emergency_stop.h",
+    "States/state_fault.c",
+    "States/state_fault.h",
+    "States/state_homing.c",
+    "States/state_homing.h",
+    "States/state_idle.c",
+    "States/state_idle.h",
+    "States/state_path_validation.c",
+    "States/state_path_validation.h",
+    "States/state_paused.c",
+    "States/state_paused.h",
+    "States/state_teaching.c",
+    "States/state_teaching.h",
+    "state_machine.c",
+    "state_machine.h",
+    "state_machine_types.h",
+    "supervisor_guidance_dry_run_port.h",
+    "supervisor_io.c",
+    "supervisor_io.h",
+)
+
 
 def run(command, *, expect_failure=False):
     result = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=90)
@@ -33,13 +58,15 @@ def tokens(path):
 
 
 def main():
-    # Deliberately shared contracts. Boot, task, timing, path-feedback policy,
-    # and HAL/IPC safety adaptations are intentionally excluded from equality.
-    for name in ("state_machine.c", "state_machine.h", "state_machine_types.h",
-                 "States/state_teaching.c", "States/state_teaching.h",
-                 "States/state_approach.c", "States/state_approach.h",
-                 "States/state_homing.c", "States/state_homing.h"):
-        assert tokens(ROOT / "StateMachine" / name) == tokens(SM / name), name
+    # Shared state units must forward exactly to the canonical source.
+    # Boot, task and PathExecution retain their target-specific definitions.
+    for name in SHARED_STATE_FILES:
+        target = SM / name
+        canonical = ROOT / "StateMachine" / name
+        relative = Path(os.path.relpath(canonical, target.parent)).as_posix()
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", target.read_text(), flags=re.S).strip()
+        assert body == f'#include "{relative}"', name
+        assert canonical.is_file() and (target.parent / relative).resolve() == canonical.resolve(), name
     # HMI lifecycle shares its canonical source but retains the CM4 entry path.
     for name in ("hmi_lifecycle.c", "hmi_lifecycle.h"):
         target = FW / "CM4/Application/Intercore" / name
@@ -246,7 +273,12 @@ def main():
                 "            (void)joint_drive_port_send_targets(&context->joint_drive, message->data.guided_target_units);"),
         })
         for i, (label, (source, needle, replacement)) in enumerate(mutations.items()):
-            original = source.read_text()
+            # Mutate the real implementation, not its forwarding unit.
+            # Keep the original production path as the object replacement key.
+            relative = source.relative_to(SM).as_posix()
+            implementation = (ROOT / "StateMachine" / relative
+                              if relative in SHARED_STATE_FILES else source)
+            original = implementation.read_text()
             assert original.count(needle) == 1, (label, original.count(needle))
             mutant = tmp / source.name
             mutant.write_text(original.replace(needle, replacement, 1))
