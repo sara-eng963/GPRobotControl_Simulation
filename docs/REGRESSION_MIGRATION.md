@@ -220,3 +220,35 @@ inter-core hardware operation, physical safety and deterministic timing
 remain unverified. A successful software gate grants no physical motion
 authorization. Preserve independent safety controls and fail-closed
 provider requirements during integration.
+
+## Post-C11 — scripts organization (PASS)
+
+At revision `e814c1b09a1c7c8f1639be832ea815dd9b3a1b77`, 24 script files were relocated into
+simulation, verification, benchmarks and analysis directories; 25 existing
+consumers were updated. The root run_robot_simulation.sh entry point and
+scripts/tests remain in place. All 776 tracked entries and executable
+modes were preserved. No production control implementation or test
+assertion was changed.
+
+Operator-reported targeted verification: 71/71 memory benchmark Python
+unit tests and 11/11 selected CTests passed (including the six Renode
+runner/cases, two analysis fixtures and three launcher/helper contracts).
+The main launcher help, CMake reconfiguration and complete build passed.
+
+On 2026-12-02 the operator reran comprehensive verification using the
+existing build/robot-c11-final directory. The reported summary contains
+99 registered CTests, all six outer acceptance gates PASS and no failed
+or NOT RUN gates. Independent P05 acceptance also returned PASS. The
+configure, build, full CTest, P05 and diff-check durations were 12.352,
+0.868, 411.672, 262.977 and 0.030 seconds respectively (687.899 seconds
+in total). Git status was clean.
+
+Local evidence: `~/GP-Evidence/C11-scripts-20261202-190157`.
+This is an incremental re-verification after path-only reorganization,
+not another fresh-build claim. The earlier C11 clean-build evidence is
+retained. Full memory and timing benchmark experiments were not repeated;
+their unit/contract tests are not a substitute. Earlier remote CI,
+host timing, MATLAB and physical hardware limitations still apply.
+
+The scripts reorganization is closed. This final documentation-only
+record does not alter the tested implementation or build/test paths.
