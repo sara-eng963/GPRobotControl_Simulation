@@ -32,6 +32,7 @@ add_library(
     Trajectory/joint_trajectory.c
     Trajectory/path_progress_cubic.c
     Trajectory/path_progress_reference.c
+    Trajectory/path_progress_geometry.c
 
     Execution/trajectory_buffer.c
 
@@ -79,6 +80,10 @@ add_test(NAME path_progress_cubic_test COMMAND path_progress_cubic_test)
 add_executable(path_progress_reference_test Tests/path_progress_reference_test.c)
 target_link_libraries(path_progress_reference_test PRIVATE control_core m)
 add_test(NAME path_progress_reference_test COMMAND path_progress_reference_test)
+
+add_executable(path_progress_geometry_test Tests/path_progress_geometry_test.c)
+target_link_libraries(path_progress_geometry_test PRIVATE control_core m)
+add_test(NAME path_progress_geometry_test COMMAND path_progress_geometry_test)
 
 add_executable(
     single_segment_line_test

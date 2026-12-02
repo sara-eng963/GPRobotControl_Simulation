@@ -130,4 +130,10 @@ Quat circular_path_orientation(
 );
 
 
+/* Fit exact geometry without allocating or sampling a waypoint array. */
+bool circular_path_fit_arc(Vec3 start, Vec3 mid, Vec3 end,
+                           CircularPathInfo *info);
+bool circular_path_fit_full(Vec3 p1, Vec3 p2, Vec3 p3, int direction,
+                            CircularPathInfo *info);
+
 #endif /* CIRCULAR_PATH_H */

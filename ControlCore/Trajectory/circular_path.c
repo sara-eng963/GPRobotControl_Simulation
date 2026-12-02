@@ -459,19 +459,15 @@ static Vec3 sample_circle(
  * ============================================================================
  */
 
-bool generate_arc_waypoints(
+bool circular_path_fit_arc(
     Vec3 start,
     Vec3 mid,
     Vec3 end,
-    size_t numWaypoints,
-    Vec3 *waypoints,
     CircularPathInfo *info
 )
 {
     if (
-        waypoints == NULL ||
-        info == NULL ||
-        numWaypoints < 2
+        info == NULL
     )
     {
         return false;
@@ -613,6 +609,17 @@ bool generate_arc_waypoints(
     }
 
 
+    return true;
+}
+
+bool generate_arc_waypoints(Vec3 start, Vec3 mid, Vec3 end,
+                            size_t numWaypoints, Vec3 *waypoints,
+                            CircularPathInfo *info)
+{
+    if (!waypoints || numWaypoints < 2 ||
+        !circular_path_fit_arc(start, mid, end, info))
+        return false;
+
     /* ------------------------------------------------------------------------
      * Uniform angular sampling, matching MATLAB:
      *
@@ -660,20 +667,16 @@ bool generate_arc_waypoints(
  * ============================================================================
  */
 
-bool generate_full_circle_waypoints(
+bool circular_path_fit_full(
     Vec3 p1,
     Vec3 p2,
     Vec3 p3,
     int direction,
-    size_t numWaypoints,
-    Vec3 *waypoints,
     CircularPathInfo *info
 )
 {
     if (
-        waypoints == NULL ||
         info == NULL ||
-        numWaypoints < 3 ||
         (direction != 1 && direction != -1)
     )
     {
@@ -698,6 +701,17 @@ bool generate_full_circle_waypoints(
         (real_t)direction *
         2.0 * ROBOT_PI;
 
+
+    return true;
+}
+
+bool generate_full_circle_waypoints(Vec3 p1, Vec3 p2, Vec3 p3,
+                                    int direction, size_t numWaypoints,
+                                    Vec3 *waypoints, CircularPathInfo *info)
+{
+    if (!waypoints || numWaypoints < 3 ||
+        !circular_path_fit_full(p1, p2, p3, direction, info))
+        return false;
 
     for (size_t i = 0;
          i < numWaypoints;
