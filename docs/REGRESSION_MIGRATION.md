@@ -281,3 +281,30 @@ consumers now select production. The old root source files and desktop
 alignment variant remain until the scheduler fixture passes and the final
 source-consumer audit is complete. No production C implementation changed.
 Runtime validation pending.
+
+## C04.2b.4b — retire duplicate controller implementations
+
+Local evidence at aea2a80: incremental build PASS; the production
+Supervisor scheduler interface, CANopen master, Boot, PathExecution
+prefetch and production SIL Kit sequence PASS (5/5, 39.74 s).
+
+Remove the four legacy root controller C implementations and the duplicate
+root trajectory path adapter C implementation. Retain five small root
+include forwarding headers so existing includes continue to select the
+production API. The desktop alignment variant is retired; its shared
+assertions continue to run against production, with all production-only
+assertions unconditional and all 19 executable mutations unchanged.
+The alignment runner additionally checks that no duplicate implementation
+has reappeared. The portable protocol runner checks the production path
+adapter ownership and executes the same four protocol fixtures. The
+path-port test uses the compatibility header, also allowing the existing
+temporary-source fixture preparation to resolve its production header.
+No production C source or thresholds changed. Historical desktop source
+and comparisons remain recoverable at aea2a80.
+
+Update the timer source-policy gate and four CI workflows to select the
+production sources or executable. The historical six-run timing comparison
+is superseded by three production-only host runs with raw traces and reports;
+no equivalent baseline or path-command instrumentation is claimed. CI
+workflow execution and timing benchmark runtime remain unverified. Full
+build, alignment, ABI, portable-protocol and ARM verification remain pending.

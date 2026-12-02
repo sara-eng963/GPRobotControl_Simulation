@@ -31,11 +31,11 @@ For setup, smoke tests, verification, logs and troubleshooting, see the
 | Directory | Responsibility |
 | --- | --- |
 | [ControlCore](ControlCore) | Robot configuration, kinematics, math, trajectory generation and execution buffers |
-| [CANComm](CANComm) | Canonical CAN transport/protocol helpers, legacy master and SIL Kit backend |
+| [CANComm](CANComm) | Canonical CAN transport/protocol helpers and SIL Kit backend |
 | [ServoDrive](ServoDrive) | AVATAR M / CiA-402 protocol and joint-drive adapters |
-| [StateMachine](StateMachine) | Canonical shared state logic; legacy Boot, PathExecution and Supervisor |
+| [StateMachine](StateMachine) | Canonical shared state logic and production interface forwarding headers |
 | [HandGuiding](HandGuiding) | F/T transport and processing, admittance and command gating |
-| [Intercore](Intercore) | Canonical IPC, validation, HMI lifecycle and trajectory storage/streaming services; host path adapter |
+| [Intercore](Intercore) | Canonical IPC, validation, HMI lifecycle and trajectory storage/streaming services |
 | [Firmware/STM32H745](Firmware/STM32H745) | Authoritative STM32 target: CM7 application, CM4 services, shared target IPC, board and vendor code |
 | [Simulation](Simulation) | Production-source host runtime, virtual drives, F/T and storage models, Renode |
 | [HMI](HMI) / [MATLAB](MATLAB) | Operator applications and visualization |
@@ -43,10 +43,10 @@ For setup, smoke tests, verification, logs and troubleshooting, see the
 
 The unified `robot_simulation` target builds production CM7 Supervisor,
 CANopen and state sources together with target IPC/storage services and
-host-specific adapters. The older full-runtime target has been retired;
-root host implementations still serve independent regression paths. Only the divergent master,
-Boot, PathExecution, Supervisor and PathExecution-dependent adapter remain
-separate; do not copy one variant over the other. Shared CAN, StateMachine
+host-specific adapters. The older full-runtime target and duplicate master,
+Boot, PathExecution, Supervisor and stream adapter implementations have been
+retired. All controller regressions use the authoritative production sources.
+Root compatibility headers forward to the production declarations. Shared CAN, StateMachine
 and Intercore definitions are edited at repository root. Target forwarding
 headers and compatibility translation units preserve existing build paths.
 Portable math, drive and guidance sources are linked via CubeIDE resources.

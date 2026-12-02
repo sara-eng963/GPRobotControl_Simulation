@@ -1,7 +1,7 @@
 /* PathExecutionServices-compatible M7 callback regression.
  * Runs independently from the legacy single-core prefetch implementation.
  */
-#include "../../Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.h"
+#include "../trajectory_stream_path_port.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>

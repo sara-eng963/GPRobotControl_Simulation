@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           mkdir -p build-path-regression
           cc -std=c11 -O2 -Wall -Wextra -Werror -pthread \
-            StateMachine/States/state_path_execution.c \
+            Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.c \
             Simulation/Storage/trajectory_prefetch.c \
             StateMachine/Tests/test_path_execution_prefetch.c \
             -o build-path-regression/test_path_execution
@@ -50,6 +50,7 @@ jobs:
           set -euo pipefail
           cc -std=c11 -O2 -Wall -Wextra -Werror \
             CANComm/Tests/test_canopen_master.c \
+            Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.c \
             CANComm/CANopen/*.c ServoDrive/AvatarM/*.c \
             ServoDrive/CiA402/*.c \
             ServoDrive/JointDrive/canopen_joint_drive_port.c \
@@ -61,7 +62,7 @@ jobs:
           set -euo pipefail
           cc -std=c11 -Wall -Wextra -Werror -O2 -pthread \
             Intercore/trajectory_stream.c \
-            Intercore/trajectory_stream_path_port.c \
+            Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.c \
             Intercore/validation_storage_bridge.c \
             Intercore/trajectory_storage_service.c \
             Intercore/Tests/test_trajectory_stream_path_port.c \

@@ -1,16 +1,18 @@
-name: Compare 500 Hz SIL Kit path timing
+name: Production SIL Kit host timing
 on:
   push:
     branches:
       - fix/trajectory-time-paced-scheduling
     paths:
       - '.github/workflows/trajectory-silkit-benchmark.yml'
-      - 'StateMachine/States/state_path_execution.*'
+      - 'Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.*'
       - 'StateMachine/Tests/test_path_execution_prefetch.c'
-      - 'StateMachine/supervisor_task.c'
+      - 'Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task.c'
+      - 'Simulation/Robot/**'
+      - 'scripts/run_timing_benchmark.sh'
   workflow_dispatch:
 jobs:
-  six-run-path-timing:
+  production-host-timing:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -56,65 +58,19 @@ jobs:
           assert len(found)==1,found
           print("SILKIT_ROOT="+str(found[0].parents[3]))
           PY
-      - name: Prepare original branch in separate worktree
-        run: |
-          git fetch origin fix/path-execution-timing-diagnostics
-          git worktree add --detach ../path-baseline FETCH_HEAD
-          git -C ../path-baseline submodule update --init --recursive
-      - name: Configure and build original and modified SIL Kit simulations
+      - name: Run three production host timing scenarios
         run: |
           set -euo pipefail
-          cmake -S ../path-baseline -B "$RUNNER_TEMP/build-base" \
-            -DENABLE_SILKIT=ON -DSILKIT_ROOT="$SILKIT_ROOT" \
-            -DCMAKE_BUILD_TYPE=Debug
-          cmake --build "$RUNNER_TEMP/build-base" --parallel 4 \
-            --target supervisor_silkit_sim avatar_m_silkit_motor_bank host_timing_trace_test
-          cmake -S . -B "$RUNNER_TEMP/build-changed" \
-            -DENABLE_SILKIT=ON -DSILKIT_ROOT="$SILKIT_ROOT" \
-            -DCMAKE_BUILD_TYPE=Debug
-          cmake --build "$RUNNER_TEMP/build-changed" --parallel 4 \
-            --target supervisor_silkit_sim avatar_m_silkit_motor_bank host_timing_trace_test
-      - name: Run matching three baseline and three changed scenarios
-        run: |
-          set -euo pipefail
-          for n in 1 2 3; do
-            (cd ../path-baseline &&
-              BUILD_DIR="$RUNNER_TEMP/build-base" \
-              TIMING_RESULTS_DIR="$GITHUB_WORKSPACE/.timing-results/baseline-run$n" \
-              bash scripts/run_timing_benchmark.sh --path-only --no-plots)
-            BUILD_DIR="$RUNNER_TEMP/build-changed" \
-            TIMING_RESULTS_DIR="$GITHUB_WORKSPACE/.timing-results/changed-run$n" \
-            bash scripts/run_timing_benchmark.sh --path-only --no-plots
-          done
-      - name: Report original vs modified runs without hiding dropped rows or skips
-        if: success()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from scripts.analyze_timing_csv import parse,can_bursts,percentile
-          for kind in ("baseline","changed"):
-              for run in range(1,4):
-                  path=Path(f".timing-results/{kind}-run{run}/path_diagnostics.csv")
-                  groups=parse(path)
-                  events=groups.get("path_commands",[])
-                  gaps=can_bursts(events)
-                  skipped=sum(row.get("value") or 0
-                              for row in groups.get("path_samples_skipped",[]))
-                  drops=max((row["dropped_total"] for values in groups.values()
-                             for row in values),default=0)
-                  print(f"{kind} run {run}: commands={len(events)}, "
-                        f"p50={gaps['interval_p50_us']:.0f}, "
-                        f"p95={gaps['interval_p95_us']:.0f}, "
-                        f"p99={gaps['interval_p99_us']:.0f}, "
-                        f"max={gaps['interval_max_us']:.0f}, "
-                        f">2500us={gaps['intervals_over_2500us']}, "
-                        f"excluded>5000us={gaps['excluded_boundaries']}, "
-                        f"skips={skipped}, dropped={drops}")
-          PY
+          BUILD_DIR="$RUNNER_TEMP/build-production" \
+          TIMING_RESULTS_DIR="$GITHUB_WORKSPACE/.timing-results/production" \
+            bash scripts/run_timing_benchmark.sh --path-only --path-runs=3 --no-plots
+          # The historical RAM/flash comparison used a different controller.
+          # Preserve the raw current traces and analyzed reports without
+          # claiming equivalent path-command instrumentation or STM32 WCET.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: six-run-path-timing
+          name: production-host-timing
           path: .timing-results/
           if-no-files-found: error
           include-hidden-files: true

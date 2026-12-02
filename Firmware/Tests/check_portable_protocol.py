@@ -42,8 +42,6 @@ def main():
         ("validation_storage_bridge.c", APP),
         ("trajectory_storage_service.h", APP),
         ("trajectory_storage_service.c", APP),
-        ("trajectory_stream_path_port.h", APP),
-        ("trajectory_stream_path_port.c", APP),
     ]:
         canonical = ROOT / "Intercore" / name
         target = directory / name
@@ -62,6 +60,15 @@ def main():
         else:
             assert expected == actual, f"Protocol token drift beyond identifier renames: {name}"
             print("PASS: host/target token parity:", name, flush=True)
+    # The stream adapter uses production PathExecution declarations.
+    # The old root implementation is retired; only its include path remains.
+    canonical = APP / "trajectory_stream_path_port.h"
+    header = ROOT / "Intercore/trajectory_stream_path_port.h"
+    relative = Path(os.path.relpath(canonical, header.parent)).as_posix()
+    assert canonical.is_file() and (header.parent / relative).resolve() == canonical.resolve()
+    assert tokens(header.read_text()) == tokens(f'#include "{relative}"')
+    assert not (ROOT / "Intercore/trajectory_stream_path_port.c").exists()
+    print("PASS: canonical production trajectory path adapter", flush=True)
     with tempfile.TemporaryDirectory(prefix="firmware-protocol-") as tmp:
         tmp = Path(tmp)
         sources = [COMMON / "Src/trajectory_stream.c",

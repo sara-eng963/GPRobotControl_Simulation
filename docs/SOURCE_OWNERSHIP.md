@@ -16,9 +16,9 @@ individual batch records.
 | Shared CAN transport and protocol helpers | Root `CANComm/`; target paths forward to these definitions |
 | Shared StateMachine logic and declarations | Root `StateMachine/`; target paths forward to these definitions |
 | Production master, Boot, PathExecution and Supervisor | `Firmware/STM32H745/CM7/Application/CANComm/` and `StateMachine/` under that Application directory |
-| Legacy host master, Boot, PathExecution and Supervisor | Root `CANComm/` and `StateMachine/`; retained for host regressions |
+| Legacy host master, Boot, PathExecution and Supervisor | Retired; historical source at `aea2a80`, root headers forward to production |
 | Shared IPC, HMI lifecycle, validation and playback storage | Root `Intercore/`; target Common and Application entry paths forward to these definitions |
-| PathExecution-dependent stream adapter | Root and target `Intercore/trajectory_stream_path_port.c/.h`; deliberately separate |
+| PathExecution-dependent stream adapter | `Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.c/.h`; root header forwards |
 | Target-specific IPC startup and safety contracts | `Firmware/STM32H745/Common/` |
 | Physical target integration | CM4/CM7 `Core/`, CM7 `Board/`, target Common and CubeIDE metadata |
 | Unified host integration | `Simulation/Robot/` |
@@ -29,7 +29,7 @@ individual batch records.
 ## Build consumers
 
 - Root [CMake](../CMakeLists.txt) builds portable libraries, root host
-  CANopen/StateMachine/Intercore tests and additional simulation targets.
+  CANopen/StateMachine/Intercore tests (production master and controller) and additional simulation targets.
 - [Shared SIL Kit build](../supervisor_silkit_sim.cmake) builds the virtual
   motor bank, GUI and independent protocol tests; the legacy runtime target
   and its integration registrations have been retired.

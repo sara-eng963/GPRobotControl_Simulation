@@ -76,6 +76,29 @@ def main():
         assert body == f'#include "{relative}"', name
         assert (target.parent / relative).resolve() == canonical.resolve(), name
     print("PASS: reviewed shared state/teaching/Homing/Approach contracts match", flush=True)
+    # No second editable controller implementation may reappear.
+    for root_name, target_name in (
+        ("CANComm/CANopen/canopen_master",
+         "Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master"),
+        ("StateMachine/States/state_boot",
+         "Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot"),
+        ("StateMachine/States/state_path_execution",
+         "Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution"),
+        ("StateMachine/supervisor_task",
+         "Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task"),
+        ("Intercore/trajectory_stream_path_port",
+         "Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port"),
+    ):
+        old = ROOT / (root_name + ".c")
+        header = ROOT / (root_name + ".h")
+        canonical = ROOT / (target_name + ".h")
+        relative = Path(os.path.relpath(canonical, header.parent)).as_posix()
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", header.read_text(), flags=re.S).strip()
+        assert not old.exists(), old
+        assert (ROOT / (target_name + ".c")).is_file()
+        assert canonical.is_file() and body == f'#include "{relative}"', header
+        assert (header.parent / relative).resolve() == canonical.resolve()
+    print("PASS: one authoritative controller and stream adapter", flush=True)
 
     flags = [os.environ.get("CC", "cc"), "-std=c11", "-O1", "-g", "-Wall", "-Wextra",
              "-Werror", "-ffunction-sections", "-fdata-sections",
@@ -166,25 +189,6 @@ def main():
         execute(wrapper, "production Supervisor wrapper", wrapper=True)
         execute(TESTS / "test_p04_integrated.c",
                 "P04 integrated production scenarios", wrapper=True)
-
-        # Reuse the same scheduling seam against the actual desktop wrapper
-        # and its state/CANopen units. Target-only restart assertions remain
-        # active in the production run, rather than imposed on the host API.
-        desktop_overrides = {}
-        for i, source in enumerate(objects):
-            if source.is_relative_to(SM):
-                desktop_source = ROOT / "StateMachine" / source.relative_to(SM)
-            elif source.parent == FW / "CM7/Application/CANComm/CANopen":
-                desktop_source = ROOT / "CANComm/CANopen" / source.name
-            else:
-                continue
-            obj = tmp / f"desktop-{i}.o"
-            run([*flags, "-c", desktop_source, "-o", obj])
-            desktop_overrides[source] = obj
-        execute(wrapper, "desktop Supervisor wrapper", overrides=desktop_overrides,
-                defines=["-DALIGNMENT_DESKTOP=1",
-                         f'-DALIGNMENT_SUPERVISOR_SOURCE="{ROOT / "StateMachine/supervisor_task.c"}"'],
-                wrapper=True)
 
         # All mutations must COMPILE and then fail an executed assertion.
         mutations = {

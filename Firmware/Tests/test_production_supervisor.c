@@ -53,12 +53,10 @@ bool ipc_m7_send(IpcShared *ipc, const IpcMessage *msg)
 { (void)ipc; p03_last_m7_status = *msg; return true; }
 static IpcMessage p03_ipc_frames[16];
 static unsigned p03_ipc_read, p03_ipc_write;
-#ifndef ALIGNMENT_DESKTOP
 static void p03_ipc_push(IpcMessage msg)
 {
     if (p03_ipc_write < 16U) p03_ipc_frames[p03_ipc_write++] = msg;
 }
-#endif
 bool ipc_m7_receive(IpcShared *ipc, IpcMessage *msg)
 {
     (void)ipc;
@@ -78,7 +76,6 @@ static bool read_sample(uint32_t index, PvExecutionSample *out, void *unused)
 static bool yes(void *unused) { (void)unused; return true; }
 static StateStepResult complete(void *unused) { (void)unused; return STATE_STEP_COMPLETE; }
 
-#ifndef ALIGNMENT_DESKTOP
 static uint32_t p03_fixture_sequence;
 static bool p03_fixture_verify(void *unused,
     const RobotSafetySnapshot *s, uint32_t *session, uint32_t *sequence)
@@ -87,7 +84,6 @@ static bool p03_fixture_verify(void *unused,
     *session = 51U; *sequence = ++p03_fixture_sequence;
     return true;
 }
-#endif
 static void setup(RobotStateId state)
 {
     memset(&ctx, 0, sizeof(ctx));
@@ -95,9 +91,7 @@ static void setup(RobotStateId state)
     memset(&trajectory, 0, sizeof(trajectory));
     memset(&frozen_program, 0, sizeof(frozen_program));
     memset(&g_timing, 0, sizeof(g_timing));
-#ifndef ALIGNMENT_DESKTOP
     p03_ipc_read = p03_ipc_write = 0U;
-#endif
     state_machine_init(&ctx.machine);
     state_machine_enable_unified_execution(&ctx.machine);
     ctx.machine.activeState = state;
@@ -108,9 +102,7 @@ static void setup(RobotStateId state)
     ctx.joint_drive = fake_joint_drive_make_port(&drive);
     master.owner_check = owner;
     master.drive_command_permission = true;
-#ifndef ALIGNMENT_DESKTOP
     ctx.restart_gate.authorized = true;
-#endif
     teaching_config = (TeachingConfig){
         .default_speed_mps=0.010F, .minimum_speed_mps=0.001F,
         .maximum_speed_mps=0.1F, .speed_low_mps=0.005F,
@@ -137,11 +129,9 @@ static void setup(RobotStateId state)
         .approach_config=&approach_config, .approach_services=&approach_services,
         .homing_config=&homing_config, .paused_services=&paused_services,
         .fault_services=&fault_services, .emergency_stop_services=&emergency_services};
-#ifndef ALIGNMENT_DESKTOP
     ctx.config.safety_evidence = (RuntimeSafetyPort){
         .verify=p03_fixture_verify, .max_age_ms=100U };
     p03_fixture_sequence = 0U;
-#endif
     state_teaching_enter(&ctx.teaching, &teaching_config, 42U);
     ctx.submitted_program.program_id = 42U;
     frozen_program.program_id = 42U;
@@ -165,9 +155,7 @@ static void policy(SupervisorEventType type)
 
 static void check_revoked(void)
 {
-#ifndef ALIGNMENT_DESKTOP
     CHECK(!master.drive_command_permission && ctx.restart_gate.inhibited);
-#endif
 }
 
 static void check_retained(void)
@@ -465,10 +453,8 @@ static void test_path_reset(void)
     check_revoked();
     CHECK(ctx.submitted_program.program_id == 42U); /* Failure isn't RESET completion. */
     handle_hmi_command(&ctx, SUP_HMI_RESET);
-#ifndef ALIGNMENT_DESKTOP
     CHECK(ctx.machine.activeState == ROBOT_STATE_FAULT);
     CHECK(!master.drive_command_permission);
-#endif
     puts("PASS: production RESET waits for stop; HOME upgrade, timeout and revocation");
 }
 
@@ -631,7 +617,6 @@ static void test_completion_and_feedback(void)
     puts("PASS: production path completion returns Idle; 21-ms stale feedback faults");
 }
 
-#ifndef ALIGNMENT_DESKTOP
 /* Real production queue-drain function with a finite FIFO scheduling seam. */
 static SupervisorMessage p02_inbox[SUPERVISOR_MAX_MESSAGES_CYCLE * 8U];
 static unsigned p02_read, p02_written;
@@ -1228,7 +1213,6 @@ static void test_p03_fault_evidence(void)
     CHECK(ctx.fault_response_step_ok);
     puts("PASS: P03 production CM7 BOOT, expiry, HELLO reset, delayed progress, HMI replay");
 }
-#endif
 
 int main(void)
 {
@@ -1244,12 +1228,10 @@ int main(void)
     test_approach_reset();
     test_cancellation();
     test_completion_and_feedback();
-#ifndef ALIGNMENT_DESKTOP
     test_p02_authorization();
     test_p02_containment();
     test_p02_queue_and_board_failure();
     test_p03_fault_evidence();
-#endif
     puts("PASS: exact production Supervisor behavioral regressions (mock scheduling)");
     return 0;
 }
