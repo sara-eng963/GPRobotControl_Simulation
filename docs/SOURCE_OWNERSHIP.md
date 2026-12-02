@@ -94,10 +94,40 @@ retain this contract.
 6. Do not delete legacy paths merely because the unified runtime is now
    preferred; first migrate their regression coverage.
 
-**Disposition:** inventory and source-ownership mapping complete for the
-committed baseline. Source deduplication is intentionally deferred until the
-local development checkpoint is available and the current build/test baseline
-can be executed. No source files have been moved or deleted by C03.
+**Disposition:** the development checkpoint `fb43408` is now on the cleanup
+branch. The inventory below remains the pre-consolidation baseline; its
+classification was rechecked against that checkpoint. The first consolidation
+changes only seven transport-neutral CAN headers to forwarding wrappers.
+
+## C03.1 — shared CAN declarations
+
+The following paths under `CM7/Application/` now forward to the same relative
+path at repository root:
+
+- `CANComm/can_types.h`
+- `CANComm/can_backend.h`
+- `CANComm/CANopen/canopen_ids.h`
+- `CANComm/CANopen/canopen_objects.h`
+- `CANComm/CANopen/canopen_nmt.h`
+- `CANComm/CANopen/canopen_heartbeat.h`
+- `CANComm/CANopen/canopen_sdo.h`
+
+Four header pairs were byte-identical; the other three differed only by
+surrounding whitespace. The original include paths remain valid and the
+canonical declarations have not been changed. The CANopen master headers
+and implementation remain separate because the production API and permission
+policy are intentionally different. NMT, SDO, heartbeat and all other C
+implementation files remain unchanged in this batch.
+
+Remaining Application inventory after this batch: 33 identical full files,
+8 divergent non-forwarding files and 41 forwarding headers. The five
+Common-to-root Intercore copies remain unchanged.
+
+Static Git tree and include-path checks do not establish successful compilation.
+Before accepting this batch, execute the existing production CANopen ABI
+and master regressions, host build/CTest and both ARM builds on the local
+toolchain. Further implementation consolidation is deferred until that gate
+passes.
 
 ## Application inventory
 
