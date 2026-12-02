@@ -30,6 +30,7 @@ add_library(
     Trajectory/s_curve_profile.c
     Trajectory/quintic_time_scaling.c
     Trajectory/joint_trajectory.c
+    Trajectory/path_progress_cubic.c
 
     Execution/trajectory_buffer.c
 
@@ -66,6 +67,13 @@ target_compile_options(
     -Wextra
     -Wpedantic
 )
+
+add_executable(
+    path_progress_cubic_test
+    Tests/path_progress_cubic_test.c
+)
+target_link_libraries(path_progress_cubic_test PRIVATE control_core m)
+add_test(NAME path_progress_cubic_test COMMAND path_progress_cubic_test)
 
 add_executable(
     single_segment_line_test
