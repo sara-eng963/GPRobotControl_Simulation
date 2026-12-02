@@ -58,6 +58,13 @@ bool s_curve_profile_init(
 );
 
 
+/* Same profile, with a caller-defined hard sample-count budget.
+ * Rejects nonfinite inputs and profiles that exceed the budget. */
+bool s_curve_profile_init_bounded(real_t vMax, real_t aMax, real_t jMax,
+                                  real_t dt, size_t max_samples,
+                                  SCurveProfile *profile);
+
+
 /*
  * Number of 1/dt samples that reproduce the legacy sampling rule:
  *

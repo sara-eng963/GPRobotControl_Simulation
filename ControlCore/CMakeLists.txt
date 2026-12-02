@@ -90,6 +90,10 @@ add_executable(path_progress_fit_test Tests/path_progress_fit_test.c)
 target_link_libraries(path_progress_fit_test PRIVATE control_core m)
 add_test(NAME path_progress_fit_test COMMAND path_progress_fit_test)
 
+add_executable(path_progress_segment_test Tests/path_progress_segment_test.c)
+target_link_libraries(path_progress_segment_test PRIVATE control_core m)
+add_test(NAME path_progress_segment_test COMMAND path_progress_segment_test)
+
 add_executable(
     single_segment_line_test
     Tests/single_segment_line_test.c

@@ -3,6 +3,7 @@
 
 #include "../Trajectory/path_progress_geometry.h"
 #include "../Trajectory/path_progress_cubic.h"
+#include "../Trajectory/path_progress_reference.h"
 #include "../Kinematics/adls_ik.h"
 
 #define PATH_PROGRESS_MAX_NODES 5000U
@@ -31,7 +32,10 @@ typedef enum {
     PATH_PROGRESS_FIT_CAPACITY,
     PATH_PROGRESS_FIT_IK_FAILED,
     PATH_PROGRESS_FIT_CUBIC_FAILED,
-    PATH_PROGRESS_FIT_REFINEMENT_EXHAUSTED
+    PATH_PROGRESS_FIT_REFINEMENT_EXHAUSTED,
+    PATH_PROGRESS_FIT_TIMING_FAILED,
+    PATH_PROGRESS_FIT_RATE_LIMIT,
+    PATH_PROGRESS_FIT_EXECUTION_STEP
 } PathProgressFitStatus;
 
 typedef struct {
@@ -39,7 +43,19 @@ typedef struct {
     unsigned refinement_passes;
     real_t max_position_error;
     real_t max_rotation_error;
+    size_t sample_count; /* zero unless complete timed planning succeeds */
+    real_t peak_joint_velocity[ROBOT_DOF];
+    real_t peak_joint_acceleration[ROBOT_DOF];
+    real_t max_execution_step;
 } PathProgressFitReport;
+
+typedef struct {
+    real_t tcp_speed;        /* m/s, tangential */
+    real_t tcp_acceleration; /* m/s^2, tangential */
+    real_t tcp_jerk;         /* m/s^3, tangential */
+    real_t dt;              /* seconds */
+    size_t max_samples;     /* hard bound on validation work */
+} PathProgressMotionLimits;
 
 /* Fit an exact Cartesian segment. On failure discard all workspace output.
  * If inherit_start, the supplied seed is the exact first joint node and
@@ -49,6 +65,18 @@ typedef struct {
 PathProgressFitStatus path_progress_fit(const RobotConfig *robot,
     const PathProgressGeometry *geometry, JointVector seed, bool inherit_start,
     const ADLSParameters *ik_parameters, PathProgressFitWorkspace *ws,
+    PathProgressFitReport *report);
+
+/* Complete a single-segment plan, using exact path length for timing.
+ * Validate spatial hulls and every timed sample before returning success.
+ * Timing is cleared on failure. Use the successful workspace and timing
+ * to construct a PathProgressReference. Joint-rate violations reject the
+ * request; they are never hidden by clipping or automatic retiming.
+ * Caller owns all memory; no execution or storage side effects. */
+PathProgressFitStatus path_progress_plan_segment(const RobotConfig *robot,
+    const PathProgressGeometry *geometry, JointVector seed, bool inherit_start,
+    const ADLSParameters *ik_parameters, const PathProgressMotionLimits *limits,
+    PathProgressFitWorkspace *ws, SCurveProfile *timing,
     PathProgressFitReport *report);
 
 #endif

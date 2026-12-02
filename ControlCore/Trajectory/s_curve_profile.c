@@ -4,15 +4,18 @@
 #include <string.h>
 
 
-bool s_curve_profile_init(
+bool s_curve_profile_init_bounded(
     real_t vMax,
     real_t aMax,
     real_t jMax,
     real_t dt,
+    size_t max_samples,
     SCurveProfile *profile
 )
 {
     if (
+        !isfinite(vMax) || !isfinite(aMax) || !isfinite(jMax) ||
+        !isfinite(dt) || max_samples < 2 ||
         vMax <= 0.0 ||
         aMax <= 0.0 ||
         jMax <= 0.0 ||
@@ -248,6 +251,13 @@ bool s_curve_profile_init(
     }
 
 
+    if (!isfinite(T) || T <= 0.0 ||
+        !isfinite(T/dt) || T/dt >= (real_t)max_samples)
+        return false;
+    for (int k=0;k<S_CURVE_SEGMENTS;++k)
+        if (!isfinite(segmentDuration[k]) || segmentDuration[k]<0.0)
+            return false;
+
     /* ========================================================================
      * PRECOMPUTE THE STATE AT EACH SEGMENT START
      * ========================================================================
@@ -334,6 +344,10 @@ bool s_curve_profile_init(
     }
 
 
+    if (!isfinite(currentS) || !isfinite(currentV) || !isfinite(currentA) ||
+        fabs(currentS-1.0)>1e-12 || fabs(currentV)>1e-12 || fabs(currentA)>1e-12)
+        return false;
+
     /* ========================================================================
      * STORE PUBLIC PROFILE INFORMATION
      * ========================================================================
@@ -397,6 +411,7 @@ bool s_curve_profile_init(
 
     while (ti <= T)
     {
+        if (sampleCount >= max_samples) return false;
         sampleCount++;
 
         ti =
@@ -415,6 +430,7 @@ bool s_curve_profile_init(
 
     if (lastRegularTime < T)
     {
+        if (sampleCount >= max_samples) return false;
         sampleCount++;
     }
 
@@ -422,6 +438,13 @@ bool s_curve_profile_init(
         sampleCount;
 
     return true;
+}
+
+
+bool s_curve_profile_init(real_t vMax, real_t aMax, real_t jMax,
+                          real_t dt, SCurveProfile *profile)
+{
+    return s_curve_profile_init_bounded(vMax,aMax,jMax,dt,SIZE_MAX,profile);
 }
 
 
