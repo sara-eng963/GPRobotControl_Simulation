@@ -58,29 +58,22 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         ../Simulation/Tests/w25q_nor_model.c)
     # The live chain uses the same production units as the P04 compiled-source
     # fixture, including its C2B coordinator. Never link the desktop stack here.
-    set(P05_FW ../Firmware/STM32H745)
-    set(P05_SM ${P05_FW}/CM7/Application/StateMachine)
-    file(GLOB P05_STATE_SOURCES CONFIGURE_DEPENDS ${P05_SM}/States/*.c)
     add_library(p05_production_control STATIC
-        ${P05_STATE_SOURCES} ${P05_SM}/state_machine.c ${P05_SM}/supervisor_io.c
-        ${P05_FW}/CM7/Application/CANComm/CANopen/canopen_master.c
-        ${P05_FW}/CM7/Application/CANComm/CANopen/canopen_heartbeat.c
-        ${P05_FW}/CM7/Application/CANComm/CANopen/canopen_nmt.c
-        ${P05_FW}/CM7/Application/CANComm/CANopen/canopen_sdo.c
-        ../ServoDrive/JointDrive/canopen_joint_drive_port.c
-        ../ServoDrive/JointDrive/canopen_drive_commissioning_port.c)
+        ${ROBOT_STATE_SOURCES}
+        ${ROBOT_CAN_SOURCES}
+        ${ROBOT_DRIVE_PORT_SOURCES})
     target_compile_features(p05_production_control PRIVATE c_std_11)
     target_include_directories(p05_production_control PUBLIC
         ../Firmware/Tests/supervisor_alignment
-        ${P05_SM} ${P05_SM}/States ../StateMachine/Tests
-        ${P05_FW}/Common/Inc ${P05_FW}/CM7/Application/Intercore)
+        ${ROBOT_SM} ${ROBOT_SM}/States ../StateMachine/Tests
+        ${ROBOT_FW}/Common/Inc ${ROBOT_FW}/CM7/Application/Intercore)
     target_link_libraries(p05_production_control PUBLIC control_core avatar_drives)
     target_compile_options(p05_production_control PRIVATE
         -Wall -Wextra -Werror -UNDEBUG -ffunction-sections -fdata-sections)
     target_link_options(p05_virtual_system PRIVATE -Wl,--gc-sections)
     target_compile_features(p05_virtual_system PRIVATE c_std_11)
     target_include_directories(p05_virtual_system PRIVATE
-        ${P05_SM} ${P05_SM}/States)
+        ${ROBOT_SM} ${ROBOT_SM}/States)
     target_link_libraries(p05_virtual_system PRIVATE
         hand_guiding control_core avatar_drives p05_production_control
         intercore_validation_storage intercore_trajectory_storage m)
@@ -98,7 +91,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # whose highest bit exceeds ISO C's signed int enumerator range.
     set_source_files_properties(
         ../Simulation/P05/p05_production_supervisor.c
-        ${P05_SM}/States/state_path_validation.c
+        ${ROBOT_SM}/States/state_path_validation.c
         PROPERTIES COMPILE_OPTIONS "-Wno-error=pedantic")
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/p05_ctest_evidence")
     add_test(NAME p05_virtual_end_to_end

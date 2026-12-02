@@ -25,6 +25,9 @@ endif()
 set(CMAKE_C_STANDARD 11)
 enable_testing()
 
+# Shared production source inventory for all root host build consumers.
+include(cmake/production_sources.cmake)
+
 # Stage 4 hand-guiding remains host-testable and physically disabled.
 add_subdirectory(HandGuiding)
 
@@ -273,13 +276,7 @@ target_include_directories(avatar_drives PUBLIC
 target_link_libraries(avatar_drives PUBLIC m)
 
 # Authoritative CANopen coordinator; portable leaf protocol helpers are shared.
-set(CANOPEN_LEAF_SOURCES
-    CANComm/CANopen/canopen_nmt.c
-    CANComm/CANopen/canopen_sdo.c
-    CANComm/CANopen/canopen_heartbeat.c)
-add_library(canopen_stack STATIC
-    Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.c
-    ${CANOPEN_LEAF_SOURCES})
+add_library(canopen_stack STATIC ${ROBOT_CAN_SOURCES})
 target_compile_features(canopen_stack PUBLIC c_std_11)
 target_include_directories(canopen_stack PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/CANComm
@@ -351,40 +348,11 @@ target_include_directories(state_machine_test PRIVATE
 target_link_libraries(state_machine_test PRIVATE control_core m)
 add_test(NAME state_machine_test COMMAND state_machine_test)
 
-# Production Supervisor compile check, independent of SIL Kit.
-add_library(supervisor_task_compile_check OBJECT
-    Firmware/STM32H745/CM7/Application/StateMachine/supervisor_task.c
-    Firmware/STM32H745/CM7/Application/StateMachine/supervisor_io.c
-    Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_execution.c
-    ServoDrive/JointDrive/canopen_joint_drive_port.c
-    ServoDrive/JointDrive/canopen_drive_commissioning_port.c
-    Firmware/STM32H745/CM7/Application/StateMachine/States/state_paused.c
-    Firmware/STM32H745/CM7/Application/StateMachine/States/state_fault.c
-    Firmware/STM32H745/CM7/Application/StateMachine/States/state_emergency_stop.c
-)
-target_compile_features(supervisor_task_compile_check PRIVATE c_std_11)
-target_compile_definitions(supervisor_task_compile_check PRIVATE IPC_FREERTOS_BACKEND=1 IPC_POSIX_TEST=1)
-target_compile_options(supervisor_task_compile_check PRIVATE
-    -Werror=incompatible-pointer-types
-)
-target_include_directories(supervisor_task_compile_check PRIVATE
-    Firmware/STM32H745/CM7/Application/StateMachine
-    Firmware/STM32H745/CM7/Application/StateMachine/States
-    Firmware/STM32H745/Common/Inc
-    CANComm
-    CANComm/CANopen
-    ServoDrive/CiA402
-    ServoDrive/AvatarM
-)
-target_link_libraries(supervisor_task_compile_check PRIVATE
-    robot_freertos_kernel
-    robot_freertos_config
-    control_core
-    canopen_stack
-)
-
-# The simulator retains its existing SIL Kit, HMI, and virtual-drive wiring.
+# The interface regression compiles the complete production Supervisor
+# with stricter type checks. Keep the old compile-check target name as a
+# dependency alias, rather than compiling the same subset twice.
 include("${CMAKE_CURRENT_SOURCE_DIR}/supervisor_interface_test.cmake")
+add_custom_target(supervisor_task_compile_check DEPENDS supervisor_interface_test)
 include("${CMAKE_CURRENT_SOURCE_DIR}/supervisor_silkit_sim.cmake")
 
 add_executable(avatar_m_canopen_test
@@ -396,8 +364,7 @@ add_test(NAME avatar_m_canopen_test COMMAND avatar_m_canopen_test)
 
 add_executable(canopen_master_test
     CANComm/Tests/test_canopen_master.c
-    ServoDrive/JointDrive/canopen_joint_drive_port.c
-    ServoDrive/JointDrive/canopen_drive_commissioning_port.c
+    ${ROBOT_DRIVE_PORT_SOURCES}
 )
 target_compile_features(canopen_master_test PRIVATE c_std_11)
 target_link_libraries(canopen_master_test PRIVATE canopen_stack m)

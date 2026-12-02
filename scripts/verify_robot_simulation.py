@@ -20,6 +20,11 @@ REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_
                   'robot_production_observer_stale_ft', 'robot_production_observer_bad_feedback',
                   'robot_guidance_first_failure', 'robot_guidance_zero_runtime',
                   'robot_guidance_mode_contract',
+                  'supervisor_interface_test', 'canopen_master_test', 'canopen_bounded_rx_test',
+                  'joint_drive_boot_test', 'path_execution_prefetch_test',
+                  'intercore_trajectory_path_port_test', 'stm32_state_machine_alignment',
+                  'stm32_portable_protocol_regressions', 'robot_slow_checkpoint_sequence',
+                  'robot_flash_cancel', 'robot_flash_program_fail', 'p05_virtual_end_to_end',
                   'test_supervisor_dry_run_adapter', 'test_hand_guiding_pipeline',
                   'test_guidance_command_gate', 'guidance_4f1_analyzer_fixture',
                   'robot_launcher_contracts', 'robot_windows_matlab_contracts',
@@ -75,7 +80,7 @@ def execute(output, build, sdk):
             built = False
             results['required_test_registration'] = {'status': 'FAIL', 'reason': str(error)}
     if built:
-        # All registered regressions, including legacy failures, affect exit status.
+        # All registered regressions affect exit status; no automatic retries.
         record(results, output, 'all_ctest', ['ctest', '--test-dir', str(build),
             '--output-on-failure', '--no-tests=error', '--parallel', '2'])
     else:

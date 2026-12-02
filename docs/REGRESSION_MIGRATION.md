@@ -353,3 +353,31 @@ invalid configurations; existing live tests cover the supported modes.
 The stale-F/T and bad-feedback injections, numerical fixtures, observer
 limits, diagnostic traces, CAN gates and physical firmware are unchanged.
 Runtime verification pending.
+
+## C05 — simplify the host build composition
+
+Local C04.3b evidence at 696560d: incremental build and all nineteen
+selected tests PASS (236.19 s), including six invalid mode combinations,
+both supported modes, full virtual F/T matrix, injected observer faults,
+and the launcher and verification contracts.
+
+Share the explicit production state, CANopen and drive-adapter source
+inventory between host CMake consumers. The CAN protocol leaves use their
+existing target forwarding units. Each consumer retains its own compiler
+policy, scheduling configuration, mocks, diagnostics and link settings.
+The former Supervisor compile-check object target is a compatibility
+build target depending on the complete stricter scheduler interface test,
+which avoids compiling its subset again. Remove the historical forced
+master header injection in robot_simulation: the root header now forwards
+to the authoritative production declaration. No source implementations,
+CTest cases or test assertions were removed. Require the consolidated
+controller, stream, storage and P05 test registrations in strict verification
+as well as the previously required production scenarios. Standalone
+HandGuiding build remains independent. No CubeIDE or ARM build graph changes.
+
+C03 compatibility translation units remain deliberate: eliminating their
+paths would require changes to both CubeIDE graphs and independent native
+mutation runners, without removing another editable implementation. Do not
+merge the static POSIX production kernel with independent test kernels
+whose allocation policies differ. Full clean build and strict regression
+verification pending; CI and physical commissioning remain unverified.

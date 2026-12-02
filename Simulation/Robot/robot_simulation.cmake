@@ -15,25 +15,18 @@ endforeach()
 
 # Live host composition; neither target links this code into ARM firmware.
 if(ENABLE_SILKIT)
-    set(ROBOT_FW ${CMAKE_SOURCE_DIR}/Firmware/STM32H745)
-    set(ROBOT_SM ${ROBOT_FW}/CM7/Application/StateMachine)
-    file(GLOB ROBOT_STATES CONFIGURE_DEPENDS ${ROBOT_SM}/States/*.c)
     add_executable(robot_simulation
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_runtime.c
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_guidance_audit.c
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/host_supervisor_release.c
-        ${ROBOT_SM}/supervisor_task.c ${ROBOT_SM}/supervisor_io.c
-        ${ROBOT_SM}/state_machine.c ${ROBOT_STATES}
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_master.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_heartbeat.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_nmt.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_sdo.c
+        ${ROBOT_SM}/supervisor_task.c
+        ${ROBOT_STATE_SOURCES}
+        ${ROBOT_CAN_SOURCES}
         ${ROBOT_FW}/Common/Src/ipc_mailbox_freertos.c
         ${ROBOT_FW}/Common/Src/trajectory_stream.c
         ${ROBOT_FW}/CM7/Application/Intercore/validation_storage_bridge.c
         ${ROBOT_FW}/CM7/Application/Intercore/trajectory_storage_service.c
-        ${CMAKE_SOURCE_DIR}/ServoDrive/JointDrive/canopen_joint_drive_port.c
-        ${CMAKE_SOURCE_DIR}/ServoDrive/JointDrive/canopen_drive_commissioning_port.c
+        ${ROBOT_DRIVE_PORT_SOURCES}
         ${CMAKE_SOURCE_DIR}/HMI/hmi_task.c
         ${CMAKE_SOURCE_DIR}/Simulation/Guidance/host_guidance_demo.c
         ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_protocol.c
@@ -50,8 +43,7 @@ if(ENABLE_SILKIT)
         ROBOT_PRODUCTION_SIMULATION=1 IPC_FREERTOS_BACKEND=1 IPC_POSIX_TEST=1
         HAND_GUIDING_ENABLE_LEGACY_SILKIT=1 HOST_TIMING_TRACE_ENABLED=1)
     target_compile_options(robot_simulation PRIVATE -Wall -Wextra
-        -Werror=implicit-function-declaration -Werror=incompatible-pointer-types
-        -include ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_master.h)
+        -Werror=implicit-function-declaration -Werror=incompatible-pointer-types)
     target_link_libraries(robot_simulation PRIVATE silkit_can_backend robot_freertos_kernel
         robot_freertos_config hand_guiding control_core avatar_drives host_timing_trace pthread m)
     set_target_properties(robot_simulation PROPERTIES LINKER_LANGUAGE CXX)
@@ -109,10 +101,7 @@ if(ENABLE_SILKIT)
         ${CMAKE_SOURCE_DIR}/Simulation/Robot/robot_guidance_audit.c
         ${CMAKE_SOURCE_DIR}/Simulation/Guidance/host_guidance_demo.c
         ${CMAKE_SOURCE_DIR}/Simulation/Guidance/virtual_ft_protocol.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_master.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_heartbeat.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_nmt.c
-        ${ROBOT_FW}/CM7/Application/CANComm/CANopen/canopen_sdo.c)
+        ${ROBOT_CAN_SOURCES})
     target_include_directories(test_robot_guidance_audit PRIVATE
         ${ROBOT_SM} ${ROBOT_FW}/Common/Inc)
     target_compile_options(test_robot_guidance_audit PRIVATE -Wall -Wextra -Werror

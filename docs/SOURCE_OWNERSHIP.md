@@ -28,6 +28,9 @@ individual batch records.
 
 ## Build consumers
 
+- The [production source inventory](../cmake/production_sources.cmake) is
+  shared by the root host controller, scheduler test and P05 build. Each
+  target retains its own compilation and link policy.
 - Root [CMake](../CMakeLists.txt) builds portable libraries, root host
   CANopen/StateMachine/Intercore tests (production master and controller) and additional simulation targets.
 - [Shared SIL Kit build](../supervisor_silkit_sim.cmake) builds the virtual
