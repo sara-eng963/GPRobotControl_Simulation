@@ -134,6 +134,10 @@ bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
 /* All raw targets prevalidated, no SYNC. Requires prime, fresh enabled
  * feedback, verified mode and owner permission. The session deadlines
  * cannot be relaxed by an individual command. */
+/* Canonical readiness for another cyclic command, including fixed
+ * session deadlines and both feedback channels. No transmission. */
+bool canopen_master_velocity_cycle_ready(const CanopenMaster *master,uint32_t now_ms);
+
 bool canopen_master_send_velocity_cycle(CanopenMaster *master,
     const int32_t *targets,size_t count,uint32_t now_ms);
 

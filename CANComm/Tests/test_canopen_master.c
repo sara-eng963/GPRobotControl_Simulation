@@ -812,6 +812,113 @@ int main(void)
           "Unknown-mode stop stays unresolved, never reports success");
     puts("V05.3 AUDITED SIX-AXIS VELOCITY TRANSMISSION");
 
+    /* Same production master, SI adapter only. Distinct fixture gear
+     * ratios, encoder zeros, signs and speed factors on every axis. */
+    CanopenMaster si_master=cm;
+    FakeCan si_bus={0};
+    CanBackend si_backend=backend; si_backend.context=&si_bus;
+    si_master.backend=&si_backend;
+    AvatarMPositionScale positions[6];
+    AvatarMVelocityScale velocity_scales[6];
+    double joint_commands[6];
+    const double two_pi=6.28318530717958647692;
+    for (size_t axis=0;axis<6;++axis) {
+        CHECK(avatar_m_position_scale_default(&positions[axis],51.0+axis),
+              "Explicit test installation position calibration");
+        positions[axis].direction=axis%2?-1:1;
+        positions[axis].zero_offset_units=(int32_t)(100*axis);
+        velocity_scales[axis]=(AvatarMVelocityScale){1.0+axis,10.0,2000,30000};
+        joint_commands[axis]=(double)speeds[axis]*two_pi*positions[axis].direction/
+            (60.0*positions[axis].reduction_ratio*(1.0+axis));
+    }
+    CanopenJointVelocityAdapter adapter={0};
+    JointDriveVelocityPort si_port={0};
+    const JointDriveVelocityTiming timing={20,5,10};
+    velocity_scales[5].target_units_per_motor_rpm=0;
+    CHECK(!canopen_joint_velocity_port_init(&adapter,&si_master,positions,
+          velocity_scales,timing,&si_port) && !joint_drive_velocity_port_valid(&si_port),
+          "Reject incomplete calibration without publishing port");
+    velocity_scales[5].target_units_per_motor_rpm=6;
+    CHECK(canopen_joint_velocity_port_init(&adapter,&si_master,positions,
+          velocity_scales,timing,&si_port) && joint_drive_velocity_port_valid(&si_port),
+          "SI port binds the existing six-axis master");
+    positions[0].direction=-1; /* constructor copied configuration */
+    for (uint8_t node=1;node<=6;++node) {
+        f=(CanFrame){.id=(uint16_t)(0x700+node),.dlc=1,.data={5}};
+        fake_push_rx(&si_bus,&f);
+        (void)avatar_m_build_tpdo1(node,1000*node,0x0037,&f); fake_push_rx(&si_bus,&f);
+    }
+    CHECK(joint_drive_velocity_poll(&si_port,tick),"SI port receives position feedback");
+    JointDriveVelocityFeedback sample_si={0};
+    CHECK(joint_drive_velocity_read_axis(&si_port,0,tick,&sample_si) &&
+          sample_si.position.valid && sample_si.position.fresh &&
+          fabs(sample_si.position.value-1000.0*two_pi/(32768.0*51.0))<1e-12 &&
+          !sample_si.velocity.valid,
+          "SI position conversion and independent missing velocity validity");
+    fake_clear_tx(&si_bus);
+    CHECK(!joint_drive_velocity_prime(&si_port,tick) && si_bus.tx_count==0,
+          "SI adapter cannot grant motion permission");
+    canopen_master_set_drive_permission(&si_master,true);
+    CHECK(joint_drive_velocity_prime(&si_port,tick) && si_bus.tx_count==6 &&
+          !joint_drive_velocity_ready(&si_port,tick),
+          "SI zero prime requires subsequent velocity feedback");
+    for (uint8_t node=1;node<=6;++node) {
+        (void)avatar_m_build_tpdo3(node,-1000*node,0x0037,&f); fake_push_rx(&si_bus,&f);
+    }
+    CHECK(joint_drive_velocity_poll(&si_port,tick+1) &&
+          joint_drive_velocity_ready(&si_port,tick+1),"SI port ready after independent feedback");
+    bool si_ok=true;
+    for(size_t i=0;i<6;++i) {
+        double sign=i%2?-1.0:1.0;
+        double q=(1000.0*(i+1)-100.0*i)*two_pi*sign/(32768.0*(51.0+i));
+        double qd=-1000.0*(i+1)*two_pi*sign/(10.0*60.0*(51.0+i));
+        si_ok=si_ok && joint_drive_velocity_read_axis(&si_port,i,tick+1,&sample_si) &&
+            fabs(sample_si.position.value-q)<1e-12 &&
+            fabs(sample_si.velocity.value-qd)<1e-12 &&
+            sample_si.position.timestamp_ms==tick && sample_si.velocity.timestamp_ms==tick+1 &&
+            sample_si.position.sequence==1 && sample_si.velocity.sequence==1 &&
+            sample_si.position.operation_enabled && sample_si.velocity.operation_enabled;
+    }
+    CHECK(si_ok,"All six SI feedback conversions preserve independent metadata");
+    fake_clear_tx(&si_bus);
+    on_owner=false;
+    CHECK(!joint_drive_velocity_send(&si_port,joint_commands,tick+1) &&
+          !joint_drive_velocity_read_axis(&si_port,0,tick+1,&sample_si) &&
+          si_bus.tx_count==0,"Foreign task cannot use SI port");
+    on_owner=true;
+    CHECK(joint_drive_velocity_send(&si_port,joint_commands,tick+1) &&
+          si_bus.tx_count==6,"SI commands produce exactly six RPDO3 frames");
+    si_ok=true;
+    for(size_t i=0;i<6;++i) {
+        AvatarMVelocityCommand vc;
+        si_ok=si_ok && avatar_m_parse_rpdo3((uint8_t)(i+1),&si_bus.tx[i],&vc) &&
+            vc.target_speed==speeds[i];
+    }
+    CHECK(si_ok,"Independent target conversion preserves all six signs and ratios");
+    CanopenMaster si_saved=si_master;
+    fake_clear_tx(&si_bus);
+    joint_commands[5]=NAN;
+    CHECK(!joint_drive_velocity_send(&si_port,joint_commands,tick+1) &&
+          si_bus.tx_count==6 && si_master.velocity_fault_latched,
+          "Invalid final SI target aborts without transmitting partial motion");
+    si_ok=true;
+    for(size_t i=0;i<6;++i) {
+        AvatarMVelocityCommand vc;
+        si_ok=si_ok && avatar_m_parse_rpdo3((uint8_t)(i+1),&si_bus.tx[i],&vc) &&
+            vc.target_speed==0 && vc.controlword==CIA402_CONTROLWORD_QUICK_STOP;
+    }
+    CHECK(si_ok,"Only stop frames emitted on invalid SI target");
+    si_master=si_saved; fake_clear_tx(&si_bus);
+    si_bus.rx_head=si_bus.rx_tail=0;
+    (void)avatar_m_build_tpdo3(6,30001,0x0037,&f); fake_push_rx(&si_bus,&f);
+    CHECK(!joint_drive_velocity_poll(&si_port,tick+2) &&
+          si_master.velocity_fault_latched && si_bus.tx_count==6,
+          "Implausible raw speed detected at SI boundary during poll");
+    CHECK(!joint_drive_velocity_ready(&si_port,tick+2) &&
+          joint_drive_velocity_stop_pending(&si_port,&stop_mask) && stop_mask==0,
+          "Fault readiness and stop request status exposed generically");
+    puts("V05.4 GENERIC SI JOINT DRIVE PORT");
+
     CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_PRE_OPERATIONAL) &&
           !canopen_master_all_velocity_configured(&cm),"New pre-op session clears verification");
 

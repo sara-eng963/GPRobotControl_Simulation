@@ -132,4 +132,84 @@ static inline bool joint_drive_port_feedback_sequence(const JointDrivePort *port
     return true;
 }
 
+/* Robot-independent velocity capability. All values are joint-side SI,
+ * not motor-side RPM or encoder units. Both feedback channels have their
+ * own observation time, sequence and validity. No zero-offset adjustment
+ * belongs in the controller. Single owner, non-owning port, no heap.
+ * Prime does not enable drives or authorize motion. Poll must continue
+ * throughout a session, including stationary intervals. */
+typedef struct {
+    uint32_t position_max_age_ms;
+    uint32_t velocity_max_age_ms;
+    uint32_t command_max_gap_ms;
+} JointDriveVelocityTiming;
+
+typedef struct {
+    double value;
+    uint32_t timestamp_ms;
+    uint32_t sequence;
+    bool valid;
+    bool fresh;
+    bool operation_enabled;
+} JointDriveSiChannel;
+
+typedef struct {
+    JointDriveSiChannel position; /* rad */
+    JointDriveSiChannel velocity; /* rad/s */
+} JointDriveVelocityFeedback;
+
+typedef struct {
+    void *context;
+    bool (*poll)(void *context,uint32_t now_ms);
+    bool (*prime)(void *context,uint32_t now_ms);
+    bool (*ready)(void *context,uint32_t now_ms);
+    bool (*read_axis)(void *context,size_t axis,uint32_t now_ms,
+                      JointDriveVelocityFeedback *out);
+    bool (*send_velocity)(void *context,const double *targets,
+                          size_t count,uint32_t now_ms);
+    bool (*abort)(void *context);
+    bool (*stop_pending)(void *context,uint32_t *axis_mask);
+} JointDriveVelocityPort;
+
+static inline bool joint_drive_velocity_port_valid(const JointDriveVelocityPort *p)
+{
+    return p && p->context && p->poll && p->prime && p->ready &&
+           p->read_axis && p->send_velocity && p->abort && p->stop_pending;
+}
+
+static inline bool joint_drive_velocity_poll(const JointDriveVelocityPort *p,uint32_t now_ms)
+{
+    return joint_drive_velocity_port_valid(p) && p->poll(p->context,now_ms);
+}
+static inline bool joint_drive_velocity_prime(const JointDriveVelocityPort *p,uint32_t now_ms)
+{
+    return joint_drive_velocity_port_valid(p) && p->prime(p->context,now_ms);
+}
+static inline bool joint_drive_velocity_ready(const JointDriveVelocityPort *p,uint32_t now_ms)
+{
+    return joint_drive_velocity_port_valid(p) && p->ready(p->context,now_ms);
+}
+static inline bool joint_drive_velocity_read_axis(const JointDriveVelocityPort *p,
+    size_t axis,uint32_t now_ms,JointDriveVelocityFeedback *out)
+{
+    return joint_drive_velocity_port_valid(p) && axis<JOINT_DRIVE_AXES &&
+           out && p->read_axis(p->context,axis,now_ms,out);
+}
+static inline bool joint_drive_velocity_send(const JointDriveVelocityPort *p,
+    const double targets[JOINT_DRIVE_AXES],uint32_t now_ms)
+{
+    return joint_drive_velocity_port_valid(p) &&
+           p->send_velocity(p->context,targets,JOINT_DRIVE_AXES,now_ms);
+}
+static inline bool joint_drive_velocity_abort(const JointDriveVelocityPort *p)
+{
+    return joint_drive_velocity_port_valid(p) && p->abort(p->context);
+}
+static inline bool joint_drive_velocity_stop_pending(const JointDriveVelocityPort *p,
+    uint32_t *axis_mask)
+{
+    return joint_drive_velocity_port_valid(p) && axis_mask &&
+           p->stop_pending(p->context,axis_mask);
+}
+
 #endif /* JOINT_DRIVE_PORT_H */

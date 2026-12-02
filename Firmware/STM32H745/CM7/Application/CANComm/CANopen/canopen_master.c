@@ -996,18 +996,23 @@ bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
     return transmit_velocity_frames(master,zeros,now_ms);
 }
 
+bool canopen_master_velocity_cycle_ready(const CanopenMaster *master,uint32_t now_ms)
+{
+    return velocity_tx_gate(master,now_ms) && master->velocity_cycle_started &&
+        (uint32_t)(now_ms-master->velocity_last_command_ms)<=
+            master->velocity_command_max_gap_ms &&
+        canopen_master_velocity_feedback_ready(master,now_ms,
+            master->velocity_position_max_age_ms,
+            master->velocity_feedback_max_age_ms);
+}
+
 bool canopen_master_send_velocity_cycle(CanopenMaster *master,
     const int32_t *targets,size_t count,uint32_t now_ms)
 {
     if (!master || !owner_access_allowed(master) || !master->velocity_cycle_started)
         return false;
-    if (!velocity_tx_gate(master,now_ms) || !targets ||
-        count!=master->node_count ||
-        (uint32_t)(now_ms-master->velocity_last_command_ms)>
-            master->velocity_command_max_gap_ms ||
-        !canopen_master_velocity_feedback_ready(master,now_ms,
-            master->velocity_position_max_age_ms,
-            master->velocity_feedback_max_age_ms)) {
+    if (!canopen_master_velocity_cycle_ready(master,now_ms) ||
+        !targets || count!=master->node_count) {
         (void)canopen_master_abort_velocity(master);
         return false;
     }
