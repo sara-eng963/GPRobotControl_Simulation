@@ -308,3 +308,28 @@ is superseded by three production-only host runs with raw traces and reports;
 no equivalent baseline or path-command instrumentation is claimed. CI
 workflow execution and timing benchmark runtime remain unverified. Full
 build, alignment, ABI, portable-protocol and ARM verification remain pending.
+
+## C04.3a — remove unreachable simulator configuration branches
+
+Local C04.2b.4b evidence at 1e4e50e: incremental build PASS; all eight
+selected CTests PASS (31.62 s), including alignment and portable protocol.
+A02.1 ABI checks PASS (432-byte master, 8-byte alignment and identical
+member offsets); TIM2/TIM3 static gate PASS. Both ARM Debug builds PASS,
+with unchanged translation-unit counts and section sizes: CM7 103 units,
+230768/112/114632 bytes text/data/bss; CM4 48 units, 34800/100/38656 bytes.
+The host P05 build emitted a pedantic enum-range warning in
+reset_diagnostics.h; build succeeded. It is not changed in this batch.
+
+The sole full-runtime composition initializes host_flash_mode to true
+before any use; no other assignment exists. Eliminate the flag and
+unreachable alternate branches. NOR initialization, prefill, the M4
+storage worker and asynchronous validation remain mandatory; their
+original failure checks and callbacks are preserved. Remove three
+production-only diagnostic preprocessor guards in operator_transport.inc,
+which is now included only by the production host runtime. Every guarded
+statement remains active; target Supervisor timing/authorization guards
+remain untouched. No numerical algorithm, IPC contract, safety policy or
+physical firmware implementation changed. Targeted runtime verification
+is pending. Do not infer that independent RAM-storage and synthetic
+observer test fixtures are dead code simply because the full legacy
+runtime was removed.

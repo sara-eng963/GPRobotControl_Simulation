@@ -63,7 +63,7 @@ static QspiNorValidatedStorage host_flash_storage;
 static Model host_flash_model;
 static uint8_t *host_flash_image;
 static PvExecutionSample host_flash_first_sample;
-static bool host_flash_mode, host_flash_first_valid;
+static bool host_flash_first_valid;
 static TaughtProgram host_flash_validation_snapshot;
 /* Two-core target ownership model: M7 numerical validation worker only
  * enqueues storage requests; M4 owns the QSPI and durable commit backend.
@@ -371,14 +371,11 @@ static bool approach_read_validated_sample(
     void *context
 )
 {
-    if (host_flash_mode) {
-        (void)context;
-        if (sample == NULL || sample_index != 0U || !host_flash_first_valid)
-            return false;
-        *sample=host_flash_first_sample;
-        return true;
-    }
-    return false;
+    (void)context;
+    if (sample == NULL || sample_index != 0U || !host_flash_first_valid)
+        return false;
+    *sample=host_flash_first_sample;
+    return true;
 }
 
 
@@ -849,8 +846,7 @@ static bool start_system(void)
     /* One-slot FreeRTOS mailbox: GUI overwrites stale Cartesian requests. */
     guidance_pose_queue = xQueueCreate(1U, sizeof(SimGuidancePose));
     if (guidance_pose_queue == NULL) return false;
-    host_flash_mode=true;
-    if (host_flash_mode && !host_flash_initialize()) return false;
+    if (!host_flash_initialize()) return false;
     /* Strict host opt-in only. Never wired into production STM32 firmware. */
     const char *guidance_opt = getenv("HAND_GUIDING_DRY_RUN");
     host_guidance_enabled = guidance_opt && strcmp(guidance_opt, "1") == 0;
@@ -902,32 +898,30 @@ static bool start_system(void)
                         "fault=%s, trace=%s\n",
                 fault ? fault : "none", host_guidance_trace_path);
     }
-    if (host_flash_mode) {
-        /* M4-private flash callbacks. The M7 validator sees ONLY the
-         * nonblocking queue proxy; it cannot erase/write/QSPI directly. */
-        const PathValidationStorage m4_flash_backend = {
-            .begin=host_flash_begin,
-            .write_sample=qspi_nor_validated_storage_write_sample,
-            .commit=host_flash_commit,
-            .abort=host_flash_abort,
-            .capacity_samples=SIM_PV_STORAGE_CAPACITY,
-            .context=&host_flash_storage
-        };
-        validation_shared_initialize(&flash_validation_shared);
-        validation_m7_init(&flash_validation_client,
-                              &flash_validation_shared);
-        if (!validation_m4_init(&flash_validation_worker,
-                                   &flash_validation_shared,
-                                   &m4_flash_backend)) {
-            fprintf(stderr, "[STARTUP] M4 flash storage bridge init failed\n");
-            return false;
-        }
-        robot_playback_initialize();
-        path_validation_storage =
-            validation_m7_storage(&flash_validation_client,
-                                     SIM_PV_STORAGE_CAPACITY);
-        approach_services.storage_context=&host_flash_storage;
+    /* M4-private flash callbacks. The M7 validator sees ONLY the
+     * nonblocking queue proxy; it cannot erase/write/QSPI directly. */
+    const PathValidationStorage m4_flash_backend = {
+        .begin=host_flash_begin,
+        .write_sample=qspi_nor_validated_storage_write_sample,
+        .commit=host_flash_commit,
+        .abort=host_flash_abort,
+        .capacity_samples=SIM_PV_STORAGE_CAPACITY,
+        .context=&host_flash_storage
+    };
+    validation_shared_initialize(&flash_validation_shared);
+    validation_m7_init(&flash_validation_client,
+                          &flash_validation_shared);
+    if (!validation_m4_init(&flash_validation_worker,
+                               &flash_validation_shared,
+                               &m4_flash_backend)) {
+        fprintf(stderr, "[STARTUP] M4 flash storage bridge init failed\n");
+        return false;
     }
+    robot_playback_initialize();
+    path_validation_storage =
+        validation_m7_storage(&flash_validation_client,
+                                 SIM_PV_STORAGE_CAPACITY);
+    approach_services.storage_context=&host_flash_storage;
 
     if (!configure_silkit_can())
     {
@@ -962,7 +956,7 @@ static bool start_system(void)
     c.validation_enter_ready=robot_validation_ready;
     /* Flash erase/program/CRC reads run only in low-priority task.
      * No persistent artifact is published until the worker commits it. */
-    c.validation_run_in_worker=host_flash_mode;
+    c.validation_run_in_worker=true;
     c.validation_worker_priority=1U;
     c.validation_worker_program=&host_flash_validation_snapshot;
     c.io=(SupervisorIoServices){NULL,read_inputs,write_outputs};
@@ -1002,8 +996,7 @@ static bool start_system(void)
         fprintf(stderr,"[STARTUP] CM4 IPC service allocation failed\n");
         return false;
     }
-    if (host_flash_mode &&
-        xTaskCreate(flash_storage_worker_task,"FlashM4",8192,NULL,1,
+    if (xTaskCreate(flash_storage_worker_task,"FlashM4",8192,NULL,1,
                     &flash_storage_task_handle)!=pdPASS) {
         fprintf(stderr, "[STARTUP] M4 flash worker allocation failed; "
                 "heap remaining=%zu bytes\n", (size_t)xPortGetFreeHeapSize());
