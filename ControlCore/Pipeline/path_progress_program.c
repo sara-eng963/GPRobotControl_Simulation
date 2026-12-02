@@ -1,6 +1,7 @@
 #include "path_progress_program.h"
 #include "../Math/math3d.h"
 
+#include <float.h>
 #include <math.h>
 
 static PathProgressReference reference_of(const PathProgressProgramSegment *s)
@@ -20,6 +21,41 @@ static bool continuous_geometry(const PathProgressGeometry *a,
     return isfinite(pe) && isfinite(re) &&
            pe<=PATH_PROGRESS_POSITION_TOLERANCE &&
            re<=PATH_PROGRESS_ROTATION_TOLERANCE;
+}
+
+/* Keep the exact endpoint, dropping only a redundant penultimate regular
+ * sample within floating-point roundoff. The legacy standalone profile grid
+ * is left unchanged. Check that every resulting global time is representable
+ * and strictly increasing before publishing the program. */
+static bool normalize_program_grid(PathProgressProgramSegment *s)
+{
+    size_t count=s->timing.sampleCount;
+    if (count<2 || count!=s->report.sample_count) return false;
+    if (count>2) {
+        real_t penultimate;
+        if (!s_curve_profile_sample_time(&s->timing,count-2,&penultimate))
+            return false;
+        real_t gap=s->timing.info.T-penultimate;
+        real_t tolerance=8.0*DBL_EPSILON*fmax(s->timing.info.T,s->timing.info.dt);
+        /* Never merge a meaningful fraction of the requested sample period. */
+        tolerance=fmin(tolerance,s->timing.info.dt*1e-6);
+        if (gap>=0.0 && gap<=tolerance) {
+            --count;
+            s->timing.sampleCount=count;
+            s->report.sample_count=count;
+        }
+    }
+    real_t previous=s->start_time;
+    for (size_t i=1;i<count;++i) {
+        real_t local;
+        if (!s_curve_profile_sample_time(&s->timing,i,&local)) return false;
+        real_t global=i==count-1?s->end_time:s->start_time+local;
+        if (!isfinite(global) || global<=previous ||
+            (i<count-1 && global>=s->end_time))
+            return false;
+        previous=global;
+    }
+    return previous==s->end_time;
 }
 
 PathProgressFitStatus path_progress_plan_program(const RobotConfig *robot,
@@ -64,6 +100,8 @@ PathProgressFitStatus path_progress_plan_program(const RobotConfig *robot,
         s.start_time=time;
         s.end_time=time+s.timing.info.T;
         if (!isfinite(s.end_time) || s.end_time<=time)
+            return PATH_PROGRESS_FIT_TIMING_FAILED;
+        if (!normalize_program_grid(&s))
             return PATH_PROGRESS_FIT_TIMING_FAILED;
         s.first_index=i?total-1:0;
         s.last_index=s.first_index+s.report.sample_count-1;

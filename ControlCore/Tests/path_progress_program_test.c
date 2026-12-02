@@ -59,6 +59,15 @@ int main(void)
                segments[i].report.node_count,segments[i].report.sample_count,segments[i].end_time);
     }
     CHECK(program.sample_count==sum-(N-1));
+    /* Last line has a mathematical duration of 0.95 s, exactly 475
+     * periods. Roundoff must not create a 477th sample. */
+    CHECK(fabs(segments[2].timing.info.T-.95)<1e-12);
+    CHECK(segments[2].report.sample_count==476);
+    CHECK(segments[2].timing.sampleCount==476);
+    real_t penultimate;
+    CHECK(s_curve_profile_sample_time(&segments[2].timing,474,&penultimate));
+    CHECK(fabs(penultimate-.948)<1e-12);
+    puts("Near-grid endpoint deduplication: PASS");
     PathProgressProgramSample p,other;
     CHECK(path_progress_program_evaluate(&program,0,&p) && rest(&p.reference));
     CHECK(p.segment_index==0);
@@ -87,6 +96,9 @@ int main(void)
     real_t prev=-1;
     for(size_t i=0;i<program.sample_count;++i) {
         CHECK(path_progress_program_evaluate_index(&program,i,&p));
+        if (!(p.time>prev))
+            fprintf(stderr,"Non-increasing time at index %zu segment %zu: %.17g <= %.17g\n",
+                    i,p.segment_index,p.time,prev);
         CHECK(p.time>prev);
         prev=p.time;
         CHECK(path_progress_program_evaluate(&program,p.time,&other));

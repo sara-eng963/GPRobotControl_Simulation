@@ -53,6 +53,7 @@ bool path_progress_program_evaluate(const PathProgressProgram *program,
                                     real_t time, PathProgressProgramSample *out);
 
 /* Enumerate each segment's existing sample grid; omit duplicated starts.
+ * Merge a penultimate grid sample only when within endpoint roundoff.
  * Exact segment endpoints can be off the regular dt grid. This is a
  * planning reference, NOT a uniform-period executable storage format. */
 bool path_progress_program_evaluate_index(const PathProgressProgram *program,
