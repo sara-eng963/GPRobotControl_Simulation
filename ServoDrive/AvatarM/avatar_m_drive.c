@@ -68,6 +68,76 @@ bool avatar_m_drive_build_set_interpolation_mode(
     );
 }
 
+bool avatar_m_drive_build_set_speed_mode(const AvatarMDrive *drive, CanFrame *frame)
+{
+    return drive && canopen_sdo_build_write_u8(drive->node_id,
+        AVATAR_M_OD_MODES_OF_OPERATION, AVATAR_M_SUBINDEX_0,
+        (uint8_t)AVATAR_M_MODE_SPEED, frame);
+}
+
+bool avatar_m_drive_build_zero_target_speed(const AvatarMDrive *drive, CanFrame *frame)
+{
+    return drive && canopen_sdo_build_write_u32(drive->node_id,
+        AVATAR_M_OD_TARGET_VELOCITY, AVATAR_M_SUBINDEX_0, 0U, frame);
+}
+
+bool avatar_m_drive_build_read_actual_speed(const AvatarMDrive *drive, CanFrame *frame)
+{
+    return drive && canopen_sdo_build_read(drive->node_id,
+        AVATAR_M_OD_VELOCITY_ACTUAL_VALUE, AVATAR_M_SUBINDEX_0, frame);
+}
+
+bool avatar_m_drive_build_set_position_event_timer(const AvatarMDrive *drive,
+    uint16_t period_ms, CanFrame *frame)
+{
+    return drive && period_ms<=1000U &&
+        canopen_sdo_build_write_u16(drive->node_id,
+            CANOPEN_OD_TPDO1_COMMUNICATION, CANOPEN_PDO_SUBINDEX_EVENT_TIMER,
+            period_ms, frame);
+}
+
+bool avatar_m_drive_build_read_position_event_timer(const AvatarMDrive *drive,
+    CanFrame *frame)
+{
+    return drive && canopen_sdo_build_read(drive->node_id,
+        CANOPEN_OD_TPDO1_COMMUNICATION, CANOPEN_PDO_SUBINDEX_EVENT_TIMER, frame);
+}
+
+bool avatar_m_drive_build_rpdo3_target(const AvatarMDrive *drive,
+    uint16_t controlword, int32_t target_speed, CanFrame *frame)
+{
+    return drive && avatar_m_build_rpdo3(drive->node_id,controlword,target_speed,frame);
+}
+
+bool avatar_m_drive_process_tpdo1(AvatarMDrive *drive, const CanFrame *frame)
+{
+    AvatarMFeedback feedback;
+    if (!drive || !avatar_m_parse_tpdo1(drive->node_id,frame,&feedback))
+        return false;
+    drive->velocity_mode_position=feedback;
+    drive->velocity_mode_position_valid=true;
+    return true;
+}
+
+bool avatar_m_drive_process_tpdo3(AvatarMDrive *drive, const CanFrame *frame)
+{
+    AvatarMVelocityFeedback feedback;
+    if (!drive || !avatar_m_parse_tpdo3(drive->node_id,frame,&feedback))
+        return false;
+    drive->velocity_feedback=feedback;
+    drive->velocity_feedback_valid=true;
+    return true;
+}
+
+void avatar_m_drive_invalidate_velocity_feedback(AvatarMDrive *drive)
+{
+    if (!drive) return;
+    drive->velocity_mode_position_valid=false;
+    drive->velocity_feedback_valid=false;
+    memset(&drive->velocity_mode_position,0,sizeof(drive->velocity_mode_position));
+    memset(&drive->velocity_feedback,0,sizeof(drive->velocity_feedback));
+}
+
 bool avatar_m_drive_build_read_work_mode(
     const AvatarMDrive *drive,
     CanFrame *frame
@@ -314,6 +384,9 @@ bool avatar_m_drive_process_heartbeat(
 
     drive->heartbeat_seen = true;
     drive->heartbeat_raw = heartbeat.state;
+
+    if (heartbeat.state != CANOPEN_HEARTBEAT_OPERATIONAL)
+        avatar_m_drive_invalidate_velocity_feedback(drive);
 
     switch (heartbeat.state)
     {

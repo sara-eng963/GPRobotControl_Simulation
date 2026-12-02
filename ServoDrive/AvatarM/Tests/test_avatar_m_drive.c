@@ -263,6 +263,84 @@ int main(void)
         "Drive rejects CANopen node ID 0"
     );
 
+    /* Separate mode-3 protocol state, with no legacy readiness changes. */
+    CHECK(avatar_m_drive_init(&drive,1U) &&
+          !drive.velocity_mode_position_valid && !drive.velocity_feedback_valid,
+          "Mode-3 feedback initially invalid");
+    const uint8_t mode3[]={0x2F,0x60,0x60,0,3,0,0,0};
+    const uint8_t zero[]={0x23,0xFF,0x60,0,0,0,0,0};
+    const uint8_t speed_read[]={0x40,0x6C,0x60,0,0,0,0,0};
+    const uint8_t event_write[]={0x2B,0,0x18,5,10,0,0,0};
+    const uint8_t event_read[]={0x40,0,0x18,5,0,0,0,0};
+    CHECK(avatar_m_drive_build_set_speed_mode(&drive,&frame) &&
+          frame.id==0x601 && frame.dlc==8 && bytes_equal(frame.data,mode3,8),
+          "Speed mode SDO writes 0x6060:00 = 3");
+    CHECK(avatar_m_drive_build_zero_target_speed(&drive,&frame) &&
+          frame.id==0x601 && frame.dlc==8 && bytes_equal(frame.data,zero,8),
+          "Zero target speed SDO writes 0x60FF:00 = 0");
+    CHECK(avatar_m_drive_build_read_actual_speed(&drive,&frame) &&
+          bytes_equal(frame.data,speed_read,8),"Read speed object 0x606C:00");
+    CHECK(avatar_m_drive_build_set_position_event_timer(&drive,10,&frame) &&
+          bytes_equal(frame.data,event_write,8),"TPDO1 event timer 0x1800:05 = 10 ms");
+    CHECK(avatar_m_drive_build_read_position_event_timer(&drive,&frame) &&
+          bytes_equal(frame.data,event_read,8),"Read TPDO1 event timer");
+    CHECK(avatar_m_drive_build_set_position_event_timer(&drive,0,&frame) &&
+          frame.data[4]==0 && frame.data[5]==0,"Disable periodic TPDO1");
+    CHECK(!avatar_m_drive_build_set_position_event_timer(&drive,1001,&frame),
+          "Reject event timer above manual range");
+    const uint8_t negative[]={0x0F,0,3,0xA8,0xFD,0xFF,0xFF};
+    CHECK(avatar_m_drive_build_rpdo3_target(&drive,0x000F,-600,&frame) &&
+          frame.id==0x401 && frame.dlc==7 && bytes_equal(frame.data,negative,7),
+          "Drive builds signed RPDO3 command");
+    CHECK(!avatar_m_drive_build_rpdo3_target(&drive,0x000F,3001,&frame),
+          "Drive rejects excessive raw velocity");
+    CHECK(!drive.feedback_valid && drive.cia402_state==CIA402_STATE_UNKNOWN &&
+          !drive.velocity_mode_position_valid && !drive.velocity_feedback_valid,
+          "Frame builders do not invent state or feedback");
+
+    CHECK(avatar_m_build_tpdo3(1,-600,0x0037,&frame) &&
+          avatar_m_drive_process_tpdo3(&drive,&frame) &&
+          drive.velocity_feedback_valid && drive.velocity_feedback.actual_speed==-600 &&
+          drive.velocity_feedback.statusword==0x0037 &&
+          !drive.velocity_mode_position_valid && !drive.feedback_valid &&
+          drive.cia402_state==CIA402_STATE_UNKNOWN,
+          "Speed response updates only velocity feedback");
+    CHECK(avatar_m_build_tpdo1(1,3448,0x0008,&frame) &&
+          avatar_m_drive_process_tpdo1(&drive,&frame) &&
+          drive.velocity_mode_position_valid &&
+          drive.velocity_mode_position.actual_position==3448 &&
+          drive.velocity_mode_position.statusword==0x0008 &&
+          drive.velocity_feedback.statusword==0x0037,
+          "Position response retains independent fault statusword");
+    frame.dlc=5;
+    CHECK(!avatar_m_drive_process_tpdo1(&drive,&frame) &&
+          drive.velocity_mode_position.actual_position==3448,
+          "Malformed position frame does not overwrite received sample");
+    CHECK(avatar_m_build_tpdo3(2,100,0x0037,&frame) &&
+          !avatar_m_drive_process_tpdo3(&drive,&frame) &&
+          drive.velocity_feedback.actual_speed==-600,
+          "Wrong-node speed frame rejected");
+    CHECK(avatar_m_build_tpdo4(1,50000,0x0437,&frame) &&
+          avatar_m_drive_process_tpdo4(&drive,&frame) &&
+          drive.feedback_valid && drive.feedback.actual_position==50000 &&
+          drive.velocity_mode_position.actual_position==3448 &&
+          drive.velocity_feedback.actual_speed==-600,
+          "Legacy TPDO4 does not overwrite mode-3 channels");
+    frame=(CanFrame){.id=0x701,.dlc=1,.data={0x04}};
+    CHECK(avatar_m_drive_process_heartbeat(&drive,&frame) &&
+          !drive.velocity_feedback_valid && !drive.velocity_mode_position_valid,
+          "Alarm invalidates both mode-3 channels");
+    frame.data[0]=0x05;
+    CHECK(avatar_m_drive_process_heartbeat(&drive,&frame) &&
+          !drive.velocity_feedback_valid && !drive.velocity_mode_position_valid,
+          "Recovered heartbeat cannot resurrect old feedback");
+    CHECK(avatar_m_build_tpdo3(1,0,0x0037,&frame) &&
+          avatar_m_drive_process_tpdo3(&drive,&frame),"Fresh speed sample accepted");
+    avatar_m_drive_invalidate_velocity_feedback(&drive);
+    CHECK(!drive.velocity_feedback_valid && !drive.velocity_mode_position_valid,
+          "Explicit session reset clears mode-3 feedback");
+    puts("V04.3 AVATAR DRIVE ABSTRACTION");
+
     printf("\nTests failed: %d\n", failures);
 
     return failures != 0;

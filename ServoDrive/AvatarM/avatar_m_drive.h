@@ -19,6 +19,7 @@
  *   - build the drive-specific SDO/NMT requests used by the controller
  *   - build the AVATAR interpolation RPDO4 command
  *   - decode AVATAR TPDO4 feedback
+ *   - build mode-3 requests and retain independent TPDO1/TPDO3 feedback
  *   - interpret the AVATAR vendor heartbeat meaning
  *
  * This module deliberately does NOT know about SIL Kit, STM32 FDCAN, sockets,
@@ -26,9 +27,9 @@
  * CANComm/CANopen/, while generic CiA-402 state decoding remains under
  * ServoDrive/CiA402/.
  *
- * Position values stay in AVATAR raw position units here. Joint-radian
- * conversion is not introduced until the exact actuator gearing / zero / sign
- * convention is fixed.
+ * Values stay in AVATAR raw units. The joint-drive adapter performs SI
+ * conversion using explicit installation calibration. This layer neither
+ * transmits frames nor authorizes motion.
  * ============================================================================
  */
 
@@ -55,6 +56,15 @@ typedef struct
     bool heartbeat_seen;
     uint8_t heartbeat_raw;
     AvatarMHeartbeatState heartbeat_state;
+
+    /* Separate received samples for mode 3. Valid means decoded, not
+     * fresh or authorized. Master owns timestamps, sequence counters,
+     * mode readback, commissioning and motion permission. Neither sample
+     * can update the legacy TPDO4 feedback or its CiA-402 state. */
+    AvatarMFeedback velocity_mode_position;
+    bool velocity_mode_position_valid;
+    AvatarMVelocityFeedback velocity_feedback;
+    bool velocity_feedback_valid;
 } AvatarMDrive;
 
 bool avatar_m_drive_init(
@@ -74,6 +84,30 @@ bool avatar_m_drive_build_set_interpolation_mode(
     const AvatarMDrive *drive,
     CanFrame *frame
 );
+
+/* Mode-3 commissioning requests. These builders never transmit and
+ * never assume that a write was accepted or the active mode changed. */
+bool avatar_m_drive_build_set_speed_mode(const AvatarMDrive *drive, CanFrame *frame);
+bool avatar_m_drive_build_zero_target_speed(const AvatarMDrive *drive, CanFrame *frame);
+bool avatar_m_drive_build_read_actual_speed(const AvatarMDrive *drive, CanFrame *frame);
+
+/* Manual v1.6 p.25 TPDO1 event timer 0x1800:05: 0 disables periodic
+ * transmission; 1..1000 ms enables it. Verify on physical hardware. */
+bool avatar_m_drive_build_set_position_event_timer(const AvatarMDrive *drive,
+    uint16_t period_ms, CanFrame *frame);
+bool avatar_m_drive_build_read_position_event_timer(const AvatarMDrive *drive,
+    CanFrame *frame);
+
+/* Caller supplies raw speed and controlword. No authorization or mode
+ * confirmation is implied by a successful frame build. */
+bool avatar_m_drive_build_rpdo3_target(const AvatarMDrive *drive,
+    uint16_t controlword, int32_t target_speed, CanFrame *frame);
+bool avatar_m_drive_process_tpdo1(AvatarMDrive *drive, const CanFrame *frame);
+bool avatar_m_drive_process_tpdo3(AvatarMDrive *drive, const CanFrame *frame);
+
+/* Clear both mode-3 feedback channels on session/mode change or loss.
+ * Also invoked on accepted non-operational heartbeats. */
+void avatar_m_drive_invalidate_velocity_feedback(AvatarMDrive *drive);
 
 /* Read back 0x6060:00 (requested work/mode selection object). */
 bool avatar_m_drive_build_read_work_mode(
