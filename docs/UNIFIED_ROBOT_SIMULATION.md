@@ -1,173 +1,124 @@
-# Corrected unified simulation: safe WSL installation
+# Unified robot simulation
 
-This ZIP supersedes robot-delivery.zip. It contains ONE complete implementation
-patch against sara/can-replacement commit
-09f45623f3accb6c4099b7b6deb9f62874909878, including the retained CM7/CM4 integration
-and the launcher corrections. Do not apply the old delivery or any review archive.
+Current entry point: `./scripts/run_robot_simulation.sh`.
+Use the checked-in repository directly. No delivery ZIP, patch installer or
+separate installation checkout is required.
 
-## 1. Preserve the existing checkout
+This is a **host-only** simulation. It compiles production CM7 application
+sources and target IPC/storage services into the FreeRTOS POSIX runtime, with
+virtual board inputs, six SIL Kit CANopen drives and simulated NOR flash.
+It does not establish hardware commissioning, physical safety, real motor
+dynamics or physical timing.
 
-The supplied installer creates a separate, independent checkout and applies the
-patch THERE. It never switches branches, stashes, resets, cleans, stages, commits,
-or overwrites files in your existing repository. It refuses an existing or nested
-destination. Conflicting patches fail without touching your original checkout.
+## 1. Dependencies
 
-**Uncommitted/staged/untracked local work stays only in the original checkout. It
-is not silently merged, copied, or tested in the new checkout.** Keep that checkout
-intact; this installation does not require deleting or reverting anything.
+Use a Linux filesystem checkout under WSL (Ubuntu 24.04/WSLg) for the
+Linux runtime. MATLAB runs independently on Windows. From the repository root:
 
-In WSL, set the first two paths to your actual repository and downloaded ZIP:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y python3 git unzip
-ORIGINAL_REPO="$HOME/path/to/GPRobotControl_Simulation"
-CORRECTED_ZIP="$HOME/Downloads/robot-delivery-corrected.zip"
-DELIVERY_DIR="$(mktemp -d "$HOME/robot-corrected-delivery.XXXXXXXX")"
-unzip "$CORRECTED_ZIP" -d "$DELIVERY_DIR"
-cd "$DELIVERY_DIR"
-sha256sum -c SHA256SUMS
-INSTALL_ROOT="$(mktemp -d "$HOME/robot-corrected.XXXXXXXX")"
-NEW_REPO="$INSTALL_ROOT/GPRobotControl_Simulation"
-python3 "$DELIVERY_DIR/install_robot_delivery.py" \
-  --repo "$ORIGINAL_REPO" --destination "$NEW_REPO"
-cd "$NEW_REPO"
-git status --short --branch
-```
-
-The installer selects the existing repository's committed local
-sara/can-replacement branch, requires the base commit in its history, creates an
-independent clone on the same branch, and runs git apply --check before applying.
-The new changes remain uncommitted and unpushed. If your committed branch has
-conflicting changes, installation refuses; do not use reset/clean/force to bypass
-that refusal. The new clone is retained for inspection and your original is safe.
-
-Use the Linux filesystem under $HOME for this checkout. The source repository's
-modified FreeRTOS dependency or other uncommitted dependencies are not copied.
-
-## 2. Dependencies (Ubuntu 24.04, WSLg, Windows MATLAB)
-
-Keep the shell variables above in this WSL terminal:
-
-```bash
+~~~bash
 sudo apt-get update
 sudo apt-get install -y build-essential cmake python3 curl unzip pkg-config \
   libgl1-mesa-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
   libxinerama-dev gcc-arm-none-eabi libnewlib-arm-none-eabi
 git submodule update --init --recursive
+cmake --version
+~~~
+
+CMake 3.28 or newer is required. Reuse existing dependencies. The host build
+expects `../FreeRTOS-Kernel`; if absent, install the previously used version:
+
+~~~bash
 git clone --depth 1 --branch V11.1.0 \
-  https://github.com/FreeRTOS/FreeRTOS-Kernel.git "$INSTALL_ROOT/FreeRTOS-Kernel"
-mkdir "$INSTALL_ROOT/tools"
-curl -fL https://github.com/vectorgrp/sil-kit/releases/download/v5.0.7/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc.zip \
-  -o "$INSTALL_ROOT/tools/silkit.zip"
-unzip -q "$INSTALL_ROOT/tools/silkit.zip" -d "$INSTALL_ROOT/tools"
-export SILKIT_ROOT="$INSTALL_ROOT/tools/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc/SilKit"
-curl -fL https://github.com/renode/renode/releases/download/v1.17.0/renode-1.17.0.linux-portable.tar.gz \
-  -o "$INSTALL_ROOT/tools/renode.tar.gz"
-tar -xzf "$INSTALL_ROOT/tools/renode.tar.gz" -C "$INSTALL_ROOT/tools"
-export PATH="$INSTALL_ROOT/tools/renode_1.17.0-portable:$PATH"
-export BUILD_DIR="$NEW_REPO/build/robot-simulation"
-```
+  https://github.com/FreeRTOS/FreeRTOS-Kernel.git ../FreeRTOS-Kernel
+~~~
 
-CMake must be 3.28 or newer. If you already have a working SIL Kit/Renode install,
-export its paths instead of downloading another copy. No installer step overwrites
-your existing SDK or existing FreeRTOS checkout.
+Install or reuse SIL Kit 5.0.7 for Ubuntu 24.04 x86_64 and point
+`SILKIT_ROOT` to the SDK directory containing `bin/sil-kit-registry`.
+For the full verification gate, install Renode 1.17.0 and make `renode`
+available on PATH, along with ARM GNU GCC/newlib. Obtain release packages from
+[SIL Kit releases](https://github.com/vectorgrp/sil-kit/releases/tag/v5.0.7)
+and [Renode releases](https://github.com/renode/renode/releases/tag/v1.17.0).
 
-MATLAB stays independent by default, as requested. Open your existing Windows
-MATLAB project and run its visualizer as you already do. Its model/helpers are
-not replaced, and the WSL launcher does not start or close that session.
+~~~bash
+export SILKIT_ROOT="$HOME/silkit_test/SilKit-5.0.7-ubuntu-24.04-x86_64-gcc/SilKit"
+test -x "$SILKIT_ROOT/bin/sil-kit-registry"
+~~~
 
-Only if you choose optional `--matlab` autostart, check Windows interop:
+Adjust the path for your existing SDK. Do not overwrite a working dependency
+checkout.
 
-```bash
-command -v wslpath powershell.exe taskkill.exe
-```
+## 2. Interactive simulation
 
-The optional helper discovers matlab.exe on PATH or under
-/mnt/*/Program Files/MATLAB/R*. To select a version, set its WSL path:
+Open Windows MATLAB manually and run your own visualizer or
+[can_robot_visualizer.m](../MATLAB/can_robot_visualizer.m). Then run:
 
-```bash
-export MATLAB_EXE='/mnt/c/Program Files/MATLAB/R2025b/bin/matlab.exe'
-export MATLAB_STARTUP_TIMEOUT=120
-```
-
-The optional helper runs the repository visualizer with its existing model/helper
-requirements unchanged. Your independent MATLAB visualizer need not use this
-helper. Missing licensing/toolboxes/models, occupied UDP 5005, graphics exceptions,
-PowerShell failures and timeouts abort `--matlab` with logs rather than pretending
-startup succeeded. It starts a dedicated process and never attaches to or clears
-an existing MATLAB session.
-
-Set MATLAB_IP to your Windows host if the WSL default-route gateway is unsuitable
-(for mirrored networking it may be 127.0.0.1). Allow MATLAB inbound UDP 5005 in the
-Windows firewall. Automatic startup does not modify firewall rules.
-
-## 3. Automated verification (nonzero force and real replay)
-
-Close other simulation instances and sender GUIs first, then run:
-
-```bash
-./scripts/run_robot_simulation.sh --verify --output "$INSTALL_ROOT/verification"
-```
-
---verify configures and builds ALL targets, checks that the required integration,
-launcher/MATLAB/installer contracts and five Renode regressions are registered,
-runs EVERY registered CTest without exclusions, and runs the complete P05
-acceptance runner (mutations, ARM builds, evidence gates). Missing dependencies,
-missing required tests, failed tests and NOT RUN checks cannot produce PASS.
-The output directory must not already exist and must be outside the source tree.
-Results, exact commands and raw logs are retained there. Native Windows MATLAB
-rendering is not claimed by this software gate: it exercises MATLAB supervision
-contracts and actual UDP telemetry; the native readiness handshake runs only with optional `--matlab` below.
-
-Known legacy cloud failures remain enabled and cause --verify to exit nonzero.
-They are recorded in VERIFICATION.md. Read summary.json and logs; do not treat a
-failed verification as accepted. Do not suppress tests to turn the result green.
-
-## 4. Optional startup SMOKE ONLY
-
-```bash
-./scripts/run_robot_simulation.sh --headless --duration 15
-```
-
-This starts a zero-wrench source and checks participant startup/liveness only.
-It does not teach, apply force, validate, replay, check MATLAB graphics or claim
-end-to-end acceptance. --verify and --headless are deliberately incompatible.
-
-## 5. Normal interactive run with your independent MATLAB project
-
-Open Windows MATLAB and run your own visualizer independently, as usual. Confirm
-WSLg is available for the Linux operator/F/T windows:
-
-```bash
-printf 'WSLg DISPLAY=%s\n' "$DISPLAY"
+~~~bash
 ./scripts/run_robot_simulation.sh
-```
+~~~
 
-No additional MATLAB instance is started. The launcher starts registry, six
-motors, production CM7/CM4 runtime, operator panel, virtual F/T GUI and CAN monitor.
-Watch your existing MATLAB visualizer follow actual joint feedback. Wait for
-IDLE, select LINE, apply/release force, record distinct settled points,
-validate/preview, run production, and exercise pause/resume. E-stop remains
-latched: restart the whole simulation for a new simulated authorization session.
+The launcher selects `robot_simulation`, starts the SIL Kit registry, six
+virtual drives, production-source Supervisor runtime, operator panel, virtual
+F/T GUI and passive CAN monitor. MATLAB receives UDP telemetry on port 5005.
+If the detected Windows host IP is unsuitable, override `MATLAB_IP` with
+the actual Windows destination IP; allow UDP 5005 through Windows Firewall.
+For mirrored networking, localhost may be appropriate.
 
-Ctrl-C stops owned simulation participants; your independently opened MATLAB
-session remains alone. Logs are under $BUILD_DIR/logs/virtual-ft.
+The launcher never launches or closes MATLAB. `--no-matlab` explicitly
+selects the default behavior; `--matlab` is rejected.
 
-Optional supervised WSL autostart (not needed for your normal MATLAB workflow):
+In the virtual operator panel, wait for IDLE, select LINE, apply/release
+virtual force, record distinct settled points, validate/preview and replay.
+Pause/resume and fault behavior can be exercised in simulation. E-stop remains
+latched; restart the simulation for a new simulated authorization session.
+Ctrl-C stops owned simulation participants, not your independent MATLAB session.
 
-```bash
-./scripts/run_robot_simulation.sh --matlab
-```
+Use `--no-build` only when the existing binaries match the source you intend
+to test. The default build directory is `build/robot-simulation`; the default
+interactive logs are under `build/robot-simulation/logs/virtual-ft/`.
+`BUILD_DIR` and `SIMULATION_LOG_DIR` override those base locations.
 
-This option waits for UDP binding and successful figure creation before starting
-simulation participants. It gets a unique windows-matlab-* log directory with
-powershell.log, matlab.log and readiness/error markers. Startup failure aborts
-rather than silently falling back. Closing its owned visualizer ends that
-simulation session. Ctrl-C first requests graceful closure of its dedicated
-MATLAB instance; if necessary, cleanup targets only the PID obtained from its own
-Windows Start-Process, never taskkill /IM matlab.exe. `--no-matlab` explicitly
-selects the default independent/manual behavior.
+## 3. Startup smoke test
 
-The physical firmware and motion-denial boundary remain unchanged. Nothing is
-committed or pushed by these commands.
+~~~bash
+./scripts/run_robot_simulation.sh --headless --duration 15
+~~~
+
+This checks zero-wrench startup and participant liveness only, without GUI or
+MATLAB rendering. It does not verify teaching, trajectory replay, timing or
+end-to-end acceptance.
+
+## 4. Full software verification
+
+Close other simulation instances and virtual F/T senders first. Choose a new
+output directory outside the repository:
+
+~~~bash
+./scripts/run_robot_simulation.sh --verify \
+  --output "$HOME/robot-verification-$(date +%Y%m%d-%H%M%S)"
+~~~
+
+The verifier configures/builds all targets, checks the required CTest
+registrations, runs the complete registered suite, and runs the independent
+P05 acceptance runner (including mutation checks, ARM builds and evidence
+gates). Missing dependencies, missing tests, failed checks and NOT RUN
+conditions must not be reported as PASS. The output directory must not
+already exist and must be outside the source checkout.
+
+Inspect `summary.json` and the retained logs. Do not suppress failing legacy
+tests to obtain a passing result. The gate exercises UDP telemetry and MATLAB
+helper contracts, not native Windows MATLAB rendering. `--verify` and
+`--headless` are mutually exclusive.
+
+## 5. Source and historical boundaries
+
+The unified composition is defined in
+[robot_simulation.cmake](../Simulation/Robot/robot_simulation.cmake).
+The older `supervisor_silkit_sim` executable and associated host regressions
+remain available; see [Simulation README](../Simulation/README.md).
+They are not the default production-source simulation.
+
+The original ZIP-based installation guide is preserved in Git history at
+commit `44476c1`. Its optional MATLAB autostart instructions no longer apply
+to the unified launcher. Do not rerun historical installers against this
+checkout. For STM32 builds and physical commissioning limitations, see
+[Firmware README](../Firmware/README.md).

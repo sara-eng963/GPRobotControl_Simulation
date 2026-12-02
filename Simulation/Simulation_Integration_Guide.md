@@ -1,6 +1,8 @@
 # SIL Kit Supervisor + HMI integration
 
-This is the active PC integration on `sara/can-replacement`.
+This guide documents the retained legacy `supervisor_silkit_sim` regression
+path. For the default production-source simulation, use the
+[unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md).
 
 ## Data path
 

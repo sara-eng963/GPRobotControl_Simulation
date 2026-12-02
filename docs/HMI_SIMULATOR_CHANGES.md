@@ -2,6 +2,10 @@
 
 Date: 2026-10-14
 
+**Historical change record.** The behavior and test results below refer to the
+recorded host revision, not the current production Supervisor. See the
+[unified simulation guide](UNIFIED_ROBOT_SIMULATION.md) for current operation.
+
 ## Operator behavior
 
 - Replace incremental teaching speed controls with Low, Medium, High presets.

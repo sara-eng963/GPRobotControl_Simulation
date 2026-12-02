@@ -1,6 +1,19 @@
 # SIL Kit CANopen / AVATAR simulation
 
-The canonical PC controller simulation is:
+## Current unified runtime
+
+Use `./scripts/run_robot_simulation.sh` from the repository root. This selects
+`robot_simulation`, which compiles the production-source CM7 Supervisor, CANopen
+and state machine with target IPC/storage services and host adapters. See the
+[unified simulation guide](../docs/UNIFIED_ROBOT_SIMULATION.md) for the current
+setup, manual Windows MATLAB workflow and verification.
+
+## Legacy host simulation and regressions
+
+The instructions below describe the retained older host target, not the default
+unified runtime. Keep these for regression and protocol testing.
+
+The legacy PC controller simulation is:
 
 ```
 Simulation/supervisor_silkit_main.c
@@ -180,7 +193,7 @@ and branch `sara/can-system-integration`.
 
 ## One-command interactive virtual F/T hand-guiding (Stage 4F2B)
 
-The same canonical full-simulation launcher can run the virtual F/T GUI
+The legacy full-simulation launcher can run the virtual F/T GUI
 instead of the Cartesian-pose teaching simulator:
 
 ```bash

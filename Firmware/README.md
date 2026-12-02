@@ -11,10 +11,9 @@ Physical F/T sensing, CM4 flash storage, final pins, CAN electrical/drive
 commissioning and hardware safety validation remain incomplete. No default
 board or storage supplier fabricates readiness.
 
-See [executed migration results](MIGRATION_STATUS.md) for build/test evidence.
-See [CM7/desktop behavior agreement](STATE_MACHINE_ALIGNMENT.md) for the current
-StateMachine/Teaching/HMI comparison, stop-service API, regression evidence and
-hardware verification limits.
+See [historical engineering records](History/README.md) for migration and
+acceptance evidence, including the [CM7/desktop behavior comparison](STATE_MACHINE_ALIGNMENT.md).
+These reports describe their recorded revisions, not new verification of this checkout.
 
 ## Authoritative structure
 
@@ -32,8 +31,10 @@ CM7 never calls flash storage in its control loop; unused M4 operations are
 discarded from its ELF. The 25 portable ControlCore/ServoDrive/HandGuiding C
 units are Eclipse-linked to the repository implementation. Forwarding headers
 preserve include paths without another editable definition.
-The root host API remains unchanged. Firmware-specific renamed Supervisor and
+The root host API remains separate. Firmware-specific Supervisor, CANopen and
 Intercore variants stay in the target tree; do not stage host copies over them.
+The unified host simulation compiles these target application sources using
+host adapters; see [its build composition](../Simulation/Robot/robot_simulation.cmake).
 
 ## Build locally
 

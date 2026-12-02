@@ -1,73 +1,103 @@
 # Robot control firmware and simulation
 
-STM32H745ZIT6 dual-core firmware, FreeRTOS POSIX simulation, six virtual
-CANopen motor nodes, SIL Kit 5.0.7, trajectory/storage tests, and hand-guiding
-tools live in this repository.
+Six-axis robot control software with CANopen / CiA-402 AVATAR M drives,
+kinematics and trajectory planning, F/T-based hand-guiding, trajectory
+storage and an operator HMI. The repository contains STM32H745 dual-core
+firmware and a PC simulation using FreeRTOS POSIX and SIL Kit.
 
-The authoritative target project is [Firmware/STM32H745](Firmware/STM32H745).
-See [firmware build instructions and ownership](Firmware/README.md).
-The firmware is software-build-ready; physical commissioning and robot motion
-authorization remain incomplete.
+**Status:** software integration and simulation are not physical commissioning
+or authorization for robot motion. See [firmware status](Firmware/README.md).
 
-## Unified simulation
+## Start here
 
-Run `./scripts/run_robot_simulation.sh` for the live production CM7 Supervisor,
-CM4 QSPI storage/playback services, SIL Kit six-motor network, HMI and virtual F/T
-GUI. MATLAB receives UDP telemetry; run your Windows MATLAB project independently.
-Optional `--matlab` enables supervised WSL autostart without affecting manual use.
-Use `--verify` for integration/regression gates; `--headless` is a zero-force
-startup smoke test only. See the
-[implementation boundary and exact WSL verification commands](docs/UNIFIED_ROBOT_SIMULATION.md).
-
-## Host build and regressions
-
-Install CMake 3.28+, C/C++ compilers and the raylib Linux development dependencies.
-The POSIX FreeRTOS kernel must be available at ../FreeRTOS-Kernel.
-For SIL Kit, set SILKIT_ROOT to the installed 5.0.7 SilKit directory.
+Run the current unified simulation from the repository root:
 
 ~~~bash
+./scripts/run_robot_simulation.sh
+~~~
+
+This launches the host-only production-source CM7 Supervisor and CM4
+storage/playback services, six virtual CANopen drives, operator panel,
+virtual F/T GUI and passive CAN monitor. Open
+[can_robot_visualizer.m](MATLAB/can_robot_visualizer.m) manually in Windows
+MATLAB for UDP visualization. The unified launcher does not start or close
+MATLAB; `--matlab` is disabled.
+
+For setup, smoke tests, verification, logs and troubleshooting, see the
+[unified simulation guide](docs/UNIFIED_ROBOT_SIMULATION.md).
+
+## Source ownership
+
+| Directory | Responsibility |
+| --- | --- |
+| [ControlCore](ControlCore) | Robot configuration, kinematics, math, trajectory generation and execution buffers |
+| [CANComm](CANComm) | Host CANopen stack, transport interfaces and SIL Kit backend |
+| [ServoDrive](ServoDrive) | AVATAR M / CiA-402 protocol and joint-drive adapters |
+| [StateMachine](StateMachine) | Host state machine and Supervisor implementation |
+| [HandGuiding](HandGuiding) | F/T transport and processing, admittance and command gating |
+| [Intercore](Intercore) | Host IPC, validation and trajectory storage/streaming services |
+| [Firmware/STM32H745](Firmware/STM32H745) | Authoritative STM32 target: CM7 application, CM4 services, shared target IPC, board and vendor code |
+| [Simulation](Simulation) | Unified host runtime, legacy host regressions, virtual drives, F/T and storage models, Renode |
+| [HMI](HMI) / [MATLAB](MATLAB) | Operator applications and visualization |
+| [scripts](scripts) / [Firmware/Tests](Firmware/Tests) | Launchers, analysis, builds and regression tools |
+
+The unified `robot_simulation` target builds production CM7 Supervisor,
+CANopen and state sources together with target IPC/storage services and
+host-specific adapters. The older `supervisor_silkit_sim` target and root
+host implementations still serve regression paths. They are not interchangeable
+with the production variants. Do not copy one implementation over the other.
+Portable math, drive and guidance sources are linked into STM32 via CubeIDE
+resources; forwarding headers are not independent implementations.
+See [firmware source ownership](Firmware/README.md).
+
+## Build and test
+
+Host prerequisites: CMake 3.28+, C/C++ compilers, raylib Linux development
+dependencies, initialized Git submodules and the POSIX FreeRTOS kernel
+at `../FreeRTOS-Kernel`. Use SIL Kit 5.0.7 for network simulation.
+
+~~~bash
+git submodule update --init --recursive
 cmake -S . -B build/host -DENABLE_SILKIT=ON -DSILKIT_ROOT=/path/to/SilKit
 cmake --build build/host -j8
 ctest --test-dir build/host --output-on-failure -j4
 ~~~
 
-Set ENABLE_SILKIT=OFF for portable tests without SIL Kit. Renode QSPI tests
-register automatically when Renode and the ARM toolchain are installed.
-Simulation tests do not establish physical safety or hardware timing.
-Host APIs retain their existing names; the target APIs are isolated inside
-Firmware/STM32H745. Host code does not depend on STM32 HAL headers.
+Use `ENABLE_SILKIT=OFF` for host tests that do not require SIL Kit. Renode
+QSPI regressions register when Renode and the ARM toolchain are available.
 
-## Tools and records
+STM32 builds and integration checks (ARM GNU GCC/newlib required):
 
-- [Simulation](Simulation): virtual drives, F/T interfaces, storage and Renode.
-- [HandGuiding](HandGuiding): sensor processing, admittance and command gating.
-- [scripts](scripts): host simulation, analysis and regression runners.
-- [Firmware/Tests](Firmware/Tests): current target builds and acceptance checks.
-- [Historical firmware tools](Firmware/Tests/historical/README.md): superseded
-  II-package staging workflow; do not run against the ZIT6 project.
-- [Previous local migration README](Firmware/History/README_migration_v4.md)
-  and [W25Q FIFO notes](Firmware/History/README_w25q_fifo_fix.md):
-  preserved reference material; current build instructions are above.
+~~~bash
+python3 Firmware/Tests/build_stm32.py --core CM7
+python3 Firmware/Tests/build_stm32.py --core CM4
+python3 Firmware/Tests/check_firmware_integration.py
+~~~
 
-Historical archives are kept outside the repository in `~/GP_Workspace_Archive/`.
-Current builds use the checked-in source tree without patch installers.
+See [firmware build instructions](Firmware/README.md) before using CubeIDE
+or regenerating CubeMX files.
 
-## Runtime configuration
+## Configuration and generated outputs
 
-Hand-guiding settings use `HAND_GUIDING_*`; simulation storage/fault selection
-uses `SIM_STORAGE_BACKEND` and `SIM_FLASH_TEST_MODE`. Host timing recording uses
-`HOST_TIMING_CSV`. Launchers, tests and module guides use these names throughout.
-External launch scripts must adopt the current names; no legacy aliases are
-provided. Binary IPC, trajectory, storage and F/T protocol formats are unchanged.
+- `HAND_GUIDING_*`: hand-guiding settings.
+- `SIM_STORAGE_BACKEND`, `SIM_FLASH_TEST_MODE`: simulation storage/fault selection.
+- `HOST_TIMING_CSV`: host timing recording.
+- `BUILD_DIR`, `SIMULATION_LOG_DIR`, `TIMING_RESULTS_DIR`: build, log and benchmark locations.
 
-## Generated outputs
+Use ignored build directories or out-of-tree builds. Run standalone tests
+from a build or temporary directory. Keep generated storage images, logs,
+CSV files and review bundles out of tracked source. Current builds use the
+checked-in tree, not historical patch installers.
 
-Use an out-of-tree CMake build, or an ignored `build/` or root `build-*`
-directory. CTest writes storage images and CSVs in the build tree. The full
-simulation launcher writes logs to `$BUILD_DIR/logs` (override with
-`SIMULATION_LOG_DIR`); timing benchmarks use `$BUILD_DIR/timing-benchmark`
-(override with `TIMING_RESULTS_DIR`). Run standalone test executables from a
-build or temporary directory because some use relative output filenames.
+## Documentation and evidence
 
-See [prefetch ownership and tests](Simulation/Storage/PREFETCH_README.md) and
-[W25Q512JV storage tests](Simulation/Renode/Storage/W25Q512JV_README.md).
+- [Unified simulation](docs/UNIFIED_ROBOT_SIMULATION.md)
+- [Firmware build, ownership and safety boundary](Firmware/README.md)
+- [Simulation and legacy regression paths](Simulation/README.md)
+- [Memory benchmarking](docs/MEMORY_BENCHMARK.md)
+- [Trajectory prefetch](Simulation/Storage/PREFETCH_README.md)
+- [W25Q512JV storage](Simulation/Renode/Storage/W25Q512JV_README.md)
+- [Historical milestone reports and tools](Firmware/History/README.md)
+
+Historical review ZIPs and patches removed during cleanup remain recoverable
+from Git history; they are not required for current builds.
