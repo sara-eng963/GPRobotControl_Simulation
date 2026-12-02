@@ -104,8 +104,8 @@ gates). Missing dependencies, missing tests, failed checks and NOT RUN
 conditions must not be reported as PASS. The output directory must not
 already exist and must be outside the source checkout.
 
-Inspect `summary.json` and the retained logs. Do not suppress failing legacy
-tests to obtain a passing result. The gate exercises UDP telemetry and MATLAB
+Inspect `summary.json` and the retained logs. Do not suppress failing tests
+or retry until a pass to conceal intermittent failures. The gate exercises UDP telemetry and MATLAB
 helper contracts, not native Windows MATLAB rendering. `--verify` and
 `--headless` are mutually exclusive.
 
@@ -113,9 +113,10 @@ helper contracts, not native Windows MATLAB rendering. `--verify` and
 
 The unified composition is defined in
 [robot_simulation.cmake](../Simulation/Robot/robot_simulation.cmake).
-The older `supervisor_silkit_sim` executable and associated host regressions
-remain available; see [Simulation README](../Simulation/README.md).
-They are not the default production-source simulation.
+The older `supervisor_silkit_sim` executable is retired. The retained
+behavioral coverage runs against the production-source runtime; native
+protocol and independent SIL Kit fixtures are registered in root CTest.
+See [Simulation README](../Simulation/README.md) for the test entrypoints.
 
 The original ZIP-based installation guide is preserved in Git history at
 commit `44476c1`. Its optional MATLAB autostart instructions no longer apply

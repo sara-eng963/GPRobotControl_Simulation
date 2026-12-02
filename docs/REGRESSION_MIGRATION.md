@@ -492,3 +492,13 @@ four redundant standalone CMake entrypoints. All fixture sources, assertions,
 root targets, strict registrations and runtime composition remain unchanged.
 Use root CMake/CTest for native protocol and SIL Kit regression tests.
 Targeted verification after removal is pending.
+
+Local C08.3 evidence at 153695b: build PASS; all eight selected tests PASS
+(1.15 s), git diff --check PASS and clean git status. C08 is complete.
+
+## C09.1 — current documentation
+
+Reduce the source-ownership and simulation guides to current responsibilities,
+entrypoints and limitations. Preserve their full prior contents at 153695b.
+Correct the unified guide's stale claim that the retired legacy runtime remains
+available. No source code, build configuration or test behavior changed.
