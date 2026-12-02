@@ -47,6 +47,7 @@ static PathProgressFitStatus fit_internal(const RobotConfig *robot,
     *report=(PathProgressFitReport){0};
     if (!robot || !g || !w || !w->nodes || !w->q_nodes ||
         !w->coefficients || !w->work || !w->refine || !w->ik ||
+        robot->identity.dof!=ROBOT_DOF ||
         !isfinite(g->length) || g->length<=0.0) return PATH_PROGRESS_FIT_INVALID;
     for (size_t j=0;j<ROBOT_DOF;++j)
         if (!isfinite(robot->limits.qMin[j]) || !isfinite(robot->limits.qMax[j]) ||
@@ -91,6 +92,12 @@ static PathProgressFitStatus fit_internal(const RobotConfig *robot,
         for (size_t i=0;i<n-1;++i) {
             const real_t h=w->nodes[i+1]-w->nodes[i];
             bool bad=!hull_ok(robot,&w->coefficients[i],h,&w->q_nodes[i+1]);
+            /* Bound the actual spatial IK node step as well as the finer
+             * interpolated checks. Interior subdivision must not conceal
+             * a large adjacent-node change. */
+            for (size_t j=0;j<ROBOT_DOF;++j)
+                if (fabs(w->q_nodes[i+1].q[j]-w->q_nodes[i].q[j])>
+                    PATH_PROGRESS_STEP_TOLERANCE) bad=true;
             JointVector last=w->q_nodes[i];
             for (unsigned k=0;k<=8;++k) {
                 const real_t s=k==8?w->nodes[i+1]:w->nodes[i]+h*k/8;

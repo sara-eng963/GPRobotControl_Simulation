@@ -60,6 +60,50 @@ int main(void)
     bad=seed; bad.q[0]=NAN;
     CHECK(path_progress_fit(&robot,&g,bad,true,NULL,&ws,&report)==PATH_PROGRESS_FIT_INVALID);
     puts("Capacity, inherited-start and nonfinite rejection: PASS");
+
+    /* Short translation with substantial tool-axis rotation: the initial
+     * three intervals cannot keep a 0.4 rad wrist change below 0.1 rad per
+     * node. Exercise real midpoint refinement and capacity failure. */
+    Quat qb=rotm_to_quat(mat3_mul(mat4_rotation(start),eul_zyx(.4,0,0)));
+    b=vec3_add(a,(Vec3){{.001,0,0}});
+    CHECK(path_progress_geometry_line(a,b,qa,qb,&g));
+    ws.capacity=4;
+    CHECK(path_progress_fit(&robot,&g,seed,true,NULL,&ws,&report)==PATH_PROGRESS_FIT_CAPACITY);
+    CHECK(report.node_count==0);
+    ws.capacity=CAPACITY;
+    status=path_progress_fit(&robot,&g,seed,true,NULL,&ws,&report);
+    printf("Refinement case: status=%d nodes=%zu passes=%u FK=%.3g m / %.3g rad\n",
+           (int)status,report.node_count,report.refinement_passes,
+           report.max_position_error,report.max_rotation_error);
+    CHECK(status==PATH_PROGRESS_FIT_OK);
+    CHECK(report.refinement_passes>0 && report.node_count>4);
+    CHECK(nodes[0]==0 && nodes[report.node_count-1]==1);
+    for(size_t i=1;i<report.node_count;++i) {
+        CHECK(nodes[i]>nodes[i-1]);
+        for(size_t j=0;j<ROBOT_DOF;++j)
+            CHECK(fabs(qnodes[i].q[j]-qnodes[i-1].q[j])<=PATH_PROGRESS_STEP_TOLERANCE);
+    }
+    puts("Adaptive refinement and capacity exhaustion: PASS");
+
+    /* Change the supplied DH dimensions, not the planner. This is a
+     * synthetic alternate geometry, not a claim about robot_ver2. */
+    for(size_t j=0;j<ROBOT_DOF;++j) {
+        robot.kinematics.a[j]*=1.2;
+        robot.kinematics.d[j]*=1.2;
+    }
+    control_fk(&robot,seed.q,start.m);
+    Vec3 scaled_start=mat4_translation(start);
+    CHECK(vec3_norm(vec3_sub(scaled_start,a))>.01);
+    qa=rotm_to_quat(mat4_rotation(start));
+    b=vec3_add(scaled_start,(Vec3){{.025,0,0}});
+    CHECK(path_progress_geometry_line(scaled_start,b,qa,qa,&g));
+    CHECK(path_progress_fit(&robot,&g,seed,true,NULL,&ws,&report)==PATH_PROGRESS_FIT_OK);
+    CHECK(report.node_count>=4);
+    CHECK(report.max_position_error<=PATH_PROGRESS_POSITION_TOLERANCE);
+    CHECK(report.max_rotation_error<=PATH_PROGRESS_ROTATION_TOLERANCE);
+    robot.identity.dof=5;
+    CHECK(path_progress_fit(&robot,&g,seed,true,NULL,&ws,&report)==PATH_PROGRESS_FIT_INVALID);
+    puts("Alternate DH configuration and invalid axis count: PASS");
     puts("V03.3 SPATIAL FIT: PASS");
     return EXIT_SUCCESS;
 }

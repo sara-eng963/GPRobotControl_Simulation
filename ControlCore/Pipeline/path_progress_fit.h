@@ -60,7 +60,8 @@ typedef struct {
 /* Fit an exact Cartesian segment. On failure discard all workspace output.
  * If inherit_start, the supplied seed is the exact first joint node and
  * must satisfy FK and joint limits. Successful fit checks spatial knots,
- * seven interior points per interval and the whole position-limit hull.
+ * adjacent IK node steps, seven interior points per interval and the
+ * whole position-limit hull.
  * Timed sample/velocity checks are separate, before production execution. */
 PathProgressFitStatus path_progress_fit(const RobotConfig *robot,
     const PathProgressGeometry *geometry, JointVector seed, bool inherit_start,
