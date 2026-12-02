@@ -37,6 +37,7 @@ add_library(
     Execution/trajectory_buffer.c
 
     Pipeline/path_progress_fit.c
+    Pipeline/path_progress_program.c
     Pipeline/single_segment_line.c
     Pipeline/single_segment_line_stream.c
     Pipeline/single_segment_circular.c
@@ -93,6 +94,10 @@ add_test(NAME path_progress_fit_test COMMAND path_progress_fit_test)
 add_executable(path_progress_segment_test Tests/path_progress_segment_test.c)
 target_link_libraries(path_progress_segment_test PRIVATE control_core m)
 add_test(NAME path_progress_segment_test COMMAND path_progress_segment_test)
+
+add_executable(path_progress_program_test Tests/path_progress_program_test.c)
+target_link_libraries(path_progress_program_test PRIVATE control_core m)
+add_test(NAME path_progress_program_test COMMAND path_progress_program_test)
 
 add_executable(
     single_segment_line_test
