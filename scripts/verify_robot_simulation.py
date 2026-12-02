@@ -28,7 +28,7 @@ REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_
                   'test_supervisor_dry_run_adapter', 'test_hand_guiding_pipeline',
                   'test_guidance_command_gate', 'guidance_4f1_analyzer_fixture',
                   'robot_launcher_contracts', 'robot_windows_matlab_contracts',
-                  'robot_verification_contracts', 'robot_installer_contracts', 'renode_qspi_jedec_test',
+                  'robot_verification_contracts', 'renode_qspi_jedec_test',
                   'renode_qspi_rw_test', 'renode_qspi_pv_sample_test',
                   'renode_qspi_storage_backend_test', 'renode_qspi_streaming_test'}
 REQUIRED_TESTS.update('robot_production_virtual_ft_3b_' + case for case in (

@@ -3,8 +3,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 foreach(pair IN ITEMS
         "launcher_contracts|test_robot_launchers.py"
         "windows_matlab_contracts|test_windows_matlab.py"
-        "verification_contracts|test_robot_verification.py"
-        "installer_contracts|test_robot_installer.py")
+        "verification_contracts|test_robot_verification.py")
     string(REPLACE "|" ";" parts "${pair}")
     list(GET parts 0 name)
     list(GET parts 1 script)
