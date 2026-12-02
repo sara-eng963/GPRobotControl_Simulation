@@ -389,6 +389,15 @@ existing baseline ancestry check and all acceptance stages unchanged.
 No firmware, controller policy, test assertions or build targets were
 removed. Full verification must be rerun; no new PASS is claimed.
 
+## C03.8 — migration audit
+
+The full verification after C03.7 compiled successfully, passed 100/101
+CTest registrations and passed every P05 acceptance stage. The remaining
+legacy recovery failure reproduced in isolation. See the
+[regression migration audit](REGRESSION_MIGRATION.md) for the exact
+coverage map, failure analysis, intentional restart-policy distinction and
+migration order. The overall full gate is not a pass; no test was removed.
+
 ## Application inventory (historical baseline)
 
 Paths below are relative to the named Application tree and also identify the
