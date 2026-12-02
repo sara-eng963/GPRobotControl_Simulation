@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -134,6 +135,9 @@ static bool receive_id_with_timeout(
 
 int main()
 {
+    const char *registry_uri = std::getenv("SILKIT_REGISTRY_URI");
+    if (registry_uri == nullptr || registry_uri[0] == '\0')
+        registry_uri = "silkit://localhost:8500";
     AvatarMSilKitNode motor{};
 
     AvatarMSilKitNodeConfig motor_config{};
@@ -141,7 +145,7 @@ int main()
     motor_config.participant_name = "AvatarMotor1";
     motor_config.controller_name = "MotorCAN1";
     motor_config.network_name = "CAN1";
-    motor_config.registry_uri = "silkit://localhost:8500";
+    motor_config.registry_uri = registry_uri;
     motor_config.bitrate = 1000000U;
 
     CHECK(
@@ -185,7 +189,7 @@ int main()
     controller_config.participant_name = "RobotControllerIntegrationTest";
     controller_config.controller_name = "RobotCAN";
     controller_config.network_name = "CAN1";
-    controller_config.registry_uri = "silkit://localhost:8500";
+    controller_config.registry_uri = registry_uri;
     controller_config.bitrate = 1000000U;
 
     CHECK(

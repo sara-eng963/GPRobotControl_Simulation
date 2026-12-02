@@ -275,6 +275,11 @@ target_include_directories(avatar_drives PUBLIC
 )
 target_link_libraries(avatar_drives PUBLIC m)
 
+# One virtual actuator model shared by native and SIL Kit host tests.
+add_library(avatar_m_node_model STATIC ServoDrive/AvatarM/Sim/avatar_m_node_sim.c)
+target_compile_features(avatar_m_node_model PUBLIC c_std_11)
+target_link_libraries(avatar_m_node_model PUBLIC avatar_drives)
+
 # Authoritative CANopen coordinator; portable leaf protocol helpers are shared.
 add_library(canopen_stack STATIC ${ROBOT_CAN_SOURCES})
 target_compile_features(canopen_stack PUBLIC c_std_11)
@@ -374,10 +379,9 @@ target_link_libraries(avatar_m_drive_test PRIVATE avatar_drives canopen_stack)
 add_test(NAME avatar_m_drive_test COMMAND avatar_m_drive_test)
 
 add_executable(avatar_m_node_sim_test
-    ServoDrive/AvatarM/Sim/test_avatar_m_node_sim.c
-    ServoDrive/AvatarM/Sim/avatar_m_node_sim.c)
+    ServoDrive/AvatarM/Sim/test_avatar_m_node_sim.c)
 target_compile_features(avatar_m_node_sim_test PRIVATE c_std_11)
-target_link_libraries(avatar_m_node_sim_test PRIVATE avatar_drives)
+target_link_libraries(avatar_m_node_sim_test PRIVATE avatar_m_node_model)
 add_test(NAME avatar_m_node_sim_test COMMAND avatar_m_node_sim_test)
 
 add_executable(canopen_master_test
@@ -407,6 +411,7 @@ if(ENABLE_SILKIT)
     )
     target_compile_features(silkit_can_backend_test PRIVATE cxx_std_17)
     target_link_libraries(silkit_can_backend_test PRIVATE silkit_can_backend)
+    add_silkit_registry_test(silkit_can_backend_test)
 
     add_executable(silkit_smoke_test
         CANComm/Tests/test_silkit_smoke.cpp
@@ -415,6 +420,7 @@ if(ENABLE_SILKIT)
         SilKit::SilKit
         Threads::Threads
     )
+    add_test(NAME silkit_smoke_test COMMAND silkit_smoke_test)
 endif()
 
 # Retain all external-memory test targets as defined in their separate file.

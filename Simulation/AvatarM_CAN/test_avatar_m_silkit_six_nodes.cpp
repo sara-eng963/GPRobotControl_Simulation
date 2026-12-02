@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -15,7 +16,6 @@ namespace
 constexpr std::size_t kNodeCount = 6U;
 constexpr uint32_t kBitrate = 1000000U;
 constexpr const char *kNetworkName = "CAN1";
-constexpr const char *kRegistryUri = "silkit://localhost:8500";
 
 static int failures = 0;
 
@@ -273,6 +273,9 @@ bool receive_all_heartbeats(
 
 int main()
 {
+    const char *registry_uri = std::getenv("SILKIT_REGISTRY_URI");
+    if (registry_uri == nullptr || registry_uri[0] == '\0')
+        registry_uri = "silkit://localhost:8500";
     /*
      * Test fixtures only. These are not claimed as AVATAR power-on defaults.
      * Distinct values make cross-node mix-ups visible.
@@ -326,7 +329,7 @@ int main()
         config.participant_name = kParticipantNames[i];
         config.controller_name = kControllerNames[i];
         config.network_name = kNetworkName;
-        config.registry_uri = kRegistryUri;
+        config.registry_uri = registry_uri;
         config.bitrate = kBitrate;
 
         const bool created =
@@ -379,7 +382,7 @@ int main()
     controller_config.participant_name = "RobotControllerSixNodeTest";
     controller_config.controller_name = "RobotCAN";
     controller_config.network_name = kNetworkName;
-    controller_config.registry_uri = kRegistryUri;
+    controller_config.registry_uri = registry_uri;
     controller_config.bitrate = kBitrate;
 
     CHECK(

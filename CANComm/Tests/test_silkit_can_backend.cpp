@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -10,6 +11,9 @@ using namespace std::chrono_literals;
 
 int main()
 {
+    const char *registry_uri = std::getenv("SILKIT_REGISTRY_URI");
+    if (registry_uri == nullptr || registry_uri[0] == '\0')
+        registry_uri = "silkit://localhost:8500";
     CanBackend receiver{};
     CanBackend sender{};
 
@@ -18,7 +22,7 @@ int main()
         .participant_name = "AvatarMotor1",
         .controller_name = "MotorCAN",
         .network_name = "CAN1",
-        .registry_uri = "silkit://localhost:8500",
+        .registry_uri = registry_uri,
         .bitrate = 1000000U
     };
 
@@ -27,7 +31,7 @@ int main()
         .participant_name = "RobotController",
         .controller_name = "RobotCAN",
         .network_name = "CAN1",
-        .registry_uri = "silkit://localhost:8500",
+        .registry_uri = registry_uri,
         .bitrate = 1000000U
     };
 

@@ -441,3 +441,17 @@ CTest using the existing protocol and drive libraries. Require their
 registrations in the strict verifier. Retain the standalone entrypoints
 until a consumer scan and targeted execution establish safe retirement.
 No test assertions or production implementations changed. Verification pending.
+
+Local C08.1 evidence at f143c33: root build PASS and all six targeted tests
+PASS (0.22 s), including the three newly registered native fixtures.
+
+## C08.2 — register independent SIL Kit fixtures
+
+Preserve the single-node, six-node and CAN backend transport assertions;
+add the already built SDK smoke executable to CTest as well. Reuse one
+virtual-node model and one SIL Kit node library in the root build. A bounded
+runner starts a private loopback registry, passes SILKIT_REGISTRY_URI to
+the fixture and always terminates the child registry. The original manual
+URI default remains available. All four new registrations are required by
+the full verifier. Standalone builds remain pending consumer checks.
+No physical firmware or control policy changes. Runtime validation pending.
