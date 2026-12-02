@@ -5,8 +5,8 @@
 int main(void)
 {
     /*
-     * The HMI is soft real-time only.  Give FreeRTOS/SOEM and the KickCAT
-     * simulator priority over GUI redraw work when everything runs in WSL.
+     * The HMI is soft real-time only. Give the FreeRTOS control runtime and
+     * CAN simulation priority over GUI redraw work when running in WSL.
      * Raising the nice value is permitted for an unprivileged process.
      */
     (void)setpriority(PRIO_PROCESS, 0, 15);

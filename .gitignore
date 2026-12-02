@@ -57,3 +57,10 @@ __pycache__/
 /external_stream_test.bin
 /simulation_trace.csv
 /trajectory_memory_log.csv
+
+# Historical root-level review and delivery artifacts (archive outside checkout)
+/A02_*.patch
+/P0[1-5]_*.patch
+/P0[1-5]_*.zip
+/STAGE_A_*.patch
+/Stage_C2B_*.patch
