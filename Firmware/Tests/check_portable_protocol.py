@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FW = ROOT / "Firmware/STM32H745"
 COMMON = FW / "Common"
 APP = FW / "CM7/Application/Intercore"
+CM4_APP = FW / "CM4/Application/Intercore"
+SM = FW / "CM7/Application/StateMachine"
 
 
 def tokens(text):
@@ -18,7 +20,15 @@ def tokens(text):
 
 
 def main():
+    # These state declarations are dependencies of the canonical services.
+    for name in ("state_machine_types.h", "States/state_teaching.h",
+                 "States/state_path_validation.h"):
+        assert tokens((ROOT / "StateMachine" / name).read_text()) == tokens(
+            (SM / name).read_text()), f"Shared service state declaration drift: {name}"
+        print("PASS: shared service state declaration parity:", name, flush=True)
     for name, directory in [
+        ("hmi_lifecycle.h", CM4_APP),
+        ("hmi_lifecycle.c", CM4_APP),
         ("ipc_mailbox.h", COMMON / "Inc"),
         ("trajectory_stream.h", COMMON / "Inc"),
         ("validation_storage_wire.h", COMMON / "Inc"),
@@ -35,7 +45,9 @@ def main():
         target = directory / name
         expected = tokens(canonical.read_text())
         actual = tokens(target.read_text())
-        if directory in (COMMON / "Inc", COMMON / "Src"):
+        if directory in (COMMON / "Inc", COMMON / "Src", CM4_APP) or name in (
+                "validation_storage_bridge.h", "validation_storage_bridge.c",
+                "trajectory_storage_service.h", "trajectory_storage_service.c"):
             # Shared units must contain exactly one include of the canonical
             # file, with no extra declarations or implementation.
             relative = Path(os.path.relpath(canonical, target.parent)).as_posix()

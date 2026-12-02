@@ -208,6 +208,51 @@ Gate: portable protocol fixtures, CM4 application IPC check, shared layout,
 both ARM builds and firmware integration check. Full host CTest remains
 required before final acceptance. These tests have not yet run for C03.3.
 
+## C03.3 verification (local WSL)
+
+At commit `a569134`, all requested targeted gates passed: canonical protocol
+checks and four target protocol fixtures (including concurrency, CRC,
+cancellation and fail-closed behavior), CM4 nonblocking IPC and ARM compile
+check, shared ABI equality, both Debug ARM builds and firmware integration.
+The shared IPC (2208 B), trajectory (12352 B) and validation (12288 B)
+allocations and all reported ELF sizes remained unchanged. These are
+reported local results; physical commissioning and full host CTest remain open.
+
+## C03.4 — shared Intercore storage and HMI services
+
+Six byte-identical Application files now forward to their canonical
+root `Intercore/` counterparts:
+
+- `CM4/Application/Intercore/hmi_lifecycle.c`
+- `CM4/Application/Intercore/hmi_lifecycle.h`
+- `CM7/Application/Intercore/validation_storage_bridge.c`
+- `CM7/Application/Intercore/validation_storage_bridge.h`
+- `CM7/Application/Intercore/trajectory_storage_service.c`
+- `CM7/Application/Intercore/trajectory_storage_service.h`
+
+The common transport foundation is already shared. HMI lifecycle uses the
+shared state IDs and HMI commands; validation storage and playback use the
+identical state-machine types, Teaching and PathValidation declarations
+and the already shared portable ControlCore/ServoDrive headers. The source
+parity gate now checks these state dependencies and requires exact forwarding
+for the consolidated units, retaining existing native protocol fixtures.
+The alignment runner also checks both HMI lifecycle wrappers and still
+compiles and executes its original HMI fixture.
+
+The two `trajectory_stream_path_port` files remain separate because their
+header directly includes the divergent host/target PathExecution interface.
+Do not accidentally select the host PathExecutionConfig in production.
+No state behavior, storage callbacks, protocol layouts or build metadata
+have been changed.
+
+After this batch, 24 identical full Application copies, 8 divergent files,
+44 forwarding headers and 6 compatibility translation units remain. The
+five Common protocol wrappers are counted separately.
+
+Gate: portable protocol fixtures, state-machine alignment tests, CM4
+validation service tests, both ARM builds, and firmware integration check.
+No compilation or runtime result is claimed for this new commit yet.
+
 ## Application inventory
 
 Paths below are relative to the named Application tree and also identify the

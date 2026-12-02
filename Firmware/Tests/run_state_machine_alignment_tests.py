@@ -40,8 +40,14 @@ def main():
                  "States/state_approach.c", "States/state_approach.h",
                  "States/state_homing.c", "States/state_homing.h"):
         assert tokens(ROOT / "StateMachine" / name) == tokens(SM / name), name
-    assert tokens(ROOT / "Intercore/hmi_lifecycle.c") == tokens(
-        FW / "CM4/Application/Intercore/hmi_lifecycle.c")
+    # HMI lifecycle shares its canonical source but retains the CM4 entry path.
+    for name in ("hmi_lifecycle.c", "hmi_lifecycle.h"):
+        target = FW / "CM4/Application/Intercore" / name
+        canonical = ROOT / "Intercore" / name
+        relative = Path(os.path.relpath(canonical, target.parent)).as_posix()
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", target.read_text(), flags=re.S).strip()
+        assert body == f'#include "{relative}"', name
+        assert (target.parent / relative).resolve() == canonical.resolve(), name
     print("PASS: reviewed shared state/teaching/Homing/Approach contracts match", flush=True)
 
     flags = [os.environ.get("CC", "cc"), "-std=c11", "-O1", "-g", "-Wall", "-Wextra",
