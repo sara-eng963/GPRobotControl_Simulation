@@ -216,3 +216,24 @@ or safety threshold changes. The two old desktop Supervisor build
 consumers explicitly link legacy_canopen_stack until their migration;
 the alignment runner still needs the root source. Do not delete it yet.
 Targeted compilation and runtime tests remain pending.
+
+## C04.2b.2 — Boot standalone test migration
+
+Local evidence at 1e9403a: build PASS, CANopen master, bounded RX and
+legacy Supervisor interface CTests PASS (3/3); production C2B master
+regression PASS and all nine executable safety mutations rejected.
+
+The joint_drive_boot_test now compiles the authoritative target Boot
+source and includes its header. Its existing mocked commissioning port
+starts each axis switch-on disabled and transitions only in response to
+the ordered CiA-402 controlwords (shutdown, switch on, enable operation).
+The nominal test traverses the actual pre-enable status checks and waits
+3500 simulated milliseconds without authorization, then explicitly grants
+fixture authorization and completes the existing 20-cycle exchange check.
+Existing initialization, reset, identity and fault cases remain; production
+pre-enable rejection reports DRIVE_STATE, while the added post-approval
+fault case preserves DRIVE_FAULT coverage. An already-enabled axis is
+also rejected before authorization. All mocked state/timestamps are
+unit-test inputs, not real drive measurements. No production source changes.
+The root Boot implementation remains only for remaining desktop Supervisor
+consumers. Local compilation and execution are pending.

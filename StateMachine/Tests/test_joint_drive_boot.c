@@ -2,7 +2,7 @@
  * BOOT is a nonblocking consumer of two fake interfaces: commissioning and
  * coordinated six-axis motion. No CANopen or SIL Kit code is linked here.
  */
-#include "../States/state_boot.h"
+#include "../../Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,6 +21,8 @@ typedef struct {
     unsigned poll_count;
     unsigned transactions;
     unsigned commands;
+    unsigned controlword_writes;
+    uint16_t statusword[JOINT_DRIVE_AXES];
     unsigned clears;
     uint32_t feedback_sequence[JOINT_DRIVE_AXES];
     DriveCommissionOperation operation;
@@ -65,7 +67,7 @@ static bool motion_axis(void *ctx,size_t axis,JointDriveAxisFeedback *out)
     if(axis>=JOINT_DRIVE_AXES || out==NULL)return false;
     *out=(JointDriveAxisFeedback){
         .feedback_valid=fake->feedback_valid,
-        .operation_enabled=true,
+        .operation_enabled=fake->statusword[axis]==0x0027U,
         .actual_position_units=0
     };
     return true;
@@ -75,6 +77,8 @@ static bool motion_send(void *ctx,const int32_t *target,size_t count)
     FakeSystem *fake=ctx;
     if(!target || count!=JOINT_DRIVE_AXES)return false;
     ++fake->commands;
+    for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis)
+        if(fake->statusword[axis]!=0x0027U)return false;
     fake->pending_feedback=true;
     return true;
 }
@@ -132,6 +136,7 @@ static bool begin(void *ctx,DriveCommissionOperation operation,
     f->operation_arg=arg;
     f->active_operation=true;
     ++f->transactions;
+    if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD) ++f->controlword_writes;
     return true;
 }
 static DriveOperationResult result(void *ctx)
@@ -163,8 +168,19 @@ static DriveOperationResult result(void *ctx)
             break;
         case DRIVE_COMMISSION_READ_STATUSWORD:
             r.is_read=true; r.data_size=2;
-            r.value=f->faulted_statusword ? 0x0008U : 0x0027U;
+            r.value=f->faulted_statusword ? 0x0008U : f->statusword[f->operation_axis];
             break;
+        case DRIVE_COMMISSION_WRITE_CONTROLWORD: {
+            /* Test-only CiA-402 transitions on actual requested controlword.
+             * An invalid order is rejected, never silently enabled. */
+            uint16_t *status=&f->statusword[f->operation_axis];
+            if(*status==0x0040U && f->operation_arg==0x0006U) *status=0x0021U;
+            else if(*status==0x0021U && f->operation_arg==0x0007U) *status=0x0023U;
+            else if(*status==0x0023U && f->operation_arg==0x000FU) *status=0x0027U;
+            else { r.status=DRIVE_OPERATION_ABORT; break; }
+            r.is_write_ok=true;
+            break;
+        }
         case DRIVE_COMMISSION_READ_ACTUAL_POSITION:
             r.is_read=true; r.data_size=4; r.value=0U;
             break;
@@ -207,6 +223,8 @@ static void fake_init(FakeSystem *f)
     f->poll_ok=true;
     f->allow_reset=true;
     f->feedback_valid=true;
+    for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis)
+        f->statusword[axis]=0x0040U;
 }
 static StateStepResult simulate(BootState *boot,
      DriveCommissioningPort *commissioning,JointDrivePort *motion,
@@ -226,9 +244,29 @@ int main(void)
     JointDrivePort motion=make_motion(&fake);
     DriveCommissioningPort commissioning=make_commissioning(&fake);
     state_boot_enter(&boot);
-    CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_COMPLETE &&
-          boot.phase==BOOT_PHASE_COMPLETE,
+    /* Advance from INIT to the actual authorization gate, without granting
+     * any permission during network setup or pre-enable status checks. */
+    uint32_t now=0U;
+    StateStepResult status=STATE_STEP_RUNNING;
+    while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+        status=state_boot_step(&boot,&commissioning,&motion,now++);
+    CHECK(status==STATE_STEP_RUNNING && boot.phase==BOOT_PHASE_WAIT_AUTHORIZATION &&
+          boot.preenable_status_checked && fake.controlword_writes==0U && fake.commands==0U,
+          "BOOT reaches authorization gate without enable or motion");
+    /* More than the normal 3000 ms phase timeout: elapsed time is not approval. */
+    for(unsigned wait=0;wait<3500U && status==STATE_STEP_RUNNING;++wait)
+        status=state_boot_step(&boot,&commissioning,&motion,now++);
+    CHECK(status==STATE_STEP_RUNNING && boot.phase==BOOT_PHASE_WAIT_AUTHORIZATION &&
+          fake.controlword_writes==0U && fake.commands==0U,
+          "BOOT waits indefinitely for explicit authorization");
+    boot.drive_enable_authorized=true; /* explicit test-only external decision */
+    const uint32_t deadline=now+1000U;
+    while(now<deadline && status==STATE_STEP_RUNNING)
+        status=state_boot_step(&boot,&commissioning,&motion,now++);
+    CHECK(status==STATE_STEP_COMPLETE && boot.phase==BOOT_PHASE_COMPLETE,
           "BOOT completes full nonblocking six-axis commissioning");
+    CHECK(fake.controlword_writes==18U,
+          "BOOT performs three ordered enable transitions per axis");
     CHECK(fake.commands>=20U && fake.clears>=6U,
           "BOOT verifies 20 consecutive cyclic feedback exchanges");
     CHECK(fake.heartbeat_timeout_ms==300U,
@@ -275,8 +313,33 @@ int main(void)
     fake.faulted_statusword=true;
     state_boot_enter(&boot);
     CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
-          boot.error==BOOT_ERROR_DRIVE_FAULT && boot.failed_axis==1,
-          "BOOT rejects CiA402 drive fault");
+          boot.error==BOOT_ERROR_DRIVE_STATE && boot.failed_axis==1 &&
+          fake.controlword_writes==0U && fake.commands==0U,
+          "BOOT rejects a pre-enable CiA402 drive fault before authorization");
+
+    fake_init(&fake);
+    fake.statusword[2]=0x0027U;
+    state_boot_enter(&boot);
+    CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+          boot.error==BOOT_ERROR_DRIVE_STATE && boot.failed_axis==3 &&
+          fake.controlword_writes==0U && fake.commands==0U,
+          "BOOT rejects an already-enabled axis before authorization");
+
+    fake_init(&fake);
+    state_boot_enter(&boot);
+    now=0U; status=STATE_STEP_RUNNING;
+    while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+        status=state_boot_step(&boot,&commissioning,&motion,now++);
+    CHECK(status==STATE_STEP_RUNNING && boot.phase==BOOT_PHASE_WAIT_AUTHORIZATION,
+          "BOOT reaches authorization gate for fault-after-approval case");
+    boot.drive_enable_authorized=true;
+    fake.faulted_statusword=true;
+    const uint32_t fault_deadline=now+100U;
+    while(now<fault_deadline && status==STATE_STEP_RUNNING)
+        status=state_boot_step(&boot,&commissioning,&motion,now++);
+    CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_DRIVE_FAULT &&
+          boot.failed_axis==1 && fake.controlword_writes==0U && fake.commands==0U,
+          "BOOT rejects a drive fault after authorization");
 
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;

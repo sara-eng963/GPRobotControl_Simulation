@@ -488,7 +488,7 @@ add_test(NAME joint_drive_teaching_test COMMAND joint_drive_teaching_test)
 
 add_executable(joint_drive_boot_test
     StateMachine/Tests/test_joint_drive_boot.c
-    StateMachine/States/state_boot.c
+    Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot.c
 )
 target_compile_features(joint_drive_boot_test PRIVATE c_std_11)
 target_compile_options(joint_drive_boot_test PRIVATE
