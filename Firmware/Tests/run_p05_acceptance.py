@@ -14,7 +14,6 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'ba5ab122868bd50a4626c568574be106dfce98fe'
-ALLOWED_BRANCHES = ('sara/can-replacement', 'sara/can-replacement-cleanup')
 
 
 def command(args, label, out):
@@ -32,20 +31,24 @@ def command(args, label, out):
             'log': label + '.log', 'argv': [str(v) for v in args]}
 
 
+def source_revision(root=ROOT, base=BASE):
+    """Admit descendants of the P05 baseline, independent of branch name."""
+    branch = subprocess.check_output(['git', 'branch', '--show-current'],
+                                     cwd=root, text=True).strip() or '(detached HEAD)'
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
+                                   cwd=root, text=True).strip()
+    ancestry = subprocess.run(['git', 'merge-base', '--is-ancestor', base, head],
+                              cwd=root, check=False).returncode == 0
+    if not ancestry:
+        raise SystemExit(f'NO TEST RUN: expected descent from {base}; got {branch}@{head}')
+    return branch, head
+
+
 def main():
     arg = argparse.ArgumentParser(description=__doc__)
     arg.add_argument('--output', type=Path, help='new, nonexistent evidence directory')
     ns = arg.parse_args()
-    branch = subprocess.check_output(['git', 'branch', '--show-current'],
-                                     cwd=ROOT, text=True).strip()
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
-                                   cwd=ROOT, text=True).strip()
-    # Verified P05 commits retain the original baseline in their ancestry.
-    ancestry = subprocess.run(['git','merge-base','--is-ancestor',BASE,head],
-                              cwd=ROOT, check=False).returncode == 0
-    if branch not in ALLOWED_BRANCHES or not ancestry:
-        allowed = ' or '.join(ALLOWED_BRANCHES)
-        raise SystemExit(f'NO TEST RUN: expected {allowed} descending from {BASE}; got {branch}@{head}')
+    branch, head = source_revision()
     if ns.output is None:
         output = Path(tempfile.mkdtemp(prefix='p05_acceptance_'))
     else:

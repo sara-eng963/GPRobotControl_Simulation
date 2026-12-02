@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Negative executable test: missing QSPI or Supervisor cannot pass acceptance."""
+"""Acceptance checks: reject incomplete evidence and unrelated source revisions."""
 from pathlib import Path
 import json
 import subprocess
 import sys
 import tempfile
+from run_p05_acceptance import source_revision
 helper=Path(__file__).with_name('check_p05_integrated_evidence.py')
 with tempfile.TemporaryDirectory(prefix='p05-acceptance-gate-') as td:
     d=Path(td)
@@ -20,3 +21,36 @@ with tempfile.TemporaryDirectory(prefix='p05-acceptance-gate-') as td:
         if proc.returncode==0 or 'P05_FINAL_FAIL' not in (proc.stderr+proc.stdout):
             raise SystemExit('Acceptance false positive: '+mode)
 print('PASS: incomplete host/production/QSPI permutations all rejected')
+
+# Exercise the real Git ancestry gate without building firmware or changing
+# the caller's checkout. Commit identities are confined to the temporary repo.
+with tempfile.TemporaryDirectory(prefix='p05-revision-gate-') as td:
+    root = Path(td)
+
+    def git(*args):
+        return subprocess.check_output(['git', '-c', 'user.name=P05 test',
+                                        '-c', 'user.email=p05-test@example.invalid',
+                                        *args], cwd=root, text=True,
+                                       stderr=subprocess.STDOUT).strip()
+
+    git('init', '-q', '-b', 'original')
+    git('commit', '-q', '--allow-empty', '-m', 'baseline')
+    baseline = git('rev-parse', 'HEAD')
+    git('checkout', '-q', '-b', 'future/hardware-integration')
+    git('commit', '-q', '--allow-empty', '-m', 'descendant')
+    descendant = git('rev-parse', 'HEAD')
+    if source_revision(root, baseline) != ('future/hardware-integration', descendant):
+        raise SystemExit('P05 revision gate rejected a valid new branch')
+    git('checkout', '-q', '--detach', descendant)
+    if source_revision(root, baseline) != ('(detached HEAD)', descendant):
+        raise SystemExit('P05 revision gate rejected a valid detached checkout')
+    unrelated = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-m', 'unrelated')
+    git('checkout', '-q', '--detach', unrelated)
+    try:
+        source_revision(root, baseline)
+    except SystemExit as error:
+        if 'NO TEST RUN' not in str(error):
+            raise
+    else:
+        raise SystemExit('P05 revision gate accepted unrelated history')
+print('PASS: descendants admitted independent of branch name; unrelated history rejected')

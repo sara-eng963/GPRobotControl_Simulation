@@ -137,3 +137,21 @@ Use that verified host kernel commit in the three CI host-kernel installs
 and setup documentation, not the inconsistent V11.1.0/V11.2.0 tags.
 No local dependency replacement, target kernel or runtime code change.
 CI execution and final acceptance remain pending.
+
+Local C10.2 evidence at 203942f: fast-forward, committed whitespace check,
+working-tree diff check and clean status; all three CI host-kernel install
+references match the local pin. Old release tags appear only in history.
+The push workflow-run query returned no runs for that revision; execution
+of updated CI is not established.
+
+## C10.3 — P05 revision admission
+
+Replace milestone-specific branch-name admission with the existing
+mandatory P05 baseline ancestry check. Named branches and detached HEAD
+are eligible only if descended from the original baseline; record the
+actual branch (or detached marker) and exact HEAD in evidence. Preserve
+the full gate, incomplete-evidence rejection, mutations and target
+checks. Extend the existing negative acceptance test with real temporary
+Git history cases for a renamed descendant, detached descendant and
+unrelated history. No runtime or hardware policy change.
+Local verification pending.
