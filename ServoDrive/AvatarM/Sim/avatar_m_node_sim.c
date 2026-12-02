@@ -7,6 +7,7 @@
 #include "../avatar_m_pdo.h"
 #include "../avatar_m_registers.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -271,6 +272,68 @@ static AvatarMNodeResult sdo_write_ok(
         AVATAR_M_NODE_RESPONSE;
 }
 
+static void stop_speed(AvatarMNodeSim *node)
+{
+    node->active_target_speed=0;
+    node->actual_speed=0;
+}
+
+static void clear_speed_session(AvatarMNodeSim *node)
+{
+    stop_speed(node);
+    node->position_event_elapsed_ms=0;
+    node->position_event_pending=false;
+    node->cached_target_valid=false;
+    node->active_target_valid=false;
+}
+
+bool avatar_m_node_configure_speed_model(AvatarMNodeSim *node,
+    double counts_per_second_per_target_unit, double feedback_units_per_target_unit)
+{
+    if (!node || node->nmt_state==AVATAR_M_NMT_OPERATIONAL ||
+        !isfinite(counts_per_second_per_target_unit) ||
+        counts_per_second_per_target_unit<=0 ||
+        !isfinite(counts_per_second_per_target_unit*3000.0*4294967.295) ||
+        !isfinite(feedback_units_per_target_unit) ||
+        feedback_units_per_target_unit<=0 ||
+        feedback_units_per_target_unit*3000.0>30000.0) return false;
+    clear_speed_session(node);
+    node->counts_per_second_per_target_unit=counts_per_second_per_target_unit;
+    node->feedback_units_per_target_unit=feedback_units_per_target_unit;
+    node->fractional_position=(double)node->actual_position;
+    node->speed_model_configured=true;
+    return true;
+}
+
+static bool speed_enabled(const AvatarMNodeSim *node)
+{
+    return node->speed_model_configured &&
+           node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED &&
+           node->nmt_state==AVATAR_M_NMT_OPERATIONAL &&
+           !node->communication_drop_alarm &&
+           (((node->heartbeat_consumer_value & 0xFFFFU)==0U) ||
+            node->consumer_heartbeat_seen) &&
+           cia402_is_operation_enabled(cia402_get_state(node->statusword));
+}
+
+static void advance_speed(AvatarMNodeSim *node, uint32_t elapsed_ms)
+{
+    if (!speed_enabled(node)) {
+        stop_speed(node);
+        return;
+    }
+    double pos=node->fractional_position+
+        (double)node->active_target_speed*node->counts_per_second_per_target_unit*
+        ((double)elapsed_ms/1000.0);
+    if (!isfinite(pos) || pos<(double)INT32_MIN || pos>(double)INT32_MAX) {
+        stop_speed(node);
+        node->statusword=CIA402_STATE_FAULT;
+        return;
+    }
+    node->fractional_position=pos;
+    node->actual_position=(int32_t)(pos>=0?pos+0.5:pos-0.5);
+}
+
 static void apply_controlword(
     AvatarMNodeSim *node,
     uint16_t controlword
@@ -509,6 +572,13 @@ static AvatarMNodeResult handle_sdo_read(
         );
     }
 
+    if (index==AVATAR_M_OD_VELOCITY_ACTUAL_VALUE && subindex==0U)
+        return sdo_read_u16(node,index,subindex,(uint16_t)node->actual_speed,response);
+    if (index==AVATAR_M_OD_TARGET_VELOCITY && subindex==0U)
+        return sdo_read_u32(node,index,subindex,(uint32_t)node->active_target_speed,response);
+    if (index==CANOPEN_OD_TPDO1_COMMUNICATION && subindex==CANOPEN_PDO_SUBINDEX_EVENT_TIMER)
+        return sdo_read_u16(node,index,subindex,node->position_event_period_ms,response);
+
     if (
         index ==
             AVATAR_M_OD_ALARM &&
@@ -551,8 +621,8 @@ static AvatarMNodeResult handle_sdo_write(
             SDO_WRITE_U8
     )
     {
-        node->work_mode =
-            input->data[4];
+        if (node->work_mode!=(uint8_t)input->data[4])
+            avatar_m_node_set_work_mode(node,input->data[4]);
 
         return sdo_write_ok(
             node,
@@ -560,6 +630,23 @@ static AvatarMNodeResult handle_sdo_write(
             subindex,
             response
         );
+    }
+
+    if (index==AVATAR_M_OD_TARGET_VELOCITY && subindex==0U && input->data[0]==SDO_WRITE_U32) {
+        /* Only zero initialization via SDO; motion uses RPDO3. */
+        if (read_u32_le(&input->data[4])!=0U)
+            return sdo_abort(node,index,subindex,0x06090030UL,response);
+        stop_speed(node);
+        return sdo_write_ok(node,index,subindex,response);
+    }
+    if (index==CANOPEN_OD_TPDO1_COMMUNICATION &&
+        subindex==CANOPEN_PDO_SUBINDEX_EVENT_TIMER && input->data[0]==SDO_WRITE_U16) {
+        uint16_t period=read_u16_le(&input->data[4]);
+        if (period>1000U) return sdo_abort(node,index,subindex,0x06090030UL,response);
+        node->position_event_period_ms=period;
+        node->position_event_elapsed_ms=0;
+        node->position_event_pending=false;
+        return sdo_write_ok(node,index,subindex,response);
     }
 
     if (index == AVATAR_M_OD_HEARTBEAT_CONSUMER_TIME &&
@@ -570,6 +657,7 @@ static AvatarMNodeResult handle_sdo_write(
         if ((value & 0xFF000000UL) != 0U ||
             !canopen_node_id_valid(producer))
             return sdo_abort(node, index, subindex, 0x06090030UL, response);
+        if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED) clear_speed_session(node);
         node->heartbeat_consumer_value = value;
         node->consumer_heartbeat_seen = false;
         node->consumer_elapsed_ms = 0U;
@@ -617,6 +705,8 @@ static AvatarMNodeResult handle_sdo_write(
                 &input->data[4]
             )
         );
+        if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED && !speed_enabled(node))
+            stop_speed(node);
 
         return sdo_write_ok(
             node,
@@ -748,6 +838,10 @@ static AvatarMNodeResult handle_nmt(
                 AVATAR_M_NODE_NO_RESPONSE;
 
         case CANOPEN_NMT_STOP:
+            if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED) {
+                clear_speed_session(node);
+                node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
+            }
             node->nmt_state =
                 AVATAR_M_NMT_STOPPED;
 
@@ -758,6 +852,10 @@ static AvatarMNodeResult handle_nmt(
                 AVATAR_M_NODE_NO_RESPONSE;
 
         case CANOPEN_NMT_PRE_OPERATIONAL:
+            if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED) {
+                clear_speed_session(node);
+                node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
+            }
             node->nmt_state =
                 AVATAR_M_NMT_PRE_OPERATIONAL;
 
@@ -770,6 +868,10 @@ static AvatarMNodeResult handle_nmt(
         /* Runtime reset clears the watchdog latch and waits for heartbeat. */
         case CANOPEN_NMT_RESET_APPLICATION:
         case CANOPEN_NMT_RESET_COMMUNICATION:
+            if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED) {
+                clear_speed_session(node);
+                node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
+            }
             node->consumer_heartbeat_seen = false;
             node->consumer_elapsed_ms = 0U;
             node->communication_drop_alarm = false;
@@ -798,6 +900,35 @@ static AvatarMNodeResult handle_nmt(
             return
                 AVATAR_M_NODE_INVALID_FRAME;
     }
+}
+
+static AvatarMNodeResult handle_rpdo3(AvatarMNodeSim *node,
+    const CanFrame *input, CanFrame *response)
+{
+    if (node->nmt_state!=AVATAR_M_NMT_OPERATIONAL ||
+        node->work_mode!=(uint8_t)AVATAR_M_MODE_SPEED ||
+        !node->speed_model_configured || node->communication_drop_alarm)
+        return AVATAR_M_NODE_NO_RESPONSE;
+    AvatarMVelocityCommand command;
+    if (!avatar_m_parse_rpdo3(node->node_id,input,&command))
+        return AVATAR_M_NODE_INVALID_FRAME;
+    /* Nonzero cyclic commands must not themselves re-enable a stopped drive. */
+    if (command.target_speed!=0 &&
+        (command.controlword!=CIA402_CONTROLWORD_ENABLE_OPERATION || !speed_enabled(node)))
+        return AVATAR_M_NODE_INVALID_FRAME;
+    if (command.controlword==CIA402_CONTROLWORD_QUICK_STOP) {
+        node->statusword=CIA402_STATE_QUICK_STOP_ACTIVE;
+        stop_speed(node);
+    } else {
+        apply_controlword(node,command.controlword);
+        if (speed_enabled(node)) {
+            double raw=(double)command.target_speed*node->feedback_units_per_target_unit;
+            node->active_target_speed=command.target_speed;
+            node->actual_speed=(int32_t)(raw>=0?raw+0.5:raw-0.5);
+        } else stop_speed(node);
+    }
+    return avatar_m_build_tpdo3(node->node_id,node->actual_speed,node->statusword,response)?
+           AVATAR_M_NODE_RESPONSE:AVATAR_M_NODE_INVALID_FRAME;
 }
 
 static AvatarMNodeResult handle_rpdo4(
@@ -962,6 +1093,11 @@ AvatarMNodeResult avatar_m_node_process_frame(
             node->consumer_heartbeat_seen = true;
             node->consumer_elapsed_ms = 0U;
             node->communication_drop_alarm = false;
+        } else if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED &&
+                   (node->heartbeat_consumer_value & 0xFFFFU)!=0U) {
+            clear_speed_session(node);
+            node->communication_drop_alarm=true;
+            node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
         }
         return AVATAR_M_NODE_NO_RESPONSE;
     }
@@ -1003,6 +1139,9 @@ AvatarMNodeResult avatar_m_node_process_frame(
         );
     }
 
+    if (input->id==canopen_rpdo3_id(node->node_id))
+        return handle_rpdo3(node,input,response);
+
     if (
         input->id ==
         canopen_rpdo4_id(
@@ -1043,13 +1182,16 @@ bool avatar_m_node_tick_ms(
         return false;
     }
 
-    if (
-        node->heartbeat_period_ms ==
-        0U
-    )
-    {
-        return false;
+    /* Integrate only until the watchdog deadline, even for a long tick. */
+    uint32_t motion_ms=elapsed_ms;
+    if (node->consumer_heartbeat_seen && (node->heartbeat_consumer_value & 0xFFFFU)) {
+        uint32_t deadline=node->heartbeat_consumer_value & 0xFFFFU;
+        uint32_t remaining=node->consumer_elapsed_ms>=deadline?0U:
+                           deadline-node->consumer_elapsed_ms;
+        if (motion_ms>remaining) motion_ms=remaining;
     }
+    if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED)
+        advance_speed(node,motion_ms);
 
     /* The watchdog arms only after receiving the first host heartbeat.
      * Clearing active/cached target is a simulation of the documented stop,
@@ -1065,25 +1207,28 @@ bool avatar_m_node_tick_ms(
             node->communication_drop_alarm = true;
             node->cached_target_valid = false;
             node->active_target_valid = false;
+            if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED) {
+                clear_speed_session(node);
+                node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
+            }
         }
         else node->consumer_elapsed_ms += elapsed_ms;
     }
 
-    node->heartbeat_elapsed_ms +=
-        elapsed_ms;
-
-    if (
-        node->heartbeat_elapsed_ms <
-        node->heartbeat_period_ms
-    )
-    {
-        return false;
+    if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED &&
+        node->nmt_state==AVATAR_M_NMT_OPERATIONAL &&
+        node->position_event_period_ms && !node->communication_drop_alarm) {
+        uint64_t total=(uint64_t)node->position_event_elapsed_ms+elapsed_ms;
+        if (total>=node->position_event_period_ms) node->position_event_pending=true;
+        node->position_event_elapsed_ms=(uint32_t)(total%node->position_event_period_ms);
     }
+    /* A disabled heartbeat producer must not disable the consumer watchdog. */
+    if (!node->heartbeat_period_ms) return false;
+    uint64_t heartbeat_total=(uint64_t)node->heartbeat_elapsed_ms+elapsed_ms;
+    node->heartbeat_elapsed_ms=(uint32_t)(heartbeat_total%node->heartbeat_period_ms);
+    if (heartbeat_total<node->heartbeat_period_ms) return false;
 
-    node->heartbeat_elapsed_ms -=
-        node->heartbeat_period_ms;
-
-    if (
+     if (
         node->nmt_state ==
         AVATAR_M_NMT_OPERATIONAL
     )
@@ -1106,6 +1251,18 @@ bool avatar_m_node_tick_ms(
     return true;
 }
 
+bool avatar_m_node_take_position_event(AvatarMNodeSim *node, CanFrame *frame)
+{
+    if (!node || !frame || !node->position_event_pending ||
+        node->work_mode!=(uint8_t)AVATAR_M_MODE_SPEED ||
+        node->nmt_state!=AVATAR_M_NMT_OPERATIONAL ||
+        node->communication_drop_alarm) return false;
+    if (!avatar_m_build_tpdo1(node->node_id,node->actual_position,node->statusword,frame))
+        return false;
+    node->position_event_pending=false;
+    return true;
+}
+
 void avatar_m_node_set_actual_position(
     AvatarMNodeSim *node,
     int32_t actual_position
@@ -1115,6 +1272,7 @@ void avatar_m_node_set_actual_position(
     {
         node->actual_position =
             actual_position;
+        node->fractional_position=(double)actual_position;
     }
 }
 
@@ -1127,6 +1285,8 @@ void avatar_m_node_set_statusword(
     {
         node->statusword =
             statusword;
+        if (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED &&
+            !cia402_is_operation_enabled(cia402_get_state(statusword))) stop_speed(node);
     }
 }
 
@@ -1137,6 +1297,13 @@ void avatar_m_node_set_work_mode(
 {
     if (node != NULL)
     {
+        if (node->work_mode!=work_mode &&
+            (node->work_mode==(uint8_t)AVATAR_M_MODE_SPEED ||
+             work_mode==(uint8_t)AVATAR_M_MODE_SPEED)) {
+            clear_speed_session(node);
+            node->statusword=CIA402_STATE_SWITCH_ON_DISABLED;
+            node->fractional_position=(double)node->actual_position;
+        }
         node->work_mode =
             work_mode;
     }

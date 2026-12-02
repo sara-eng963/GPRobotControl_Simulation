@@ -297,6 +297,77 @@ int main(void)
     (void)avatar_m_node_process_frame(&wd, &host_hb, &wd_reply);
     (void)avatar_m_node_tick_ms(&wd, 500U, &wd_reply);
     CHECK(wd.communication_drop_alarm, "500ms timeout triggers");
+    AvatarMNodeSim v;
+    CHECK(avatar_m_node_init(&v,1U),"Velocity model initialized");
+    avatar_m_node_set_work_mode(&v,3U);
+    CHECK(avatar_m_node_configure_speed_model(&v,2.0,10.0),
+          "Explicit ideal model calibration (fixture only)");
+    avatar_m_node_set_actual_position(&v,1000);
+    avatar_m_node_set_statusword(&v,0x0037U);
+    (void)avatar_m_node_process_frame(&v,&nmt_start,&response);
+    CanFrame speed;
+    CHECK(avatar_m_build_rpdo3(1,0x000F,600,&speed),"Build positive speed");
+    CHECK(avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_INVALID_FRAME,
+          "No nonzero motion before host heartbeat");
+    (void)avatar_m_node_process_frame(&v,&host_hb,&response);
+    CHECK(avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_RESPONSE &&
+          v.active_target_speed==600 && v.actual_position==1000,
+          "RPDO3 active immediately without SYNC or position jump");
+    AvatarMVelocityFeedback vf;
+    CHECK(avatar_m_parse_tpdo3(1,&response,&vf) && vf.actual_speed==6000,
+          "Ideal signed speed feedback uses independent scaling");
+    CanFrame timer={.id=0x601,.dlc=8,.data={0x2B,0,0x18,5,10,0,0,0}};
+    CHECK(avatar_m_node_process_frame(&v,&timer,&response)==AVATAR_M_NODE_RESPONSE &&
+          response.data[0]==0x60 && v.position_event_period_ms==10,
+          "Position event timer configured");
+    (void)avatar_m_node_tick_ms(&v,9,&heartbeat);
+    CHECK(!avatar_m_node_take_position_event(&v,&response),"No early TPDO1");
+    (void)avatar_m_node_tick_ms(&v,1,&heartbeat);
+    AvatarMFeedback pf;
+    CHECK(avatar_m_node_take_position_event(&v,&response) &&
+          avatar_m_parse_tpdo1(1,&response,&pf) && pf.actual_position==1012,
+          "Periodic TPDO1 integrates 10 ms ideal motion");
+    CHECK(!avatar_m_node_take_position_event(&v,&response),"No duplicate TPDO1");
+    CHECK(avatar_m_build_rpdo3(1,0x000F,-600,&speed) &&
+          avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_RESPONSE &&
+          avatar_m_parse_tpdo3(1,&response,&vf) && vf.actual_speed==-6000,
+          "Reverse speed applied without SYNC");
+    (void)avatar_m_node_tick_ms(&v,10,&heartbeat);
+    CHECK(v.actual_position==1000,"Reverse motion restores position");
+    speed.dlc=6;
+    CHECK(avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_INVALID_FRAME &&
+          v.active_target_speed==-600,"Malformed velocity frame ignored");
+    CHECK(avatar_m_build_rpdo3(1,0x000F,0,&speed) &&
+          avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_RESPONSE,
+          "Zero speed accepted");
+    (void)avatar_m_node_tick_ms(&v,50,&heartbeat);
+    CHECK(v.actual_position==1000 && v.actual_speed==0,"Zero speed holds ideal position");
+
+    /* Disable outgoing heartbeat: consumer watchdog must still run. */
+    v.heartbeat_period_ms=0;
+    (void)avatar_m_node_process_frame(&v,&host_hb,&response);
+    CHECK(avatar_m_build_rpdo3(1,0x000F,600,&speed) &&
+          avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_RESPONSE,
+          "Restart speed before timeout");
+    (void)avatar_m_node_tick_ms(&v,2100,&heartbeat);
+    CHECK(v.communication_drop_alarm && v.active_target_speed==0 &&
+          v.actual_speed==0 && v.actual_position==3400,
+          "Watchdog integrates only to deadline and clears speed");
+    (void)avatar_m_node_process_frame(&v,&host_hb,&response);
+    (void)avatar_m_node_tick_ms(&v,100,&heartbeat);
+    CHECK(!v.communication_drop_alarm && v.actual_position==3400 &&
+          v.actual_speed==0,"Recovered heartbeat never resumes stale motion");
+    CHECK(avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_INVALID_FRAME,
+          "Nonzero command cannot re-enable stopped drive");
+    avatar_m_node_set_statusword(&v,0x0037U);
+    CHECK(avatar_m_node_process_frame(&v,&speed,&response)==AVATAR_M_NODE_RESPONSE,
+          "Explicit fixture re-enable permits fresh command");
+    (void)avatar_m_node_process_frame(&v,&nmt_preop,&response);
+    (void)avatar_m_node_tick_ms(&v,10,&heartbeat);
+    CHECK(v.active_target_speed==0 && v.actual_position==3400 &&
+          !avatar_m_node_take_position_event(&v,&response),"NMT pre-op clears speed and events");
+    puts("V04.4A IDEAL VIRTUAL VELOCITY NODE");
+
     printf("\nTests failed: %d\n", failures);
 
     return failures != 0;

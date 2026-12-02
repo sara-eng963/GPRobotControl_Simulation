@@ -13,9 +13,9 @@ extern "C" {
 /*
  * Protocol-level simulation of one AVATAR M-Series CANopen node.
  *
- * This module intentionally models only behavior documented by the AVATAR
- * CANopen manual. It does not invent motor dynamics, acceleration, torque,
- * friction, or closed-loop position response.
+ * Position mode retains its existing protocol-only semantics. Mode 3
+ * optionally models ideal constant speed over elapsed time, with explicit
+ * simulation-only scaling. No measured torque, lag or brake model is implied.
  */
 
 typedef enum
@@ -52,6 +52,18 @@ typedef struct
     bool consumer_heartbeat_seen;
     bool communication_drop_alarm;
     uint32_t heartbeat_elapsed_ms;
+
+    /* Ideal speed model: raw command -> encoder counts/s and raw feedback.
+     * Explicitly configured; no physical calibration defaults. */
+    bool speed_model_configured;
+    double counts_per_second_per_target_unit;
+    double feedback_units_per_target_unit;
+    double fractional_position;
+    int32_t active_target_speed;
+    int32_t actual_speed;
+    uint16_t position_event_period_ms;
+    uint32_t position_event_elapsed_ms;
+    bool position_event_pending;
 } AvatarMNodeSim;
 
 typedef enum
@@ -77,6 +89,14 @@ bool avatar_m_node_tick_ms(
     uint32_t elapsed_ms,
     CanFrame *heartbeat
 );
+
+/* Configure ideal mode-3 model while not operational. */
+bool avatar_m_node_configure_speed_model(AvatarMNodeSim *node,
+    double counts_per_second_per_target_unit, double feedback_units_per_target_unit);
+
+/* After tick_ms, consume at most one pending periodic TPDO1 frame.
+ * Missed periods coalesce, rather than creating a burst of stale samples. */
+bool avatar_m_node_take_position_event(AvatarMNodeSim *node, CanFrame *frame);
 
 void avatar_m_node_set_actual_position(
     AvatarMNodeSim *node,
