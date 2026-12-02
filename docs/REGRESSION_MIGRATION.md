@@ -476,3 +476,19 @@ compilation across separate executables for stability of the established
 runtime build. No production C sources, fixture assertions, feedback timeout
 or fault/restart policies changed. This is not a proven root-cause fix;
 rebuild and repeated regression verification remain pending.
+
+Local C08.2a evidence at 313bb8b: incremental build PASS; seven selected
+tests each passed three consecutive executions (21/21, 122.88 s), including
+three complete production sequences. This accepts the restored composition
+for continued development, not a proven elimination of intermittent host
+feedback faults or physical real-time validation.
+
+## C08.3 — retire standalone protocol test builds
+
+Local tracked reference scan across Markdown, shell, Python, YAML and CMake
+files found only the four standalone definitions, root test definitions and
+strict verification registrations for the five migrated fixtures. Remove the
+four redundant standalone CMake entrypoints. All fixture sources, assertions,
+root targets, strict registrations and runtime composition remain unchanged.
+Use root CMake/CTest for native protocol and SIL Kit regression tests.
+Targeted verification after removal is pending.
