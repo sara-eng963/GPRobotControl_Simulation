@@ -14,7 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'ba5ab122868bd50a4626c568574be106dfce98fe'
-BRANCH = 'sara/can-replacement'
+ALLOWED_BRANCHES = ('sara/can-replacement', 'sara/can-replacement-cleanup')
 
 
 def command(args, label, out):
@@ -43,8 +43,9 @@ def main():
     # Verified P05 commits retain the original baseline in their ancestry.
     ancestry = subprocess.run(['git','merge-base','--is-ancestor',BASE,head],
                               cwd=ROOT, check=False).returncode == 0
-    if branch != BRANCH or not ancestry:
-        raise SystemExit(f'NO TEST RUN: expected {BRANCH} descending from {BASE}; got {branch}@{head}')
+    if branch not in ALLOWED_BRANCHES or not ancestry:
+        allowed = ' or '.join(ALLOWED_BRANCHES)
+        raise SystemExit(f'NO TEST RUN: expected {allowed} descending from {BASE}; got {branch}@{head}')
     if ns.output is None:
         output = Path(tempfile.mkdtemp(prefix='p05_acceptance_'))
     else:

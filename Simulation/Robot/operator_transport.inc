@@ -539,10 +539,13 @@ static bool udp_event(void *ctx,HmiEvent *event)
  * Samples are decimated to 10 Hz; this is not a 1 ms motion recorder.
  * CSV open/write failure is reported once and never changes robot state.
  */
+#if defined(ROBOT_PRODUCTION_SIMULATION) && ROBOT_PRODUCTION_SIMULATION
 #include "host_supervisor_release.h"
+#endif
 static void trace_state(const SupervisorDiagnostics *s)
 {
     operator_log_outcomes(s);
+#if defined(ROBOT_PRODUCTION_SIMULATION) && ROBOT_PRODUCTION_SIMULATION
     static uint64_t last_release_report_us;
     const uint64_t release_report_now=virtual_ft_monotonic_us();
     if (release_report_now-last_release_report_us>=UINT64_C(1000000)) {
@@ -557,11 +560,13 @@ static void trace_state(const SupervisorDiagnostics *s)
             (unsigned long long)r.max_gap_us,(unsigned long long)r.window_cycles,
             (unsigned long long)r.window_elapsed_us,r.low_service_streak,r.sustained_low_service);
     }
+#endif
     /* Format the callback's immutable first-rejection snapshot here. */
     static RobotStateId previous_diagnostic_state = ROBOT_STATE_COUNT;
     if (s->machine.activeState == ROBOT_STATE_FAULT &&
         previous_diagnostic_state != ROBOT_STATE_FAULT) {
         const uint32_t code = s->machine.activeFaultCode;
+#if defined(ROBOT_PRODUCTION_SIMULATION) && ROBOT_PRODUCTION_SIMULATION
         if ((code & 0xffffU)==0xE018U) {
             RobotPeerService peer;
             taskENTER_CRITICAL();peer=robot_peer_service;taskEXIT_CRITICAL();
@@ -579,6 +584,7 @@ static void trace_state(const SupervisorDiagnostics *s)
                 robot_guidance_print_failure(stderr,&first);
             else fprintf(stderr,"[E061 FIRST] no wrapper snapshot available\n");
         }
+#endif
         fprintf(stderr, "[FAULT] code=0x%05X (%u), from_state=%u, detail=0x%04X\n",
                 (unsigned)code, (unsigned)code,
                 (unsigned)((code >> 16U) & 0xffU),

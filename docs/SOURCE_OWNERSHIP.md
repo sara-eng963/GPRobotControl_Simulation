@@ -371,6 +371,24 @@ gate is not a pass. Review failures before C04; compare with the development
 checkpoint when necessary to distinguish pre-existing failures from cleanup
 regressions. Hardware timing and commissioning remain unverified.
 
+## C03 full-gate repair
+
+The first full verification at `ce7d59b` configured successfully but
+failed to compile the legacy SIL Kit runtime and did not run P05 because
+its branch-name guard rejected the cleanup branch. The failing shared
+operator transport, both runtime entry sources, legacy build definition
+and P05 runner were verified unchanged from checkpoint `fb43408`.
+The failure was therefore not introduced by the C03 source consolidation.
+
+The repair guards only unified-runtime release, peer and first-failure
+diagnostics with the existing `ROBOT_PRODUCTION_SIMULATION` compile
+definition. The legacy runtime retains its general fault and virtual F/T
+diagnostics; the unified runtime retains all its original diagnostics.
+P05 explicitly accepts the original and cleanup branch names, with its
+existing baseline ancestry check and all acceptance stages unchanged.
+No firmware, controller policy, test assertions or build targets were
+removed. Full verification must be rerun; no new PASS is claimed.
+
 ## Application inventory (historical baseline)
 
 Paths below are relative to the named Application tree and also identify the
