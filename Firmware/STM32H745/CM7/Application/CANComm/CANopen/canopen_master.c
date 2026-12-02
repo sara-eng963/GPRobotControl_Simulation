@@ -178,10 +178,36 @@ void canopen_master_close(
     );
 }
 
+bool canopen_master_abort_velocity(CanopenMaster *master)
+{
+    if (!master || !master->initialized || !master->owner_check ||
+        !owner_access_allowed(master) || !master->velocity_session_selected)
+        return false;
+    const bool started=master->velocity_cycle_started;
+    master->velocity_cycle_started=false;
+    master->velocity_fault_latched=true;
+    master->drive_command_permission=false;
+    if (!started) return true;
+    bool ok=true;
+    for (size_t i=0;i<master->node_count;++i) {
+        CanFrame frame;
+        /* Only send mode-bearing stop frames to verified speed-mode
+         * axes. Unknown-mode nodes require supervisor/hardware stop. */
+        if (master->velocity_config[i].state!=CANOPEN_VELOCITY_CONFIG_VERIFIED ||
+            !avatar_m_drive_build_rpdo3_target(&master->drives[i],
+                CIA402_CONTROLWORD_QUICK_STOP,0,&frame) ||
+            !send_frame(master,&frame)) ok=false;
+    }
+    canopen_master_invalidate_velocity_feedback(master);
+    return ok;
+}
+
 static void invalidate_velocity_config(CanopenMaster *master,size_t i,
                                        CanopenVelocityConfigState state)
 {
     master->velocity_config[i]=(CanopenVelocityConfigProgress){.state=state};
+    if (master->velocity_cycle_started)
+        (void)canopen_master_abort_velocity(master);
     if (master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
         master->sdo.velocity_configuration_step && master->sdo.node_index==i)
         master->sdo.state=CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
@@ -257,6 +283,9 @@ void canopen_master_clear_runtime(
     canopen_master_sdo_clear(
         master
     );
+    master->velocity_session_selected=false;
+    master->velocity_cycle_started=false;
+    master->velocity_fault_latched=false;
 }
 
 void canopen_master_set_drive_permission(CanopenMaster *master,
@@ -276,6 +305,11 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
+    if (!permitted && master->velocity_cycle_started)
+        (void)canopen_master_abort_velocity(master);
+    if (permitted && master->velocity_session_selected &&
+        (master->velocity_fault_latched ||
+         !canopen_master_all_velocity_configured(master))) return;
     if (permitted && master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
         master->sdo.velocity_configuration_step) return;
     master->drive_command_permission = master->initialized && permitted;
@@ -396,6 +430,11 @@ static void process_velocity_pdo(CanopenMaster *master,const CanFrame *frame,
             CanopenVelocityRx *rx=position?&master->position_rx[i]:&master->velocity_rx[i];
             rx->timestamp_ms=now_ms;
             ++rx->sequence;
+            const uint16_t status=position?drive->velocity_mode_position.statusword:
+                                          drive->velocity_feedback.statusword;
+            if (master->velocity_cycle_started &&
+                !cia402_is_operation_enabled(cia402_get_state(status)))
+                (void)canopen_master_abort_velocity(master);
         }
         return;
     }
@@ -729,7 +768,7 @@ bool canopen_master_send_sync(
 {
     if (!owner_access_allowed(master)) return false;
     if (
-        master == NULL ||
+        master == NULL || master->velocity_session_selected ||
         !master->drive_command_permission ||
         !master->initialized
     )
@@ -766,7 +805,7 @@ bool canopen_master_send_target_cycle(
 {
     if (!owner_access_allowed(master)) return false;
     if (
-        master == NULL ||
+        master == NULL || master->velocity_session_selected ||
         !master->drive_command_permission ||
         !master->initialized ||
         target_positions == NULL ||
@@ -807,6 +846,79 @@ bool canopen_master_send_target_cycle(
     if (!success) canopen_master_set_drive_permission(master, false);
     TRACE_CAN_END(success);
     return success;
+}
+
+static bool velocity_tx_gate(const CanopenMaster *master,uint32_t now_ms)
+{
+    return master && master->initialized && master->owner_check &&
+        owner_access_allowed(master) && master->velocity_session_selected &&
+        !master->velocity_fault_latched && master->drive_command_permission &&
+        master->heartbeat_timeout_ms!=0U &&
+        master->sdo.state!=CANOPEN_MASTER_SDO_PENDING &&
+        canopen_master_all_velocity_configured(master) &&
+        canopen_master_healthy(master,now_ms);
+}
+
+static bool transmit_velocity_frames(CanopenMaster *master,const int32_t *targets)
+{
+    CanFrame frames[JOINT_DRIVE_AXES];
+    for (size_t i=0;i<master->node_count;++i)
+        if (!avatar_m_drive_build_rpdo3_target(&master->drives[i],
+              CIA402_CONTROLWORD_ENABLE_OPERATION,targets[i],&frames[i])) {
+            (void)canopen_master_abort_velocity(master);
+            return false;
+        }
+    /* RPDO3 is asynchronous: partial delivery cannot be rolled back.
+     * Mark started before the first attempt and stop all axes on error. */
+    master->velocity_cycle_started=true;
+    TRACE_CAN_BEGIN();
+    for (size_t i=0;i<master->node_count;++i)
+        if (!send_frame(master,&frames[i])) {
+            (void)canopen_master_abort_velocity(master);
+            TRACE_CAN_END(false);
+            return false;
+        }
+    TRACE_CAN_END(true);
+    return true;
+}
+
+bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
+    uint32_t now_ms,uint32_t position_max_age_ms)
+{
+    if (!velocity_tx_gate(master,now_ms) || master->velocity_cycle_started)
+        return false;
+    for (size_t i=0;i<master->node_count;++i) {
+        CanopenVelocityAxisFeedback sample;
+        if (!canopen_master_read_velocity_axis(master,i,now_ms,
+                position_max_age_ms,1U,&sample) ||
+            !sample.position.fresh ||
+            !cia402_is_operation_enabled(cia402_get_state(sample.position.statusword)) ||
+            (sample.velocity.valid &&
+             !cia402_is_operation_enabled(cia402_get_state(sample.velocity.statusword))))
+            return false;
+    }
+    for (size_t i=0;i<master->node_count;++i) {
+        master->drives[i].velocity_feedback_valid=false;
+        master->velocity_rx[i].timestamp_ms=0U;
+    }
+    const int32_t zeros[JOINT_DRIVE_AXES]={0};
+    return transmit_velocity_frames(master,zeros);
+}
+
+bool canopen_master_send_velocity_cycle(CanopenMaster *master,
+    const int32_t *targets,size_t count,uint32_t now_ms,
+    uint32_t position_max_age_ms,uint32_t velocity_max_age_ms)
+{
+    if (!master || !owner_access_allowed(master) || !master->velocity_cycle_started)
+        return false;
+    if (!velocity_tx_gate(master,now_ms) || !targets ||
+        count!=master->node_count ||
+        !canopen_master_velocity_feedback_ready(master,now_ms,
+            position_max_age_ms,velocity_max_age_ms)) {
+        (void)canopen_master_abort_velocity(master);
+        return false;
+    }
+    return transmit_velocity_frames(master,targets);
 }
 
 const AvatarMDrive *canopen_master_drive(
@@ -1209,6 +1321,8 @@ bool canopen_master_begin_velocity_config_step(CanopenMaster *master,
         break;
     default: return false;
     }
+    master->velocity_session_selected=true;
+    if (master->velocity_fault_latched) return false;
     if (!built || !begin_sdo(master,node_index,&frame,index,sub,read,now_ms)) {
         p->state=CANOPEN_VELOCITY_CONFIG_FAILED;
         return false;
@@ -1227,7 +1341,7 @@ bool canopen_master_begin_set_interpolation_mode(
 {
     if (!owner_access_allowed(master)) return false;
     if (
-        master == NULL ||
+        master == NULL || master->velocity_session_selected ||
         node_index >= master->node_count
     )
     {

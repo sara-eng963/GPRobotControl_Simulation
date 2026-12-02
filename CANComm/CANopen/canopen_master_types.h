@@ -142,6 +142,12 @@ typedef struct
     CanopenVelocityConfigProgress velocity_config[JOINT_DRIVE_AXES];
     CanopenMasterSdoTransaction sdo;
 
+    /* A selected velocity session cannot fall back to RPDO4/SYNC.
+     * Failed cyclic motion is latched until explicit runtime reset. */
+    bool velocity_session_selected;
+    bool velocity_cycle_started;
+    bool velocity_fault_latched;
+
     /* Software veto only. Cleared at init and every new NMT reset cycle. */
     bool drive_command_permission;
 

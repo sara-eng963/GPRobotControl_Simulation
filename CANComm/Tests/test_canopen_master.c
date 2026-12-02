@@ -14,6 +14,7 @@ typedef struct
 {
     CanFrame tx[FAKE_CAPACITY];
     size_t tx_count;
+    size_t fail_at_tx_count; /* zero disables; fail once */
 
     CanFrame rx[FAKE_CAPACITY];
     size_t rx_head;
@@ -47,6 +48,10 @@ static CanBackendResult fake_send(
         return CAN_BACKEND_ERROR;
     }
 
+    if (fake->fail_at_tx_count && fake->tx_count==fake->fail_at_tx_count) {
+        fake->fail_at_tx_count=0;
+        return CAN_BACKEND_ERROR;
+    }
     fake->tx[fake->tx_count++] =
         *frame;
 
@@ -692,6 +697,82 @@ int main(void)
           !cm.drive_command_permission,"Six axes verify zero, active mode and timer without enabling motion");
     CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_START) &&
           canopen_master_all_velocity_configured(&cm),"NMT Start preserves verified configuration");
+    /* Snapshot the successful fake-bus commissioning fixture for isolated
+     * cyclic tests; no production state is copied or fabricated. */
+    CanopenMaster txm=cm;
+    FakeCan txf={0};
+    CanBackend txb=backend; txb.context=&txf; txm.backend=&txb;
+    const uint32_t tick=now;
+    for (uint8_t node=1;node<=6;++node) {
+        f=(CanFrame){.id=(uint16_t)(0x700+node),.dlc=1,.data={5}};
+        fake_push_rx(&txf,&f);
+        (void)avatar_m_build_tpdo1(node,1000*node,0x0037,&f); fake_push_rx(&txf,&f);
+    }
+    CHECK(canopen_master_poll(&txm,tick),"Receive fresh position and operational heartbeats");
+    fake_clear_tx(&txf);
+    CHECK(!canopen_master_prime_velocity_cycle(&txm,tick,20) && txf.tx_count==0,
+          "Prime denied before explicit permission");
+    canopen_master_set_drive_permission(&txm,true);
+    CHECK(!canopen_master_send_target_cycle(&txm,targets,6) &&
+          !canopen_master_send_sync(&txm) && txf.tx_count==0,
+          "Velocity session blocks legacy position commands and SYNC");
+    CHECK(!canopen_master_send_velocity_cycle(&txm,targets,6,tick,20,5),
+          "Nonzero transmission denied before prime");
+    CHECK(canopen_master_prime_velocity_cycle(&txm,tick,20) &&
+          txf.tx_count==6,"Prime sends exactly six zero-speed RPDO3 frames");
+    bool zero_ok=true;
+    for (size_t axis=0;axis<6;++axis) {
+        AvatarMVelocityCommand vc;
+        zero_ok=zero_ok && avatar_m_parse_rpdo3((uint8_t)(axis+1),&txf.tx[axis],&vc) &&
+            vc.target_speed==0 && vc.controlword==0x000F;
+        (void)avatar_m_build_tpdo3((uint8_t)(axis+1),0,0x0037,&f); fake_push_rx(&txf,&f);
+    }
+    CHECK(zero_ok && canopen_master_poll(&txm,tick+1),"Zero prime obtains independent TPDO3");
+    const int32_t speeds[6]={100,-200,300,-400,500,-600};
+    fake_clear_tx(&txf);
+    on_owner=false;
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+          txf.tx_count==0,"Foreign caller cannot transmit velocity");
+    on_owner=true;
+    CHECK(canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+          txf.tx_count==6,"Six signed velocity commands without SYNC");
+    bool signed_ok=true;
+    for (size_t axis=0;axis<6;++axis) {
+        AvatarMVelocityCommand vc;
+        signed_ok=signed_ok && avatar_m_parse_rpdo3((uint8_t)(axis+1),&txf.tx[axis],&vc) &&
+            vc.target_speed==speeds[axis] && vc.controlword==0x000F;
+    }
+    CHECK(signed_ok,"All six signed command payloads match");
+    CanopenMaster saved_master=txm;
+    int32_t invalid[6]={100,200,300,400,500,3001};
+    fake_clear_tx(&txf);
+    CHECK(!canopen_master_send_velocity_cycle(&txm,invalid,6,tick+1,20,5) &&
+          txf.tx_count==6 && txm.velocity_fault_latched,
+          "Invalid final axis prevalidated: only stop frames sent");
+    bool stops_ok=true;
+    for (size_t axis=0;axis<6;++axis) {
+        AvatarMVelocityCommand vc;
+        stops_ok=stops_ok && avatar_m_parse_rpdo3((uint8_t)(axis+1),&txf.tx[axis],&vc) &&
+            vc.target_speed==0 && vc.controlword==CIA402_CONTROLWORD_QUICK_STOP;
+    }
+    CHECK(stops_ok,"All stop frames carry zero and quick-stop controlword");
+    canopen_master_set_drive_permission(&txm,true);
+    CHECK(!txm.drive_command_permission && !canopen_master_prime_velocity_cycle(&txm,tick+1,20),
+          "Latched failure blocks immediate reauthorization");
+    txm=saved_master; fake_clear_tx(&txf); txf.fail_at_tx_count=2;
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+          txf.tx_count==8 && !txm.drive_command_permission && txm.velocity_fault_latched,
+          "Partial send failure: two commands then six best-effort stops");
+    txm=saved_master; fake_clear_tx(&txf);
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+7,20,5) &&
+          txf.tx_count==6 && txm.velocity_fault_latched,
+          "Stale velocity feedback triggers stop and latch");
+    txm=saved_master; fake_clear_tx(&txf);
+    canopen_master_set_drive_permission(&txm,false);
+    CHECK(txf.tx_count==6 && txm.velocity_fault_latched && !txm.drive_command_permission,
+          "Permission withdrawal stops active velocity session");
+    puts("V05.3 SIX-AXIS VELOCITY TRANSMISSION");
+
     CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_PRE_OPERATIONAL) &&
           !canopen_master_all_velocity_configured(&cm),"New pre-op session clears verification");
 
