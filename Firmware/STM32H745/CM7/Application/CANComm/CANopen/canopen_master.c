@@ -11,6 +11,7 @@
 #include "canopen_heartbeat.h"
 #include "canopen_ids.h"
 #include "canopen_objects.h"
+#include "../../ServoDrive/AvatarM/avatar_m_registers.h"
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <stddef.h>
@@ -177,6 +178,21 @@ void canopen_master_close(
     );
 }
 
+static void invalidate_velocity_config(CanopenMaster *master,size_t i,
+                                       CanopenVelocityConfigState state)
+{
+    master->velocity_config[i]=(CanopenVelocityConfigProgress){.state=state};
+    if (master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
+        master->sdo.velocity_configuration_step && master->sdo.node_index==i)
+        master->sdo.state=CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
+}
+
+static void invalidate_all_velocity_config(CanopenMaster *master)
+{
+    for (size_t i=0;i<master->node_count;++i)
+        invalidate_velocity_config(master,i,CANOPEN_VELOCITY_CONFIG_IDLE);
+}
+
 static void invalidate_velocity_axis(CanopenMaster *master, size_t index)
 {
     avatar_m_drive_invalidate_velocity_feedback(&master->drives[index]);
@@ -235,6 +251,7 @@ void canopen_master_clear_runtime(
         memset(&master->latest_tpdo[i], 0, sizeof(master->latest_tpdo[i]));
         master->position_rx[i]=(CanopenVelocityRx){0};
         master->velocity_rx[i]=(CanopenVelocityRx){0};
+        master->velocity_config[i]=(CanopenVelocityConfigProgress){0};
     }
 
     canopen_master_sdo_clear(
@@ -259,6 +276,8 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
+    if (permitted && master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
+        master->sdo.velocity_configuration_step) return;
     master->drive_command_permission = master->initialized && permitted;
 }
 
@@ -302,6 +321,8 @@ static void process_heartbeat(
         return;
     }
 
+    const bool was_operational=master->drives[index].heartbeat_state==
+        AVATAR_M_HEARTBEAT_STATE_OPERATIONAL;
     if (avatar_m_drive_process_heartbeat(
             &master->drives[index],
             frame))
@@ -311,8 +332,14 @@ static void process_heartbeat(
 
         master->heartbeat_timestamp_valid[index] =
             true;
-        if (heartbeat.state!=CANOPEN_HEARTBEAT_OPERATIONAL)
+        if (heartbeat.state!=CANOPEN_HEARTBEAT_OPERATIONAL) {
             invalidate_velocity_axis(master,(size_t)index);
+            /* Repeated pre-op heartbeats are normal during configuration.
+             * An unexpected boot-up, alarm or departure from operational
+             * invalidates the configuration, including pending SDOs. */
+            if (was_operational || heartbeat.state!=CANOPEN_HEARTBEAT_PRE_OPERATIONAL)
+                invalidate_velocity_config(master,(size_t)index,CANOPEN_VELOCITY_CONFIG_IDLE);
+        }
     }
 }
 
@@ -374,6 +401,39 @@ static void process_velocity_pdo(CanopenMaster *master,const CanFrame *frame,
     }
 }
 
+static void finish_velocity_config_step(CanopenMaster *master,
+                                        const CanopenSdoResponse *response)
+{
+    if (!master->sdo.velocity_configuration_step) return;
+    CanopenVelocityConfigProgress *p=&master->velocity_config[master->sdo.node_index];
+    if (response->type==CANOPEN_SDO_RESPONSE_ABORT) {
+        p->state=CANOPEN_VELOCITY_CONFIG_FAILED;
+        return;
+    }
+    bool match=true;
+    switch (p->state) {
+    case CANOPEN_VELOCITY_CONFIG_IDLE:
+    case CANOPEN_VELOCITY_CONFIG_ZERO_WRITTEN:
+    case CANOPEN_VELOCITY_CONFIG_ZERO_VERIFIED:
+        match=response->type==CANOPEN_SDO_RESPONSE_WRITE_OK;
+        break;
+    case CANOPEN_VELOCITY_CONFIG_MODE_WRITTEN:
+        match=response->type==CANOPEN_SDO_RESPONSE_READ &&
+              response->data_size==1U && response->value==(uint32_t)AVATAR_M_MODE_SPEED;
+        break;
+    case CANOPEN_VELOCITY_CONFIG_MODE_VERIFIED:
+        match=response->type==CANOPEN_SDO_RESPONSE_READ &&
+              response->data_size==4U && response->value==0U;
+        break;
+    case CANOPEN_VELOCITY_CONFIG_TIMER_WRITTEN:
+        match=response->type==CANOPEN_SDO_RESPONSE_READ &&
+              response->data_size==2U && response->value==p->position_period_ms;
+        break;
+    default: match=false; break;
+    }
+    p->state=match?(CanopenVelocityConfigState)(p->state+1):CANOPEN_VELOCITY_CONFIG_FAILED;
+}
+
 static void process_sdo_response(
     CanopenMaster *master,
     const CanFrame *frame
@@ -428,6 +488,7 @@ static void process_sdo_response(
         CANOPEN_SDO_RESPONSE_ABORT
     )
     {
+        finish_velocity_config_step(master,&response);
         master->sdo.state =
             CANOPEN_MASTER_SDO_ABORT;
 
@@ -442,7 +503,13 @@ static void process_sdo_response(
     {
         master->sdo.state =
             CANOPEN_MASTER_SDO_COMPLETE;
+        finish_velocity_config_step(master,&response);
 
+        /* Even an unrelated mode-display read can reveal a lost mode. */
+        if (response.index==AVATAR_M_OD_MODES_OF_OPERATION_DISPLAY &&
+            (response.data_size!=1U || response.value!=(uint32_t)AVATAR_M_MODE_SPEED) &&
+            master->velocity_config[master->sdo.node_index].state==CANOPEN_VELOCITY_CONFIG_VERIFIED)
+            invalidate_velocity_config(master,master->sdo.node_index,CANOPEN_VELOCITY_CONFIG_FAILED);
         return;
     }
 
@@ -454,6 +521,7 @@ static void process_sdo_response(
     {
         master->sdo.state =
             CANOPEN_MASTER_SDO_COMPLETE;
+        finish_velocity_config_step(master,&response);
     }
 }
 
@@ -510,12 +578,24 @@ bool canopen_master_poll(
 
     /* Check old heartbeat ages BEFORE consuming a renewed heartbeat.
      * Recovery cannot make pre-outage samples valid again. */
-    for (size_t i=0;i<master->node_count;++i)
+    for (size_t i=0;i<master->node_count;++i) {
         if (!axis_heartbeat_fresh(master,i,now_ms)) invalidate_velocity_axis(master,i);
+        if (master->heartbeat_timestamp_valid[i] && master->heartbeat_timeout_ms &&
+            (uint32_t)(now_ms-master->last_heartbeat_ms[i])>master->heartbeat_timeout_ms)
+            invalidate_velocity_config(master,i,CANOPEN_VELOCITY_CONFIG_IDLE);
+    }
+    /* A late response cannot advance this commissioning sequence. */
+    if (master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
+        master->sdo.velocity_configuration_step &&
+        (uint32_t)(now_ms-master->sdo.started_ms)>=master->sdo_timeout_ms) {
+        master->velocity_config[master->sdo.node_index].state=CANOPEN_VELOCITY_CONFIG_FAILED;
+        master->sdo.state=CANOPEN_MASTER_SDO_TIMEOUT;
+    }
 
     if (!canopen_master_service_heartbeat(master, now_ms))
     {
         canopen_master_invalidate_velocity_feedback(master);
+        invalidate_all_velocity_config(master);
         return false;
     }
 
@@ -557,6 +637,7 @@ bool canopen_master_poll(
             }
 
             canopen_master_invalidate_velocity_feedback(master);
+            invalidate_all_velocity_config(master);
             return false;
         }
 
@@ -620,8 +701,10 @@ bool canopen_master_send_nmt_all(
     if (command==CANOPEN_NMT_RESET_COMMUNICATION ||
         command==CANOPEN_NMT_RESET_APPLICATION ||
         command==CANOPEN_NMT_STOP ||
-        command==CANOPEN_NMT_PRE_OPERATIONAL)
+        command==CANOPEN_NMT_PRE_OPERATIONAL) {
         canopen_master_invalidate_velocity_feedback(master);
+        invalidate_all_velocity_config(master);
+    }
 
     CanFrame frame;
 
@@ -989,6 +1072,9 @@ void canopen_master_sdo_clear(
         return;
     }
 
+    if (master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
+        master->sdo.velocity_configuration_step)
+        master->velocity_config[master->sdo.node_index].state=CANOPEN_VELOCITY_CONFIG_FAILED;
     memset(
         &master->sdo,
         0,
@@ -1056,6 +1142,83 @@ static bool begin_sdo(
     return true;
 }
 
+CanopenVelocityConfigState canopen_master_velocity_config_state(
+    const CanopenMaster *master,size_t node_index)
+{
+    if (!master || !master->initialized || !owner_access_allowed(master) ||
+        node_index>=master->node_count) return CANOPEN_VELOCITY_CONFIG_FAILED;
+    return master->velocity_config[node_index].state;
+}
+
+bool canopen_master_all_velocity_configured(const CanopenMaster *master)
+{
+    if (!master || !master->initialized || !owner_access_allowed(master) ||
+        !master->node_count) return false;
+    for (size_t i=0;i<master->node_count;++i)
+        if (master->velocity_config[i].state!=CANOPEN_VELOCITY_CONFIG_VERIFIED)
+            return false;
+    return true;
+}
+
+bool canopen_master_begin_velocity_config_step(CanopenMaster *master,
+    size_t node_index,uint16_t period,uint32_t now_ms)
+{
+    if (!master || !master->initialized || !master->owner_check ||
+        !owner_access_allowed(master) || master->drive_command_permission ||
+        node_index>=master->node_count || !period || period>1000U ||
+        !master->sdo_timeout_ms || master->sdo.state!=CANOPEN_MASTER_SDO_IDLE)
+        return false;
+    AvatarMDrive *drive=&master->drives[node_index];
+    if (!drive->heartbeat_seen || !master->heartbeat_timestamp_valid[node_index] ||
+        (drive->heartbeat_state!=AVATAR_M_HEARTBEAT_STATE_PRE_OPERATIONAL &&
+         drive->heartbeat_state!=AVATAR_M_HEARTBEAT_STATE_BOOTUP) ||
+        (master->heartbeat_timeout_ms &&
+         (uint32_t)(now_ms-master->last_heartbeat_ms[node_index])>master->heartbeat_timeout_ms))
+        return false;
+    CanopenVelocityConfigProgress *p=&master->velocity_config[node_index];
+    if (p->state!=CANOPEN_VELOCITY_CONFIG_IDLE && p->position_period_ms!=period)
+        return false;
+    CanFrame frame;
+    bool built=false,read=false;
+    uint16_t index=0;
+    uint8_t sub=0;
+    switch (p->state) {
+    case CANOPEN_VELOCITY_CONFIG_IDLE:
+        index=AVATAR_M_OD_TARGET_VELOCITY;
+        built=avatar_m_drive_build_zero_target_speed(drive,&frame);
+        break;
+    case CANOPEN_VELOCITY_CONFIG_ZERO_WRITTEN:
+        index=AVATAR_M_OD_MODES_OF_OPERATION;
+        built=avatar_m_drive_build_set_speed_mode(drive,&frame);
+        break;
+    case CANOPEN_VELOCITY_CONFIG_MODE_WRITTEN:
+        index=AVATAR_M_OD_MODES_OF_OPERATION_DISPLAY; read=true;
+        built=avatar_m_drive_build_read_mode_display(drive,&frame);
+        break;
+    case CANOPEN_VELOCITY_CONFIG_MODE_VERIFIED:
+        index=AVATAR_M_OD_TARGET_VELOCITY; read=true;
+        built=canopen_sdo_build_read(drive->node_id,index,sub,&frame);
+        break;
+    case CANOPEN_VELOCITY_CONFIG_ZERO_VERIFIED:
+        index=CANOPEN_OD_TPDO1_COMMUNICATION; sub=CANOPEN_PDO_SUBINDEX_EVENT_TIMER;
+        built=avatar_m_drive_build_set_position_event_timer(drive,period,&frame);
+        break;
+    case CANOPEN_VELOCITY_CONFIG_TIMER_WRITTEN:
+        index=CANOPEN_OD_TPDO1_COMMUNICATION; sub=CANOPEN_PDO_SUBINDEX_EVENT_TIMER; read=true;
+        built=avatar_m_drive_build_read_position_event_timer(drive,&frame);
+        break;
+    default: return false;
+    }
+    if (!built || !begin_sdo(master,node_index,&frame,index,sub,read,now_ms)) {
+        p->state=CANOPEN_VELOCITY_CONFIG_FAILED;
+        return false;
+    }
+    p->position_period_ms=period;
+    master->sdo.velocity_configuration_step=true;
+    invalidate_velocity_axis(master,node_index);
+    return true;
+}
+
 bool canopen_master_begin_set_interpolation_mode(
     CanopenMaster *master,
     size_t node_index,
@@ -1081,7 +1244,10 @@ bool canopen_master_begin_set_interpolation_mode(
     }
 
     const bool started=begin_sdo(master,node_index,&frame,0x6060U,0x00U,false,now_ms);
-    if (started) invalidate_velocity_axis(master,node_index);
+    if (started) {
+        invalidate_velocity_axis(master,node_index);
+        invalidate_velocity_config(master,node_index,CANOPEN_VELOCITY_CONFIG_IDLE);
+    }
     return started;
 }
 

@@ -199,6 +199,22 @@ void canopen_master_sdo_clear(
     CanopenMaster *master
 );
 
+/* Execute one nonblocking step of stopped, pre-operational mode-3
+ * configuration. Requires bound owner, denied motion, observed pre-op
+ * or boot-up heartbeat, and nonzero SDO timeout. Call only after clearing
+ * the preceding SDO result. Use the same nonzero event period throughout.
+ * Sequence: zero target write, mode write, active mode read, zero target
+ * read, event timer write, timer read. No controlword enable is sent.
+ * A failed/aborted/timed-out step requires a new NMT reset/pre-op session.
+ * SDO_COMPLETE reports transport completion; configuration progress
+ * separately reports whether the readback matched. */
+bool canopen_master_begin_velocity_config_step(CanopenMaster *master,
+    size_t node_index, uint16_t position_period_ms, uint32_t now_ms);
+
+CanopenVelocityConfigState canopen_master_velocity_config_state(
+    const CanopenMaster *master,size_t node_index);
+bool canopen_master_all_velocity_configured(const CanopenMaster *master);
+
 bool canopen_master_begin_set_interpolation_mode(
     CanopenMaster *master,
     size_t node_index,

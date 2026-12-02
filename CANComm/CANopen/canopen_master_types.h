@@ -47,6 +47,25 @@ typedef struct
 
 } CanopenMasterConfig;
 
+/* Progress of one axis's stopped, pre-operational configuration.
+ * These are observations of acknowledged writes / matching readbacks,
+ * not proof of physical commissioning or permission to move. */
+typedef enum {
+    CANOPEN_VELOCITY_CONFIG_IDLE=0,
+    CANOPEN_VELOCITY_CONFIG_ZERO_WRITTEN,
+    CANOPEN_VELOCITY_CONFIG_MODE_WRITTEN,
+    CANOPEN_VELOCITY_CONFIG_MODE_VERIFIED,
+    CANOPEN_VELOCITY_CONFIG_ZERO_VERIFIED,
+    CANOPEN_VELOCITY_CONFIG_TIMER_WRITTEN,
+    CANOPEN_VELOCITY_CONFIG_VERIFIED,
+    CANOPEN_VELOCITY_CONFIG_FAILED
+} CanopenVelocityConfigState;
+
+typedef struct {
+    CanopenVelocityConfigState state;
+    uint16_t position_period_ms;
+} CanopenVelocityConfigProgress;
+
 typedef struct
 {
     CanopenMasterSdoState state;
@@ -56,6 +75,7 @@ typedef struct
     uint8_t subindex;
 
     bool expects_read;
+    bool velocity_configuration_step;
 
     uint32_t started_ms;
 
@@ -119,6 +139,7 @@ typedef struct
     CanopenVelocityRx position_rx[JOINT_DRIVE_AXES];
     CanopenVelocityRx velocity_rx[JOINT_DRIVE_AXES];
 
+    CanopenVelocityConfigProgress velocity_config[JOINT_DRIVE_AXES];
     CanopenMasterSdoTransaction sdo;
 
     /* Software veto only. Cleared at init and every new NMT reset cycle. */

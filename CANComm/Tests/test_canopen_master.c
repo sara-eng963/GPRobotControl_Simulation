@@ -638,6 +638,93 @@ int main(void)
           "Explicit invalidation preserves receive counters");
     puts("V05.1 INDEPENDENT MASTER FEEDBACK");
 
+    FakeCan cf={0};
+    CanBackend cb=backend; cb.context=&cf;
+    config.backend=&cb; config.heartbeat_timeout_ms=100;
+    CanopenMaster cm;
+    CHECK(canopen_master_init(&cm,&config) &&
+          canopen_master_bind_runtime_owner(&cm,fake_runtime_owner,&on_owner),
+          "Initialize commissioning fixture");
+    CHECK(!canopen_master_begin_velocity_config_step(&cm,0,10,0),
+          "Require observed pre-operational or boot-up heartbeat");
+    for (uint8_t node=1;node<=6;++node) {
+        f=(CanFrame){.id=(uint16_t)(0x700+node),.dlc=1,.data={0x7F}};
+        fake_push_rx(&cf,&f);
+    }
+    CHECK(canopen_master_poll(&cm,0),"All six pre-operational heartbeats observed");
+    const uint16_t indices[]={0x60FF,0x6060,0x6061,0x60FF,0x1800,0x1800};
+    const uint8_t subs[]={0,0,0,0,5,5};
+    const uint8_t commands[]={0x23,0x2F,0x40,0x40,0x2B,0x40};
+    const uint8_t values[]={0,3,0,0,10,0};
+    const uint8_t replies[]={0x60,0x60,0x4F,0x43,0x60,0x4B};
+    const uint8_t reply_values[]={0,0,3,0,0,10};
+    uint32_t now=1;
+    bool all_ok=true;
+    for (size_t axis=0;axis<6;++axis) {
+        for(size_t step=0;step<6;++step) {
+            fake_clear_tx(&cf);
+            cf.rx_head=cf.rx_tail=0;
+            if (!canopen_master_begin_velocity_config_step(&cm,axis,10,now) ||
+                cf.tx_count!=1 || cf.tx[0].id!=0x601U+axis ||
+                cf.tx[0].data[0]!=commands[step] ||
+                cf.tx[0].data[1]!=(uint8_t)indices[step] ||
+                cf.tx[0].data[2]!=(uint8_t)(indices[step]>>8) ||
+                cf.tx[0].data[3]!=subs[step] || cf.tx[0].data[4]!=values[step]) {
+                all_ok=false; break;
+            }
+            if (canopen_master_begin_velocity_config_step(&cm,axis,10,now)) all_ok=false;
+            canopen_master_set_drive_permission(&cm,true);
+            if (cm.drive_command_permission) all_ok=false;
+            f=(CanFrame){.id=(uint16_t)(0x581+axis),.dlc=8,
+                .data={replies[step],(uint8_t)indices[step],
+                       (uint8_t)(indices[step]>>8),subs[step],reply_values[step]}};
+            fake_push_rx(&cf,&f);
+            if (!canopen_master_poll(&cm,now+1) ||
+                canopen_master_sdo_state(&cm)!=CANOPEN_MASTER_SDO_COMPLETE ||
+                canopen_master_velocity_config_state(&cm,axis)!=(CanopenVelocityConfigState)(step+1))
+                all_ok=false;
+            if (axis==5 && step<5 && canopen_master_all_velocity_configured(&cm)) all_ok=false;
+            canopen_master_sdo_clear(&cm);
+            now+=2;
+        }
+    }
+    CHECK(all_ok && canopen_master_all_velocity_configured(&cm) &&
+          !cm.drive_command_permission,"Six axes verify zero, active mode and timer without enabling motion");
+    CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_START) &&
+          canopen_master_all_velocity_configured(&cm),"NMT Start preserves verified configuration");
+    CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_PRE_OPERATIONAL) &&
+          !canopen_master_all_velocity_configured(&cm),"New pre-op session clears verification");
+
+    /* A matched transport read response with wrong mode must fail verification. */
+    for (size_t step=0;step<3;++step) {
+        cf.rx_head=cf.rx_tail=0;
+        CHECK(canopen_master_begin_velocity_config_step(&cm,0,10,now),"Start mode mismatch fixture step");
+        f=(CanFrame){.id=0x581,.dlc=8,.data={replies[step],(uint8_t)indices[step],
+            (uint8_t)(indices[step]>>8),subs[step],step==2?7:0}};
+        fake_push_rx(&cf,&f);
+        (void)canopen_master_poll(&cm,now+1);
+        canopen_master_sdo_clear(&cm);
+        now+=2;
+    }
+    CHECK(canopen_master_velocity_config_state(&cm,0)==CANOPEN_VELOCITY_CONFIG_FAILED &&
+          !canopen_master_begin_velocity_config_step(&cm,0,10,now),
+          "Wrong active mode readback fails closed");
+    CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_PRE_OPERATIONAL),"Reset failed configuration");
+    CHECK(canopen_master_begin_velocity_config_step(&cm,0,10,now),"Start timeout fixture");
+    cf.rx_head=cf.rx_tail=0;
+    f=(CanFrame){.id=0x581,.dlc=8,.data={0x60,0xFF,0x60,0}};
+    fake_push_rx(&cf,&f);
+    CHECK(canopen_master_poll(&cm,now+10) &&
+          canopen_master_sdo_state(&cm)==CANOPEN_MASTER_SDO_TIMEOUT &&
+          canopen_master_velocity_config_state(&cm,0)==CANOPEN_VELOCITY_CONFIG_FAILED,
+          "Late write acknowledgement cannot advance configuration");
+    canopen_master_sdo_clear(&cm);
+    on_owner=false;
+    CHECK(!canopen_master_begin_velocity_config_step(&cm,1,10,now+10) &&
+          !canopen_master_all_velocity_configured(&cm),"Foreign task denied configuration");
+    on_owner=true;
+    puts("V05.2 SPEED MODE CONFIGURATION");
+
     printf(
         "\nTests failed: %d\n",
         failures
