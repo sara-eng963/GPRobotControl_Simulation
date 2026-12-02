@@ -362,6 +362,24 @@ target_compile_features(avatar_m_canopen_test PRIVATE c_std_11)
 target_link_libraries(avatar_m_canopen_test PRIVATE avatar_drives)
 add_test(NAME avatar_m_canopen_test COMMAND avatar_m_canopen_test)
 
+# Native protocol fixtures previously available only as standalone builds.
+add_executable(canopen_management_test CANComm/Tests/test_canopen_management.c)
+target_compile_features(canopen_management_test PRIVATE c_std_11)
+target_link_libraries(canopen_management_test PRIVATE canopen_stack)
+add_test(NAME canopen_management_test COMMAND canopen_management_test)
+
+add_executable(avatar_m_drive_test ServoDrive/AvatarM/Tests/test_avatar_m_drive.c)
+target_compile_features(avatar_m_drive_test PRIVATE c_std_11)
+target_link_libraries(avatar_m_drive_test PRIVATE avatar_drives canopen_stack)
+add_test(NAME avatar_m_drive_test COMMAND avatar_m_drive_test)
+
+add_executable(avatar_m_node_sim_test
+    ServoDrive/AvatarM/Sim/test_avatar_m_node_sim.c
+    ServoDrive/AvatarM/Sim/avatar_m_node_sim.c)
+target_compile_features(avatar_m_node_sim_test PRIVATE c_std_11)
+target_link_libraries(avatar_m_node_sim_test PRIVATE avatar_drives)
+add_test(NAME avatar_m_node_sim_test COMMAND avatar_m_node_sim_test)
+
 add_executable(canopen_master_test
     CANComm/Tests/test_canopen_master.c
     ${ROBOT_DRIVE_PORT_SOURCES}

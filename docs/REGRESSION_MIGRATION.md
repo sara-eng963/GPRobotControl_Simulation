@@ -427,3 +427,17 @@ without changing its assertions. Current hardware verification instructions
 now use the unified gate. Historical reports retain their original context.
 No active functional test registration, production implementation, or ARM
 build graph is changed by C07.2. Regression verification pending.
+
+Local C07.2 evidence at 2b2f993: incremental build PASS; all six targeted
+regressions PASS (92.45 s): portable protocol, verification contracts,
+production sequence, sustained virtual F/T, flash cancel/program failure.
+
+## C08.1 — register existing native protocol fixtures
+
+The CANopen management, AVATAR drive and virtual-node fixtures contain
+behavioral assertions for wire encoding, response parsing, device behavior
+and simulated heartbeat watchdogs. Register all three unchanged in root
+CTest using the existing protocol and drive libraries. Require their
+registrations in the strict verifier. Retain the standalone entrypoints
+until a consumer scan and targeted execution establish safe retirement.
+No test assertions or production implementations changed. Verification pending.

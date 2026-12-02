@@ -21,6 +21,7 @@ REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_
                   'robot_guidance_first_failure', 'robot_guidance_zero_runtime',
                   'robot_guidance_mode_contract',
                   'supervisor_interface_test', 'canopen_master_test', 'canopen_bounded_rx_test',
+                  'canopen_management_test', 'avatar_m_drive_test', 'avatar_m_node_sim_test',
                   'joint_drive_boot_test', 'path_execution_prefetch_test',
                   'intercore_trajectory_path_port_test', 'stm32_state_machine_alignment',
                   'stm32_portable_protocol_regressions', 'robot_slow_checkpoint_sequence',
