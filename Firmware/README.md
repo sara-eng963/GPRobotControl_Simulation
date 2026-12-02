@@ -124,8 +124,8 @@ Run host CMake/CTest as described in ../README.md for IPC, control, storage,
 hand-guiding, SIL Kit and optional Renode regressions.
 
 Superseded staging/release scripts are retained in [Git history](https://github.com/sara-eng963/GPRobotControl_Simulation/tree/a70d69c573547b122943e0f652654fe019f38c9d/Firmware/Tests/historical), not the active checkout.
-STAGE*.md, FDCAN1_CUBEMX_CONFIGURATION.md and TIM2_TIM3_CUBEMX_CONFIGURATION.md
-are historical milestone evidence. Their old II-package, staging paths, clocks
-and pin assumptions are not current build instructions. Physical pin mapping
-is unfinished; HARDWARE_ARRIVAL_VERIFICATION_PLAN.md is a planning checklist
-that must be checked against the actual ZIT6 board before hardware work.
+The earlier Stage 1–3 and CubeMX reports are linked in the
+[historical records index](History/README.md). Their old II-package, staging
+paths, clocks and pin assumptions are not current build instructions.
+Physical pin mapping is unfinished; the [hardware arrival verification plan](HARDWARE_ARRIVAL_VERIFICATION_PLAN.md)
+remains a planning checklist to reconcile with the actual ZIT6 board.

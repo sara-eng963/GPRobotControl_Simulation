@@ -65,7 +65,7 @@ not pretend that the existing single-RTOS POSIX simulator is already dual-core.
   Never reset a live mailbox. Handle full queues and stale messages at
   the application layer. This is not a physical safety mechanism.
 
-See the [verified Stage 1 STM32H745 firmware record](../Firmware/STAGE1_DUAL_CORE_FOUNDATION.md) for the source-backed CubeMX settings and dual-image build evidence.
+See the [historical Stage 1 STM32H745 firmware record](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/67ea00ba63b3f61019062986df96f9db399dcc2a/Firmware/STAGE1_DUAL_CORE_FOUNDATION.md) for the source-backed CubeMX settings and dual-image build evidence.
 
 ## STM32H745 integration gate
 - Allocate IpcShared in SRAM visible to both CPUs via BOTH linker scripts.

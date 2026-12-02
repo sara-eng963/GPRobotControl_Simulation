@@ -502,3 +502,18 @@ Reduce the source-ownership and simulation guides to current responsibilities,
 entrypoints and limitations. Preserve their full prior contents at 153695b.
 Correct the unified guide's stale claim that the retired legacy runtime remains
 available. No source code, build configuration or test behavior changed.
+
+## C09.2 — historical firmware documentation retirement
+
+C09.1 synchronized with clean status and no whitespace errors reported.
+The first reference scan failed because Bash history expansion rewrote
+an exclusion pathspec; the corrected scan using :(exclude) succeeded.
+It found references to the 26 historical Markdown files only in documentation.
+Retire the Stage 1–3 reports, original FDCAN/timer configuration notes and
+two old migration/FIFO README files. All 26 remain byte-identical in the
+pinned pre-removal revision 67ea00b. Update the retained firmware index,
+firmware README, Intercore README and hardware arrival plan references.
+The hardware plan retains its detailed checklist and labels its October
+baseline historical. Keep P02–P05 reports, migration/alignment evidence,
+current subsystem guides and hardware verification plan. No code or tests
+changed. Local documentation verification pending.

@@ -19,11 +19,16 @@ tags: [robotics-firmware, stm32h745, hardware-bringup, canopen, safety, verifica
 > `canopen_master_poll()` loop now has a 32-frame-per-call limit.
 > The M4 validation/readback worker and HMI lifecycle are compiled and
 > software tested, but **real NOR board providers are still absent**.
-> Refer to `STAGE3_C3_HARDWARE_HANDOFF.md` and the latest accepted
-> C2 report for current status; none of the hardware H0–H10 gates has
-> passed merely because of a software change.
+> The [historical C3 handoff](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/67ea00ba63b3f61019062986df96f9db399dcc2a/Firmware/STAGE3_C3_HARDWARE_HANDOFF.md) and C2 report describe that milestone.
+> For current software status see the [firmware README](README.md).
+> None of the hardware H0–H10 gates has passed merely because of a software change.
 >
-## 0. Current project baseline — distinguish code from hardware
+## 0. Historical October 14 baseline — distinguish code from hardware
+
+This table describes the original II-package development stage, not the current
+ZIT6 source tree. Use the current .ioc, firmware README and actual board
+revision for configuration. Do not apply provisional clocks or pin assignments
+from this historical table.
 
 | Subsystem | Implemented / verified in software so far | NOT YET VERIFIED / still to implement |
 | --- | --- | --- |
@@ -40,7 +45,7 @@ tags: [robotics-firmware, stm32h745, hardware-bringup, canopen, safety, verifica
 | Hand guiding | Proposed external handle with a **6-axis force/torque sensor on the handle itself** | Sensor procurement, mounting/calibration, RS-485 electrical/protocol integration, handling, safe operation |
 | Safety | Fail-closed software state machine and no-operation default board hook | Real independent E-stop, protective stop, drive inhibit/STO, brakes, wiring and systematic validation |
 
-For configuration decisions made in CubeMX on 2026-10-14, use **[FDCAN1_CUBEMX_CONFIGURATION.md](FDCAN1_CUBEMX_CONFIGURATION.md)**. For progress and unresolved source integration, use **[STAGE3_APPLICATION_INTEGRATION.md](STAGE3_APPLICATION_INTEGRATION.md)**. These files are **design evidence, not physical acceptance certificates**.
+For configuration decisions made in CubeMX on 2026-10-14, use **[historical FDCAN configuration](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/67ea00ba63b3f61019062986df96f9db399dcc2a/Firmware/FDCAN1_CUBEMX_CONFIGURATION.md)**. For progress and unresolved source integration, use **[historical application integration](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/67ea00ba63b3f61019062986df96f9db399dcc2a/Firmware/STAGE3_APPLICATION_INTEGRATION.md)**. These files are **design evidence, not physical acceptance certificates**.
 
 ## 1. Before arrival: assemble an evidence pack
 
