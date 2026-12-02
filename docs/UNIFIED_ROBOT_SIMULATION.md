@@ -25,12 +25,29 @@ cmake --version
 ~~~
 
 CMake 3.28 or newer is required. Reuse existing dependencies. The host build
-expects `../FreeRTOS-Kernel`; if absent, install the previously used version:
+expects `../FreeRTOS-Kernel`. The verified local host checkout is the
+[upstream commit 8be86d4a24](https://github.com/FreeRTOS/FreeRTOS-Kernel/commit/8be86d4a24fd4091f8f4192018423ab590f408db),
+not a tagged release. CI uses the same exact revision. If the sibling checkout
+is absent, install it as follows:
 
 ~~~bash
-git clone --depth 1 --branch V11.1.0 \
-  https://github.com/FreeRTOS/FreeRTOS-Kernel.git ../FreeRTOS-Kernel
+if [ ! -e ../FreeRTOS-Kernel ]; then
+  git init ../FreeRTOS-Kernel &&
+  git -C ../FreeRTOS-Kernel fetch --depth 1 \
+    https://github.com/FreeRTOS/FreeRTOS-Kernel.git 8be86d4a24fd4091f8f4192018423ab590f408db &&
+  git -C ../FreeRTOS-Kernel checkout --detach FETCH_HEAD
+fi
+git -C ../FreeRTOS-Kernel rev-parse HEAD
+git -C ../FreeRTOS-Kernel status --short
 ~~~
+
+Expected HEAD: `8be86d4a24fd4091f8f4192018423ab590f408db`, clean status.
+Do not automatically replace an existing dependency checkout. Other host
+kernel revisions require separate verification. The target firmware vendors
+FreeRTOS 10.6.2 independently.
+
+Recorded WSL tools: Ubuntu GCC 13.3.0, ARM GNU GCC 13.2.1, CMake 3.28.3,
+Renode 1.17.0. These are observed versions, not exact pins for all CI packages.
 
 Install or reuse SIL Kit 5.0.7 for Ubuntu 24.04 x86_64 and point
 `SILKIT_ROOT` to the SDK directory containing `bin/sil-kit-registry`.

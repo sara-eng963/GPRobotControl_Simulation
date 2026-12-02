@@ -122,3 +122,18 @@ rather than latest; the focused SIL Kit gate builds and executes the four
 new transport/node/SDK cases as well as its existing production cases.
 No runtime, watchdog or test assertion changes. CI execution pending;
 FreeRTOS version alignment and P05 branch admission are separate steps.
+
+Local C10.1 inspection at fe90ea2: fast-forward succeeded, but committed
+diff check reported a blank line at EOF in the SIL Kit regression workflow.
+Inspection also found a truncated CTest filter (missing end anchor and quote).
+Both are repaired in C10.2; the original commit is not accepted as clean.
+
+## C10.2 — host dependency pin
+
+Local dependency inspection: clean upstream FreeRTOS commit
+8be86d4a24fd4091f8f4192018423ab590f408db (describe: V10.4.3-802-g8be86d4a2),
+SIL Kit 5.0.7, CMake 3.28.3, GCC 13.3.0, ARM GCC 13.2.1, Renode 1.17.0.
+Use that verified host kernel commit in the three CI host-kernel installs
+and setup documentation, not the inconsistent V11.1.0/V11.2.0 tags.
+No local dependency replacement, target kernel or runtime code change.
+CI execution and final acceptance remain pending.

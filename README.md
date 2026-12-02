@@ -56,7 +56,10 @@ See [firmware source ownership](Firmware/README.md).
 
 Host prerequisites: CMake 3.28+, C/C++ compilers, raylib Linux development
 dependencies, initialized Git submodules and the POSIX FreeRTOS kernel
-at `../FreeRTOS-Kernel`. Use SIL Kit 5.0.7 for network simulation.
+at `../FreeRTOS-Kernel`, pinned for reproducibility to upstream commit
+`8be86d4a24fd4091f8f4192018423ab590f408db`. Use SIL Kit 5.0.7 for network
+simulation. See the [dependency setup](docs/UNIFIED_ROBOT_SIMULATION.md#1-dependencies).
+The STM32 firmware separately vendors FreeRTOS 10.6.2.
 
 ~~~bash
 git submodule update --init --recursive

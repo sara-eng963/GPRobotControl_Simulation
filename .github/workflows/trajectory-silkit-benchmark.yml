@@ -31,8 +31,11 @@ jobs:
           sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev \
             libxi-dev libgl1-mesa-dev libxcursor-dev libxinerama-dev \
             libxkbcommon-dev unzip
-          git clone --depth 1 --branch V11.2.0 \
-            https://github.com/FreeRTOS/FreeRTOS-Kernel.git ../FreeRTOS-Kernel
+          git init ../FreeRTOS-Kernel
+          git -C ../FreeRTOS-Kernel fetch --depth 1 \
+            https://github.com/FreeRTOS/FreeRTOS-Kernel.git 8be86d4a24fd4091f8f4192018423ab590f408db
+          git -C ../FreeRTOS-Kernel checkout --detach FETCH_HEAD
+          test "$(git -C ../FreeRTOS-Kernel rev-parse HEAD)" = "8be86d4a24fd4091f8f4192018423ab590f408db"
       - name: Download SIL Kit 5.0.7 for Ubuntu
         run: |
           set -euo pipefail
