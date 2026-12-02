@@ -147,6 +147,13 @@ typedef struct
     bool velocity_session_selected;
     bool velocity_cycle_started;
     bool velocity_fault_latched;
+    /* Fixed per-session timing contract, selected by the owner at prime.
+     * Stop mask denotes unaccepted/unattempted requests, NOT measured stop. */
+    uint32_t velocity_position_max_age_ms;
+    uint32_t velocity_feedback_max_age_ms;
+    uint32_t velocity_command_max_gap_ms;
+    uint32_t velocity_last_command_ms;
+    uint32_t velocity_stop_pending_mask;
 
     /* Software veto only. Cleared at init and every new NMT reset cycle. */
     bool drive_command_permission;

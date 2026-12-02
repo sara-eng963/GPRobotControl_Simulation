@@ -710,15 +710,15 @@ int main(void)
     }
     CHECK(canopen_master_poll(&txm,tick),"Receive fresh position and operational heartbeats");
     fake_clear_tx(&txf);
-    CHECK(!canopen_master_prime_velocity_cycle(&txm,tick,20) && txf.tx_count==0,
+    CHECK(!canopen_master_prime_velocity_cycle(&txm,tick,20,5,10) && txf.tx_count==0,
           "Prime denied before explicit permission");
     canopen_master_set_drive_permission(&txm,true);
     CHECK(!canopen_master_send_target_cycle(&txm,targets,6) &&
           !canopen_master_send_sync(&txm) && txf.tx_count==0,
           "Velocity session blocks legacy position commands and SYNC");
-    CHECK(!canopen_master_send_velocity_cycle(&txm,targets,6,tick,20,5),
+    CHECK(!canopen_master_send_velocity_cycle(&txm,targets,6,tick),
           "Nonzero transmission denied before prime");
-    CHECK(canopen_master_prime_velocity_cycle(&txm,tick,20) &&
+    CHECK(canopen_master_prime_velocity_cycle(&txm,tick,20,5,10) &&
           txf.tx_count==6,"Prime sends exactly six zero-speed RPDO3 frames");
     bool zero_ok=true;
     for (size_t axis=0;axis<6;++axis) {
@@ -731,10 +731,10 @@ int main(void)
     const int32_t speeds[6]={100,-200,300,-400,500,-600};
     fake_clear_tx(&txf);
     on_owner=false;
-    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1) &&
           txf.tx_count==0,"Foreign caller cannot transmit velocity");
     on_owner=true;
-    CHECK(canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+    CHECK(canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1) &&
           txf.tx_count==6,"Six signed velocity commands without SYNC");
     bool signed_ok=true;
     for (size_t axis=0;axis<6;++axis) {
@@ -746,7 +746,7 @@ int main(void)
     CanopenMaster saved_master=txm;
     int32_t invalid[6]={100,200,300,400,500,3001};
     fake_clear_tx(&txf);
-    CHECK(!canopen_master_send_velocity_cycle(&txm,invalid,6,tick+1,20,5) &&
+    CHECK(!canopen_master_send_velocity_cycle(&txm,invalid,6,tick+1) &&
           txf.tx_count==6 && txm.velocity_fault_latched,
           "Invalid final axis prevalidated: only stop frames sent");
     bool stops_ok=true;
@@ -757,21 +757,60 @@ int main(void)
     }
     CHECK(stops_ok,"All stop frames carry zero and quick-stop controlword");
     canopen_master_set_drive_permission(&txm,true);
-    CHECK(!txm.drive_command_permission && !canopen_master_prime_velocity_cycle(&txm,tick+1,20),
+    CHECK(!txm.drive_command_permission && !canopen_master_prime_velocity_cycle(&txm,tick+1,20,5,10),
           "Latched failure blocks immediate reauthorization");
     txm=saved_master; fake_clear_tx(&txf); txf.fail_at_tx_count=2;
-    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1,20,5) &&
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+1) &&
           txf.tx_count==8 && !txm.drive_command_permission && txm.velocity_fault_latched,
           "Partial send failure: two commands then six best-effort stops");
     txm=saved_master; fake_clear_tx(&txf);
-    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+7,20,5) &&
+    CHECK(!canopen_master_send_velocity_cycle(&txm,speeds,6,tick+7) &&
           txf.tx_count==6 && txm.velocity_fault_latched,
           "Stale velocity feedback triggers stop and latch");
     txm=saved_master; fake_clear_tx(&txf);
     canopen_master_set_drive_permission(&txm,false);
     CHECK(txf.tx_count==6 && txm.velocity_fault_latched && !txm.drive_command_permission,
           "Permission withdrawal stops active velocity session");
-    puts("V05.3 SIX-AXIS VELOCITY TRANSMISSION");
+    uint32_t stop_mask=UINT32_MAX;
+    CHECK(canopen_master_velocity_stop_pending(&txm,&stop_mask) && stop_mask==0,
+          "Accepted stop requests distinguished from physical stopping");
+    /* Deadline failure during poll even when application sends no command. */
+    txm=saved_master; fake_clear_tx(&txf);
+    CHECK(!canopen_master_poll(&txm,tick+12) &&
+          txm.velocity_fault_latched && txf.tx_count==6,
+          "Missing command deadline detected by polling");
+    txm=saved_master; fake_clear_tx(&txf);
+    CHECK(!canopen_master_poll(&txm,tick+7) &&
+          txm.velocity_fault_latched && txf.tx_count==6,
+          "Feedback expiry detected by polling without new command");
+    /* A received fault latches during decode, then stops at poll boundary. */
+    txm=saved_master; fake_clear_tx(&txf);
+    txf.rx_head=txf.rx_tail=0;
+    (void)avatar_m_build_tpdo3(3,0,0x0008,&f); fake_push_rx(&txf,&f);
+    CHECK(!canopen_master_poll(&txm,tick+2) &&
+          txm.velocity_fault_latched && txf.tx_count==6,
+          "Statusword fault stops at owner poll boundary");
+    /* Backend refuses one stop request; success is never manufactured. */
+    txm=saved_master; fake_clear_tx(&txf); txf.fail_at_tx_count=2;
+    CHECK(!canopen_master_abort_velocity(&txm) &&
+          canopen_master_velocity_stop_pending(&txm,&stop_mask) &&
+          stop_mask==(UINT32_C(1)<<2) && txf.tx_count==5,
+          "Failed stop remains explicitly pending for axis 3");
+    fake_clear_tx(&txf);
+    CHECK(canopen_master_abort_velocity(&txm) &&
+          canopen_master_velocity_stop_pending(&txm,&stop_mask) &&
+          stop_mask==0 && txf.tx_count==1 && txf.tx[0].id==0x403,
+          "Explicit retry sends only outstanding stop request");
+    txm=saved_master; fake_clear_tx(&txf); txf.rx_head=txf.rx_tail=0;
+    f=(CanFrame){.id=0x703,.dlc=1,.data={0}}; fake_push_rx(&txf,&f);
+    CHECK(!canopen_master_poll(&txm,tick+2) &&
+          canopen_master_velocity_stop_pending(&txm,&stop_mask) &&
+          stop_mask==(UINT32_C(1)<<2) && txf.tx_count==5,
+          "Rebooted axis is not forced into mode 3 by stop frame");
+    fake_clear_tx(&txf);
+    CHECK(!canopen_master_abort_velocity(&txm) && txf.tx_count==0,
+          "Unknown-mode stop stays unresolved, never reports success");
+    puts("V05.3 AUDITED SIX-AXIS VELOCITY TRANSMISSION");
 
     CHECK(canopen_master_send_nmt_all(&cm,CANOPEN_NMT_PRE_OPERATIONAL) &&
           !canopen_master_all_velocity_configured(&cm),"New pre-op session clears verification");

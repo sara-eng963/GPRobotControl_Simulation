@@ -123,24 +123,28 @@ bool canopen_master_send_target_cycle(
 );
 
 /* First zero-only cycle obtains TPDO3 replies after explicit enable
- * and verified configuration. Requires fresh enabled TPDO1 on every
- * axis; discards previous TPDO3 samples. No implicit mode/enable sequence. */
+ * and verified configuration. All three nonzero deadlines are fixed
+ * for the session; max_gap bounds time between accepted command cycles.
+ * The owner must continue polling even when it has no new command.
+ * No implicit mode/enable sequence or hardware commissioning implied. */
 bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
-    uint32_t now_ms,uint32_t position_max_age_ms);
+    uint32_t now_ms,uint32_t position_max_age_ms,
+    uint32_t velocity_max_age_ms,uint32_t command_max_gap_ms);
 
-/* Raw mode-3 targets, all prevalidated before transmission. Requires
- * prime, fresh enabled feedback on both channels, verified mode and
- * owner permission. No SYNC. Caller must service every cyclic deadline.
- * Backend acceptance is not proof of physical execution. */
+/* All raw targets prevalidated, no SYNC. Requires prime, fresh enabled
+ * feedback, verified mode and owner permission. The session deadlines
+ * cannot be relaxed by an individual command. */
 bool canopen_master_send_velocity_cycle(CanopenMaster *master,
-    const int32_t *targets,size_t count,uint32_t now_ms,
-    uint32_t position_max_age_ms,uint32_t velocity_max_age_ms);
+    const int32_t *targets,size_t count,uint32_t now_ms);
 
-/* Revoke permission, latch failure and attempt zero/quick-stop RPDO3
- * on each configured axis if a velocity cycle was started. Best effort
- * only: independent hardware safety and supervisor fault handling needed.
- * Returns whether all stop frames were accepted by the backend. */
+/* Latch fault and attempt pending stop requests once per call. A set bit
+ * remains pending if mode is unknown or the backend refuses transmission.
+ * True means no outstanding frame requests, not confirmed physical stop.
+ * No automatic retries in RX handlers. Supervisor must escalate failures. */
 bool canopen_master_abort_velocity(CanopenMaster *master);
+
+bool canopen_master_velocity_stop_pending(const CanopenMaster *master,
+    uint32_t *axis_mask);
 
 const AvatarMDrive *canopen_master_drive(
     const CanopenMaster *master,

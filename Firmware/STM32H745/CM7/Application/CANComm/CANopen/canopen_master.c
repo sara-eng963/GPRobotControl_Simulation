@@ -178,28 +178,54 @@ void canopen_master_close(
     );
 }
 
+/* RX handlers only latch faults. Bus writes are centralized at owner
+ * operation boundaries, never nested inside frame parsing. */
+static void latch_velocity_fault(CanopenMaster *master)
+{
+    if (!master->velocity_session_selected) return;
+    if (master->velocity_cycle_started) {
+        master->velocity_stop_pending_mask=(UINT32_C(1)<<master->node_count)-1U;
+        master->velocity_cycle_started=false;
+    }
+    master->velocity_fault_latched=true;
+    master->drive_command_permission=false;
+    canopen_master_invalidate_velocity_feedback(master);
+}
+
+static bool service_velocity_stop_requests(CanopenMaster *master)
+{
+    for (size_t i=0;i<master->node_count;++i) {
+        const uint32_t bit=UINT32_C(1)<<i;
+        if (!(master->velocity_stop_pending_mask & bit)) continue;
+        CanFrame frame;
+        /* Never use mode-bearing RPDOs on a node whose mode is unknown.
+         * The owner must escalate an unresolved request to independent
+         * stop handling. Backend acceptance is not physical confirmation. */
+        if (master->velocity_config[i].state==CANOPEN_VELOCITY_CONFIG_VERIFIED &&
+            avatar_m_drive_build_rpdo3_target(&master->drives[i],
+                CIA402_CONTROLWORD_QUICK_STOP,0,&frame) &&
+            send_frame(master,&frame))
+            master->velocity_stop_pending_mask &= ~bit;
+    }
+    return master->velocity_stop_pending_mask==0U;
+}
+
 bool canopen_master_abort_velocity(CanopenMaster *master)
 {
     if (!master || !master->initialized || !master->owner_check ||
         !owner_access_allowed(master) || !master->velocity_session_selected)
         return false;
-    const bool started=master->velocity_cycle_started;
-    master->velocity_cycle_started=false;
-    master->velocity_fault_latched=true;
-    master->drive_command_permission=false;
-    if (!started) return true;
-    bool ok=true;
-    for (size_t i=0;i<master->node_count;++i) {
-        CanFrame frame;
-        /* Only send mode-bearing stop frames to verified speed-mode
-         * axes. Unknown-mode nodes require supervisor/hardware stop. */
-        if (master->velocity_config[i].state!=CANOPEN_VELOCITY_CONFIG_VERIFIED ||
-            !avatar_m_drive_build_rpdo3_target(&master->drives[i],
-                CIA402_CONTROLWORD_QUICK_STOP,0,&frame) ||
-            !send_frame(master,&frame)) ok=false;
-    }
-    canopen_master_invalidate_velocity_feedback(master);
-    return ok;
+    latch_velocity_fault(master);
+    return service_velocity_stop_requests(master);
+}
+
+bool canopen_master_velocity_stop_pending(const CanopenMaster *master,
+    uint32_t *axis_mask)
+{
+    if (!master || !master->initialized || !owner_access_allowed(master) ||
+        !axis_mask) return false;
+    *axis_mask=master->velocity_stop_pending_mask;
+    return true;
 }
 
 static void invalidate_velocity_config(CanopenMaster *master,size_t i,
@@ -207,7 +233,7 @@ static void invalidate_velocity_config(CanopenMaster *master,size_t i,
 {
     master->velocity_config[i]=(CanopenVelocityConfigProgress){.state=state};
     if (master->velocity_cycle_started)
-        (void)canopen_master_abort_velocity(master);
+        latch_velocity_fault(master);
     if (master->sdo.state==CANOPEN_MASTER_SDO_PENDING &&
         master->sdo.velocity_configuration_step && master->sdo.node_index==i)
         master->sdo.state=CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
@@ -286,6 +312,11 @@ void canopen_master_clear_runtime(
     master->velocity_session_selected=false;
     master->velocity_cycle_started=false;
     master->velocity_fault_latched=false;
+    master->velocity_position_max_age_ms=0;
+    master->velocity_feedback_max_age_ms=0;
+    master->velocity_command_max_gap_ms=0;
+    master->velocity_last_command_ms=0;
+    master->velocity_stop_pending_mask=0;
 }
 
 void canopen_master_set_drive_permission(CanopenMaster *master,
@@ -434,7 +465,7 @@ static void process_velocity_pdo(CanopenMaster *master,const CanFrame *frame,
                                           drive->velocity_feedback.statusword;
             if (master->velocity_cycle_started &&
                 !cia402_is_operation_enabled(cia402_get_state(status)))
-                (void)canopen_master_abort_velocity(master);
+                latch_velocity_fault(master);
         }
         return;
     }
@@ -601,6 +632,29 @@ bool canopen_master_service_heartbeat(
 /* Runtime owner is installed by Supervisor after scheduling starts.
  * This coordinator is RTOS-independent; foreign callers fail closed.
  * Cross-task clients must use published snapshots and command queues. */
+/* During zero priming only, allow the initial TPDO3 reply to arrive
+ * within its configured deadline. Position feedback must always be fresh. */
+static bool velocity_feedback_within_deadline(const CanopenMaster *master,
+                                               uint32_t now_ms)
+{
+    for (size_t i=0;i<master->node_count;++i) {
+        CanopenVelocityAxisFeedback s;
+        if (!canopen_master_read_velocity_axis(master,i,now_ms,
+                master->velocity_position_max_age_ms,
+                master->velocity_feedback_max_age_ms,&s) ||
+            !s.position.fresh ||
+            !cia402_is_operation_enabled(cia402_get_state(s.position.statusword)))
+            return false;
+        if (s.velocity.valid) {
+            if (!s.velocity.fresh ||
+                !cia402_is_operation_enabled(cia402_get_state(s.velocity.statusword)))
+                return false;
+        } else if ((uint32_t)(now_ms-master->velocity_last_command_ms)>
+                    master->velocity_feedback_max_age_ms) return false;
+    }
+    return true;
+}
+
 bool canopen_master_poll(
     CanopenMaster *master,
     uint32_t now_ms
@@ -614,6 +668,14 @@ bool canopen_master_poll(
     {
         return false;
     }
+
+    const bool was_running=master->velocity_cycle_started;
+    /* Enforce the command deadline even if no new command is submitted.
+     * The same owner clock is used for polling and transmission. */
+    if (was_running &&
+        (uint32_t)(now_ms-master->velocity_last_command_ms)>
+            master->velocity_command_max_gap_ms)
+        latch_velocity_fault(master);
 
     /* Check old heartbeat ages BEFORE consuming a renewed heartbeat.
      * Recovery cannot make pre-outage samples valid again. */
@@ -634,6 +696,10 @@ bool canopen_master_poll(
     if (!canopen_master_service_heartbeat(master, now_ms))
     {
         canopen_master_invalidate_velocity_feedback(master);
+        if (was_running) {
+            latch_velocity_fault(master);
+            (void)service_velocity_stop_requests(master);
+        }
         invalidate_all_velocity_config(master);
         return false;
     }
@@ -676,6 +742,10 @@ bool canopen_master_poll(
             }
 
             canopen_master_invalidate_velocity_feedback(master);
+            if (was_running) {
+                latch_velocity_fault(master);
+                (void)service_velocity_stop_requests(master);
+            }
             invalidate_all_velocity_config(master);
             return false;
         }
@@ -716,6 +786,13 @@ bool canopen_master_poll(
             CANOPEN_MASTER_SDO_TIMEOUT;
     }
 
+    if (master->velocity_cycle_started &&
+        !velocity_feedback_within_deadline(master,now_ms))
+        latch_velocity_fault(master);
+    if (was_running && master->velocity_fault_latched) {
+        (void)service_velocity_stop_requests(master);
+        return false;
+    }
     return true;
 }
 
@@ -741,6 +818,8 @@ bool canopen_master_send_nmt_all(
         command==CANOPEN_NMT_RESET_APPLICATION ||
         command==CANOPEN_NMT_STOP ||
         command==CANOPEN_NMT_PRE_OPERATIONAL) {
+        if (master->velocity_cycle_started)
+            (void)canopen_master_abort_velocity(master);
         canopen_master_invalidate_velocity_feedback(master);
         invalidate_all_velocity_config(master);
     }
@@ -854,12 +933,13 @@ static bool velocity_tx_gate(const CanopenMaster *master,uint32_t now_ms)
         owner_access_allowed(master) && master->velocity_session_selected &&
         !master->velocity_fault_latched && master->drive_command_permission &&
         master->heartbeat_timeout_ms!=0U &&
+        master->heartbeat_timeout_ms<=INT32_MAX &&
         master->sdo.state!=CANOPEN_MASTER_SDO_PENDING &&
         canopen_master_all_velocity_configured(master) &&
         canopen_master_healthy(master,now_ms);
 }
 
-static bool transmit_velocity_frames(CanopenMaster *master,const int32_t *targets)
+static bool transmit_velocity_frames(CanopenMaster *master,const int32_t *targets,uint32_t now_ms)
 {
     CanFrame frames[JOINT_DRIVE_AXES];
     for (size_t i=0;i<master->node_count;++i)
@@ -878,15 +958,23 @@ static bool transmit_velocity_frames(CanopenMaster *master,const int32_t *target
             TRACE_CAN_END(false);
             return false;
         }
+    master->velocity_last_command_ms=now_ms;
     TRACE_CAN_END(true);
     return true;
 }
 
 bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
-    uint32_t now_ms,uint32_t position_max_age_ms)
+    uint32_t now_ms,uint32_t position_max_age_ms,
+    uint32_t velocity_max_age_ms,uint32_t command_max_gap_ms)
 {
-    if (!velocity_tx_gate(master,now_ms) || master->velocity_cycle_started)
+    if (!velocity_tx_gate(master,now_ms) || master->velocity_cycle_started ||
+        !position_max_age_ms || position_max_age_ms>INT32_MAX ||
+        !velocity_max_age_ms || velocity_max_age_ms>INT32_MAX ||
+        !command_max_gap_ms || command_max_gap_ms>INT32_MAX)
         return false;
+    for (size_t i=0;i<master->node_count;++i)
+        if (master->velocity_config[i].position_period_ms>position_max_age_ms)
+            return false;
     for (size_t i=0;i<master->node_count;++i) {
         CanopenVelocityAxisFeedback sample;
         if (!canopen_master_read_velocity_axis(master,i,now_ms,
@@ -901,24 +989,29 @@ bool canopen_master_prime_velocity_cycle(CanopenMaster *master,
         master->drives[i].velocity_feedback_valid=false;
         master->velocity_rx[i].timestamp_ms=0U;
     }
+    master->velocity_position_max_age_ms=position_max_age_ms;
+    master->velocity_feedback_max_age_ms=velocity_max_age_ms;
+    master->velocity_command_max_gap_ms=command_max_gap_ms;
     const int32_t zeros[JOINT_DRIVE_AXES]={0};
-    return transmit_velocity_frames(master,zeros);
+    return transmit_velocity_frames(master,zeros,now_ms);
 }
 
 bool canopen_master_send_velocity_cycle(CanopenMaster *master,
-    const int32_t *targets,size_t count,uint32_t now_ms,
-    uint32_t position_max_age_ms,uint32_t velocity_max_age_ms)
+    const int32_t *targets,size_t count,uint32_t now_ms)
 {
     if (!master || !owner_access_allowed(master) || !master->velocity_cycle_started)
         return false;
     if (!velocity_tx_gate(master,now_ms) || !targets ||
         count!=master->node_count ||
+        (uint32_t)(now_ms-master->velocity_last_command_ms)>
+            master->velocity_command_max_gap_ms ||
         !canopen_master_velocity_feedback_ready(master,now_ms,
-            position_max_age_ms,velocity_max_age_ms)) {
+            master->velocity_position_max_age_ms,
+            master->velocity_feedback_max_age_ms)) {
         (void)canopen_master_abort_velocity(master);
         return false;
     }
-    return transmit_velocity_frames(master,targets);
+    return transmit_velocity_frames(master,targets,now_ms);
 }
 
 const AvatarMDrive *canopen_master_drive(
@@ -1209,7 +1302,7 @@ static bool begin_sdo(
 {
     if (
         master == NULL ||
-        !master->initialized ||
+        !master->initialized || master->velocity_cycle_started ||
         frame == NULL ||
         node_index >= master->node_count ||
         master->sdo.state ==
@@ -1588,7 +1681,7 @@ bool canopen_master_begin_write_controlword(
      * these commands are not a substitute for a physical STO channel.
      * Every other controlword is denied before building/sending an SDO. */
     if (master == NULL ||
-        (!master->drive_command_permission &&
+        ((!master->drive_command_permission || master->velocity_fault_latched) &&
          controlword != 0x0000U && controlword != 0x0002U))
         return false;
     if (
