@@ -16,6 +16,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_TESTS = {'robot_production_silkit_sequence', 'robot_production_virtual_ft',
+                  'robot_production_external_fault',
                   'robot_launcher_contracts', 'robot_windows_matlab_contracts',
                   'robot_verification_contracts', 'robot_installer_contracts', 'renode_qspi_jedec_test',
                   'renode_qspi_rw_test', 'renode_qspi_pv_sample_test',

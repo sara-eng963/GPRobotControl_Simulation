@@ -99,3 +99,18 @@ share the legacy CMake file and must remain available.
 No C code, fixtures, build targets or checks changed in C03.8. The strict
 full suite remains failing pending migration. Hardware restart, timing,
 MPU behavior and motion commissioning remain unverified.
+
+## C04.1a — production restart-inhibition regression
+
+The existing production sequence fixture now continuously checks received
+status during E-stop assertion, release, RESET, HOME and replay attempts.
+A separate registration, robot_production_external_fault, runs the same
+nominal sequence in a fresh process, injects and clears an external fault,
+and checks the same restart inhibition. Each stage requires live advancing
+status and command receipt; the UDP receipt sequence is not an acceptance
+acknowledgement. The existing trace additionally checks stopped state,
+nonzero fault code, wire feed off and no reset acknowledgement. Native
+production regressions still directly test revoked CAN permission; these
+host observations alone are not proof of every CAN frame or physical stop.
+The strict verifier now requires the new test registration. No controller
+or legacy test was modified or removed. Local execution is pending.

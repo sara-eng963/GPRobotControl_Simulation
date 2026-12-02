@@ -1,3 +1,4 @@
+import csv
 import os
 import pathlib
 import re
@@ -8,15 +9,16 @@ import sys
 import tempfile
 import time
 
-if len(sys.argv) != 4:
+if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != 'external_fault'):
     raise SystemExit(
         "usage: test_robot_simulation.py "
-        "<sil-kit-registry> <motor-bank> <supervisor>"
+        "<sil-kit-registry> <motor-bank> <supervisor> [external_fault]"
     )
 
 registry_bin = str(pathlib.Path(sys.argv[1]).resolve())
 motor_bin = str(pathlib.Path(sys.argv[2]).resolve())
 supervisor_bin = str(pathlib.Path(sys.argv[3]).resolve())
+external_fault = len(sys.argv) == 5
 
 logs = {
     "registry": tempfile.TemporaryFile(mode="w+"),
@@ -33,7 +35,8 @@ def start(name, command):
         command,
         cwd=work.name,
         env={**os.environ,"MATLAB_IP":"127.0.0.1",
-             "SIM_FLASH_IMAGE":str(pathlib.Path(work.name)/"nor.bin")},
+             "SIM_FLASH_IMAGE":str(pathlib.Path(work.name)/"nor.bin"),
+             "SIM_TRACE_FILE":str(pathlib.Path(work.name)/"simulation_trace.csv")},
         stdout=logs[name],
         stderr=subprocess.STDOUT,
     )
@@ -184,6 +187,36 @@ def wait_for(predicate, seconds=10):
             ),
         )
     )
+
+
+def observe_latched(state, label, estop_asserted=False):
+    """Check every received status, not just a matching packet.
+    Word 55 is UDP receipt evidence, NOT a Supervisor acceptance ACK.
+    """
+    receipt_deadline = time.monotonic() + 5.0
+    observed_until = None
+    samples = 0
+    last_status = None
+    while time.monotonic() < (observed_until or receipt_deadline):
+        for name in processes:
+            require_alive(name)
+        try:
+            words = struct.unpack("!57I", status_socket.recv(300))
+        except socket.timeout:
+            continue
+        assert words[:2] == (0x53544D33, 3), "invalid status ABI"
+        if last_status is not None:
+            assert words[2] > last_status, "non-increasing status sequence"
+        last_status = words[2]
+        assert words[3] == state, (label, "latch lost", words[3])
+        assert words[20] == 0, (label, "Record enabled in stopped state")
+        if words[55] >= sequence and bool(words[5]) == estop_asserted:
+            if observed_until is None:
+                observed_until = time.monotonic() + 0.5
+            samples += 1
+    assert observed_until is not None and samples >= 3, (
+        label, "missing receipt or live status evidence", samples)
+    print(label, "PASS", flush=True)
 
 
 def as_float(word):
@@ -340,37 +373,44 @@ try:
     wait_for(lambda w: w[3] == 2 and w[55] >= sequence, 25)
     print("REPEATED PRODUCTION AFTER ABORT DONE", flush=True)
 
-    send(0x80000002)
-    wait_for(
-        lambda w: w[3] == 12,
-    )
-    print("ESTOP", flush=True)
-
-    send(0x80000002)
-    time.sleep(0.1)
-    wait_for(
-        lambda w: w[3] == 12,
-    )
-    print(
-        "RELEASE REMAINS LATCHED",
-        flush=True,
-    )
+    # Each invocation owns a fresh runtime session. The production restart
+    # contract prohibits in-session reauthorization after either fault.
+    if external_fault:
+        send(0x80000003, 1)
+        wait_for(lambda w: w[3] == 11 and w[55] >= sequence)
+        observe_latched(11, "EXTERNAL FAULT LATCHED")
+        send(0x80000003, 0)
+        observe_latched(11, "CLEAR ALONE DOES NOT RECOVER")
+        stopped_state = 11
+    else:
+        send(0x80000002)
+        wait_for(lambda w: w[3] == 12 and w[5] == 1 and w[55] >= sequence)
+        observe_latched(12, "ESTOP LATCHED", estop_asserted=True)
+        send(0x80000002)
+        observe_latched(12, "RELEASE REMAINS LATCHED")
+        stopped_state = 12
 
     send(12)
-    time.sleep(0.1)
-    wait_for(
-        lambda w: w[3] == 12,
-    )
-    print(
-        "RESET WAITS FOR HOME",
-        flush=True,
-    )
-
+    observe_latched(stopped_state, "RESET REMAINS INHIBITED")
     send(13)
-    words=wait_for(lambda w: w[3] in (11,12),5)
-    time.sleep(0.3)
-    words=wait_for(lambda w: w[3] in (11,12),5)
-    print("PASS: production restart remains inhibited after ESTOP",flush=True)
+    observe_latched(stopped_state, "HOME REMAINS INHIBITED")
+    send(9)
+    observe_latched(stopped_state, "REPLAY REMAINS INHIBITED")
+    print("PASS: production restart remains inhibited after",
+          "external fault" if external_fault else "ESTOP", flush=True)
+
+    # Existing decimated trace is independent of the UDP receipt field.
+    # Check observable safe outputs and absence of a Homing/Idle transition.
+    with (pathlib.Path(work.name) / "simulation_trace.csv").open() as trace:
+        rows = list(csv.DictReader(trace))
+    expected_state = "FAULT" if external_fault else "EMERGENCY_STOP"
+    first_stop = next(i for i, row in enumerate(rows)
+                      if row["state"] == expected_state)
+    stopped = rows[first_stop:]
+    assert len(stopped) >= 3, "insufficient stopped trace"
+    assert all(row["state"] == expected_state and int(row["fault_code"]) != 0
+               and row["wire_feed"] == "0" and row["reset_ack"] == "0"
+               for row in stopped), "unsafe output or lost restart latch in trace"
 
     image=pathlib.Path(work.name)/"nor.bin"
     assert image.is_file() and image.stat().st_size==4808704, "missing durable NOR image"

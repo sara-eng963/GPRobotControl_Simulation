@@ -74,6 +74,11 @@ if(ENABLE_SILKIT)
         ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
         $<TARGET_FILE:robot_simulation>)
     set_tests_properties(robot_production_silkit_sequence PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+    add_test(NAME robot_production_external_fault COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_robot_simulation.py
+        ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
+        $<TARGET_FILE:robot_simulation> external_fault)
+    set_tests_properties(robot_production_external_fault PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
     add_test(NAME robot_production_virtual_ft COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_SOURCE_DIR}/Simulation/Tests/test_supervisor_silkit_virtual_ft.py
         ${SILKIT_ROOT}/bin/sil-kit-registry $<TARGET_FILE:avatar_m_silkit_motor_bank>
