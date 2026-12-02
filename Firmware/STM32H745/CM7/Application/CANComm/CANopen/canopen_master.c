@@ -177,6 +177,29 @@ void canopen_master_close(
     );
 }
 
+static void invalidate_velocity_axis(CanopenMaster *master, size_t index)
+{
+    avatar_m_drive_invalidate_velocity_feedback(&master->drives[index]);
+    master->position_rx[index].timestamp_ms=0U;
+    master->velocity_rx[index].timestamp_ms=0U;
+}
+
+void canopen_master_invalidate_velocity_feedback(CanopenMaster *master)
+{
+    if (!master || !master->initialized || !owner_access_allowed(master)) return;
+    for (size_t i=0;i<master->node_count;++i) invalidate_velocity_axis(master,i);
+}
+
+static bool axis_heartbeat_fresh(const CanopenMaster *master, size_t i,
+                                 uint32_t now_ms)
+{
+    return master->heartbeat_timestamp_valid[i] &&
+        master->drives[i].heartbeat_seen &&
+        master->drives[i].heartbeat_state==AVATAR_M_HEARTBEAT_STATE_OPERATIONAL &&
+        (master->heartbeat_timeout_ms==0U ||
+         (uint32_t)(now_ms-master->last_heartbeat_ms[i])<=master->heartbeat_timeout_ms);
+}
+
 void canopen_master_clear_runtime(
     CanopenMaster *master
 )
@@ -210,6 +233,8 @@ void canopen_master_clear_runtime(
         master->tpdo_rx_count[i] =
             0U;
         memset(&master->latest_tpdo[i], 0, sizeof(master->latest_tpdo[i]));
+        master->position_rx[i]=(CanopenVelocityRx){0};
+        master->velocity_rx[i]=(CanopenVelocityRx){0};
     }
 
     canopen_master_sdo_clear(
@@ -286,6 +311,8 @@ static void process_heartbeat(
 
         master->heartbeat_timestamp_valid[index] =
             true;
+        if (heartbeat.state!=CANOPEN_HEARTBEAT_OPERATIONAL)
+            invalidate_velocity_axis(master,(size_t)index);
     }
 }
 
@@ -324,6 +351,27 @@ static bool process_tpdo4(
     }
 
     return false;
+}
+
+static void process_velocity_pdo(CanopenMaster *master,const CanFrame *frame,
+                                 uint32_t now_ms)
+{
+    for (size_t i=0;i<master->node_count;++i) {
+        AvatarMDrive *drive=&master->drives[i];
+        bool position=frame->id==canopen_tpdo1_id(drive->node_id);
+        if (!position && frame->id!=canopen_tpdo3_id(drive->node_id)) continue;
+        /* Do not let traffic during a lost/non-operational session rebuild
+         * a valid sample. Require an observed operational heartbeat first. */
+        if (!axis_heartbeat_fresh(master,i,now_ms)) return;
+        bool parsed=position?avatar_m_drive_process_tpdo1(drive,frame):
+                              avatar_m_drive_process_tpdo3(drive,frame);
+        if (parsed) {
+            CanopenVelocityRx *rx=position?&master->position_rx[i]:&master->velocity_rx[i];
+            rx->timestamp_ms=now_ms;
+            ++rx->sequence;
+        }
+        return;
+    }
 }
 
 static void process_sdo_response(
@@ -460,8 +508,14 @@ bool canopen_master_poll(
         return false;
     }
 
+    /* Check old heartbeat ages BEFORE consuming a renewed heartbeat.
+     * Recovery cannot make pre-outage samples valid again. */
+    for (size_t i=0;i<master->node_count;++i)
+        if (!axis_heartbeat_fresh(master,i,now_ms)) invalidate_velocity_axis(master,i);
+
     if (!canopen_master_service_heartbeat(master, now_ms))
     {
+        canopen_master_invalidate_velocity_feedback(master);
         return false;
     }
 
@@ -502,6 +556,7 @@ bool canopen_master_poll(
                     CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
             }
 
+            canopen_master_invalidate_velocity_feedback(master);
             return false;
         }
 
@@ -518,6 +573,8 @@ bool canopen_master_poll(
             &frame,
             (uint64_t)now_ms * UINT64_C(1000)
         );
+
+        process_velocity_pdo(master,&frame,now_ms);
 
         process_sdo_response(
             master,
@@ -559,6 +616,12 @@ bool canopen_master_send_nmt_all(
     {
         return false;
     }
+
+    if (command==CANOPEN_NMT_RESET_COMMUNICATION ||
+        command==CANOPEN_NMT_RESET_APPLICATION ||
+        command==CANOPEN_NMT_STOP ||
+        command==CANOPEN_NMT_PRE_OPERATIONAL)
+        canopen_master_invalidate_velocity_feedback(master);
 
     CanFrame frame;
 
@@ -699,6 +762,53 @@ uint32_t canopen_master_tpdo_rx_count(
 
     return
         master->tpdo_rx_count[node_index];
+}
+
+bool canopen_master_read_velocity_axis(const CanopenMaster *master,
+    size_t node_index, uint32_t now_ms, uint32_t position_max_age_ms,
+    uint32_t velocity_max_age_ms, CanopenVelocityAxisFeedback *out)
+{
+    if (!master || !master->initialized || !owner_access_allowed(master) ||
+        node_index>=master->node_count || !out ||
+        !position_max_age_ms || position_max_age_ms>INT32_MAX ||
+        !velocity_max_age_ms || velocity_max_age_ms>INT32_MAX) return false;
+    const AvatarMDrive *drive=&master->drives[node_index];
+    const CanopenVelocityRx *p=&master->position_rx[node_index];
+    const CanopenVelocityRx *v=&master->velocity_rx[node_index];
+    const bool healthy=axis_heartbeat_fresh(master,node_index,now_ms);
+    CanopenVelocityAxisFeedback sample={0};
+    sample.position=(CanopenVelocityChannel){
+        .value=drive->velocity_mode_position.actual_position,
+        .statusword=drive->velocity_mode_position.statusword,
+        .timestamp_ms=p->timestamp_ms,.sequence=p->sequence,
+        .valid=drive->velocity_mode_position_valid,
+        .fresh=drive->velocity_mode_position_valid && healthy &&
+               (uint32_t)(now_ms-p->timestamp_ms)<=position_max_age_ms};
+    sample.velocity=(CanopenVelocityChannel){
+        .value=drive->velocity_feedback.actual_speed,
+        .statusword=drive->velocity_feedback.statusword,
+        .timestamp_ms=v->timestamp_ms,.sequence=v->sequence,
+        .valid=drive->velocity_feedback_valid,
+        .fresh=drive->velocity_feedback_valid && healthy &&
+               (uint32_t)(now_ms-v->timestamp_ms)<=velocity_max_age_ms};
+    *out=sample;
+    return true;
+}
+
+bool canopen_master_velocity_feedback_ready(const CanopenMaster *master,
+    uint32_t now_ms, uint32_t position_max_age_ms, uint32_t velocity_max_age_ms)
+{
+    if (!canopen_master_healthy(master,now_ms)) return false;
+    for (size_t i=0;i<master->node_count;++i) {
+        CanopenVelocityAxisFeedback sample;
+        if (!canopen_master_read_velocity_axis(master,i,now_ms,
+                position_max_age_ms,velocity_max_age_ms,&sample) ||
+            !sample.position.fresh || !sample.velocity.fresh ||
+            !cia402_is_operation_enabled(cia402_get_state(sample.position.statusword)) ||
+            !cia402_is_operation_enabled(cia402_get_state(sample.velocity.statusword)))
+            return false;
+    }
+    return true;
 }
 
 bool canopen_master_all_feedback_valid(
@@ -970,16 +1080,9 @@ bool canopen_master_begin_set_interpolation_mode(
         return false;
     }
 
-    return
-        begin_sdo(
-            master,
-            node_index,
-            &frame,
-            0x6060U,
-            0x00U,
-            false,
-            now_ms
-        );
+    const bool started=begin_sdo(master,node_index,&frame,0x6060U,0x00U,false,now_ms);
+    if (started) invalidate_velocity_axis(master,node_index);
+    return started;
 }
 
 bool canopen_master_begin_read_work_mode(

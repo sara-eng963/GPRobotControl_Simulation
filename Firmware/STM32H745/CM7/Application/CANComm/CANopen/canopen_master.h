@@ -77,6 +77,7 @@ void canopen_master_set_heartbeat_timeout(
  *
  * Recognized traffic:
  *   - AVATAR TPDO4 feedback
+ *   - independent AVATAR TPDO1/TPDO3 feedback
  *   - AVATAR heartbeat
  *   - response to the one outstanding SDO boot/config transaction
  *
@@ -130,6 +131,25 @@ uint32_t canopen_master_tpdo_rx_count(
     const CanopenMaster *master,
     size_t node_index
 );
+
+/* Separate mode-3 feedback observations. A nonzero age budget is
+ * mandatory for each channel (<= INT32_MAX ms). Valid means received in
+ * the current communication session; fresh additionally requires a
+ * healthy heartbeat and an age within the channel budget. Output is
+ * unchanged on invalid arguments/foreign access. Not an authorization
+ * or active-mode confirmation. */
+bool canopen_master_read_velocity_axis(const CanopenMaster *master,
+    size_t node_index, uint32_t now_ms, uint32_t position_max_age_ms,
+    uint32_t velocity_max_age_ms, CanopenVelocityAxisFeedback *out);
+
+/* Both channels must be fresh and independently Operation Enabled for
+ * all nodes. Does NOT imply mode-3 commissioning or command permission. */
+bool canopen_master_velocity_feedback_ready(const CanopenMaster *master,
+    uint32_t now_ms, uint32_t position_max_age_ms, uint32_t velocity_max_age_ms);
+
+/* Owner explicitly discards both mode-3 channels on session/mode change.
+ * Sequence counters remain monotonic modulo 2^32 until clear_runtime. */
+void canopen_master_invalidate_velocity_feedback(CanopenMaster *master);
 
 bool canopen_master_all_feedback_valid(
     const CanopenMaster *master

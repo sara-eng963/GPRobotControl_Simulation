@@ -7,9 +7,8 @@
  * All consumers, including the production master and the real drive ports,
  * must compile this single declaration; platform behavior remains in .c.
  *
- * drive_command_permission is stored in both environments to preserve the
- * ABI, but the desktop implementation does NOT enforce the firmware C2B
- * authorization policy. Only the STM32 CANopen master implements that veto.
+ * Both host and STM32 builds use the authoritative production coordinator
+ * and its owner/permission checks.
  */
 #include "../can_backend.h"
 #include "canopen_sdo.h"
@@ -73,6 +72,27 @@ typedef struct {
     bool valid;
 } CanopenTpdoLatest;
 
+/* Receive observation time, not drive acquisition time. uint32_t age
+ * arithmetic follows the same wrap-safe millisecond clock as heartbeat. */
+typedef struct {
+    uint32_t timestamp_ms;
+    uint32_t sequence;
+} CanopenVelocityRx;
+
+typedef struct {
+    int32_t value;
+    uint16_t statusword;
+    uint32_t timestamp_ms;
+    uint32_t sequence;
+    bool valid;
+    bool fresh;
+} CanopenVelocityChannel;
+
+typedef struct {
+    CanopenVelocityChannel position;
+    CanopenVelocityChannel velocity;
+} CanopenVelocityAxisFeedback;
+
 typedef struct
 {
     CanBackend *backend;
@@ -93,6 +113,11 @@ typedef struct
     /* Monotonic per-node TPDO4 receive counters for cyclic freshness checks. */
     uint32_t tpdo_rx_count[JOINT_DRIVE_AXES];
     CanopenTpdoLatest latest_tpdo[JOINT_DRIVE_AXES];
+
+    /* Raw sample values/statuswords live in AvatarMDrive; only the
+     * independent receive metadata is stored here. */
+    CanopenVelocityRx position_rx[JOINT_DRIVE_AXES];
+    CanopenVelocityRx velocity_rx[JOINT_DRIVE_AXES];
 
     CanopenMasterSdoTransaction sdo;
 

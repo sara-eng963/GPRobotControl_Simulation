@@ -533,6 +533,111 @@ int main(void)
           fake.tx_count == tx_before_foreign,
           "Revoked permission blocks subsequent RPDO/SYNC traffic");
 
+    /* Separate session: no legacy feedback should be manufactured by
+     * TPDO1/TPDO3. Use a fake bus and wrap-safe caller clock. */
+    FakeCan vf={0};
+    CanBackend vb=backend; vb.context=&vf;
+    config.backend=&vb;
+    config.heartbeat_timeout_ms=100U;
+    CanopenMaster vm;
+    CHECK(canopen_master_init(&vm,&config) &&
+          canopen_master_bind_runtime_owner(&vm,fake_runtime_owner,&on_owner),
+          "Initialize isolated velocity-feedback session");
+    CanopenVelocityAxisFeedback sample={0};
+    CanFrame f;
+    CHECK(avatar_m_build_tpdo3(1,-600,0x0037,&f),"Build speed feedback");
+    fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,10) &&
+          canopen_master_read_velocity_axis(&vm,0,10,20,5,&sample) &&
+          !sample.velocity.valid && !sample.position.valid,
+          "PDO before operational heartbeat cannot establish validity");
+    for (uint8_t i=1;i<=6;++i) {
+        f=(CanFrame){.id=(uint16_t)(0x700U+i),.dlc=1,.data={5}};
+        fake_push_rx(&vf,&f);
+        (void)avatar_m_build_tpdo3(i,-100*(int32_t)i,0x0037,&f);
+        fake_push_rx(&vf,&f);
+    }
+    CHECK(canopen_master_poll(&vm,20) &&
+          canopen_master_read_velocity_axis(&vm,0,20,20,5,&sample) &&
+          sample.velocity.fresh && sample.velocity.value==-100 &&
+          sample.velocity.sequence==1 && sample.velocity.timestamp_ms==20 &&
+          !sample.position.valid && !canopen_master_all_feedback_valid(&vm),
+          "TPDO3 never refreshes position or legacy TPDO4");
+    for (uint8_t i=1;i<=6;++i) {
+        (void)avatar_m_build_tpdo1(i,1000*(int32_t)i,0x0037,&f);
+        fake_push_rx(&vf,&f);
+    }
+    CHECK(canopen_master_poll(&vm,23) &&
+          canopen_master_velocity_feedback_ready(&vm,25,20,5) &&
+          !canopen_master_velocity_feedback_ready(&vm,26,20,5) &&
+          canopen_master_read_velocity_axis(&vm,5,26,20,5,&sample) &&
+          sample.position.fresh && sample.position.value==6000 &&
+          sample.position.timestamp_ms==23 && sample.position.sequence==1 &&
+          !sample.velocity.fresh && sample.velocity.value==-600 &&
+          sample.velocity.timestamp_ms==20 && sample.velocity.sequence==1,
+          "Six axes retain independent timestamps and deadline boundaries");
+    (void)avatar_m_build_tpdo3(1,999,0x0037,&f); f.dlc=4;
+    fake_push_rx(&vf,&f);
+    (void)avatar_m_build_tpdo3(7,999,0x0037,&f);
+    fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,27) &&
+          canopen_master_read_velocity_axis(&vm,0,27,20,5,&sample) &&
+          sample.velocity.value==-100 && sample.velocity.sequence==1 &&
+          sample.velocity.timestamp_ms==20,
+          "Malformed and unconfigured-node frames cannot refresh velocity");
+    for (uint8_t i=1;i<=6;++i) {
+        (void)avatar_m_build_tpdo3(i,0,0x0037,&f);
+        fake_push_rx(&vf,&f);
+    }
+    (void)avatar_m_build_tpdo1(1,1000,0x0008,&f); fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,28) &&
+          !canopen_master_velocity_feedback_ready(&vm,28,20,5),
+          "Fault on position channel vetoes feedback readiness");
+    (void)avatar_m_build_tpdo1(1,1000,0x0037,&f); fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,29) &&
+          canopen_master_velocity_feedback_ready(&vm,29,20,5),
+          "Fresh enabled samples on both channels restore feedback readiness");
+    f=(CanFrame){.id=0x701,.dlc=1,.data={4}};
+    fake_push_rx(&vf,&f);
+    (void)avatar_m_build_tpdo3(1,0,0x0037,&f); fake_push_rx(&vf,&f);
+    f=(CanFrame){.id=0x701,.dlc=1,.data={5}}; fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,30) &&
+          canopen_master_read_velocity_axis(&vm,0,30,20,5,&sample) &&
+          !sample.position.valid && !sample.velocity.valid &&
+          sample.velocity.sequence==2,
+          "Alarm and recovery discard samples without resurrecting old speed");
+    f=(CanFrame){.id=0x702,.dlc=1,.data={5}}; fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,130) &&
+          canopen_master_read_velocity_axis(&vm,1,130,20,5,&sample) &&
+          !sample.position.valid && !sample.velocity.valid,
+          "Heartbeat renewal after expiry cannot revive previous session");
+    on_owner=false;
+    sample.position.value=1234;
+    CHECK(!canopen_master_read_velocity_axis(&vm,0,130,20,5,&sample) &&
+          sample.position.value==1234 &&
+          !canopen_master_velocity_feedback_ready(&vm,130,20,5),
+          "Foreign task denied velocity feedback access");
+    on_owner=true;
+    CHECK(!canopen_master_read_velocity_axis(&vm,0,130,0,5,&sample),
+          "Zero age budget rejected");
+    canopen_master_clear_runtime(&vm);
+    /* Reuse RX buffer after draining; time wraps between samples. */
+    vf.rx_head=vf.rx_tail=0;
+    f=(CanFrame){.id=0x701,.dlc=1,.data={5}}; fake_push_rx(&vf,&f);
+    (void)avatar_m_build_tpdo1(1,42,0x0037,&f); fake_push_rx(&vf,&f);
+    (void)avatar_m_build_tpdo3(1,0,0x0037,&f); fake_push_rx(&vf,&f);
+    CHECK(canopen_master_poll(&vm,UINT32_MAX-2U) &&
+          canopen_master_read_velocity_axis(&vm,0,2,5,5,&sample) &&
+          sample.position.fresh && sample.velocity.fresh &&
+          sample.position.sequence==1 && sample.velocity.sequence==1,
+          "Freshness survives millisecond clock wrap");
+    canopen_master_invalidate_velocity_feedback(&vm);
+    CHECK(canopen_master_read_velocity_axis(&vm,0,2,5,5,&sample) &&
+          !sample.position.valid && !sample.velocity.valid &&
+          sample.position.sequence==1 && sample.velocity.sequence==1,
+          "Explicit invalidation preserves receive counters");
+    puts("V05.1 INDEPENDENT MASTER FEEDBACK");
+
     printf(
         "\nTests failed: %d\n",
         failures
