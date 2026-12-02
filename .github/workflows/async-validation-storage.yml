@@ -2,11 +2,11 @@ name: Async validation storage bridge
 
 on:
   push:
-    branches:
-      - fix/async-validation-storage
     paths:
       - 'Intercore/**'
       - 'StateMachine/States/state_path_validation.*'
+      - 'Firmware/STM32H745/CM7/Application/StateMachine/States/state_path_validation.*'
+      - 'Firmware/STM32H745/CM7/Application/Intercore/**'
       - '.github/workflows/async-validation-storage.yml'
   workflow_dispatch:
 

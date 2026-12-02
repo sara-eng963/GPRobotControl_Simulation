@@ -2,8 +2,6 @@ name: Cross-core trajectory stream
 
 on:
   push:
-    branches:
-      - fix/cross-core-trajectory-stream
     paths:
       - 'Intercore/**'
       - '.github/workflows/intercore-trajectory-stream.yml'

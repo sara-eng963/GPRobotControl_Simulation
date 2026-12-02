@@ -1,8 +1,8 @@
 name: Trajectory pacing regression
 on:
   push:
-    branches:
-      - fix/trajectory-time-paced-scheduling
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 jobs:
   full-host-cmake:

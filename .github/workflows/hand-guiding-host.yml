@@ -2,9 +2,11 @@ name: Stage 4 Hand-Guiding Host Tests
 
 on:
   push:
-    branches: [sara/can-replacement]
     paths:
       - 'HandGuiding/**'
+      - 'Firmware/STM32H745/CM7/**'
+      - 'Firmware/STM32H745/Common/**'
+      - 'cmake/production_sources.cmake'
       - 'ControlCore/Kinematics/**'
       - 'ControlCore/Math/matrix6.*'
       - 'ControlCore/Config/robot_config.*'
@@ -13,6 +15,9 @@ on:
   pull_request:
     paths:
       - 'HandGuiding/**'
+      - 'Firmware/STM32H745/CM7/**'
+      - 'Firmware/STM32H745/Common/**'
+      - 'cmake/production_sources.cmake'
       - 'ControlCore/Kinematics/**'
       - 'ControlCore/Math/matrix6.*'
       - 'ControlCore/Config/robot_config.*'

@@ -2,8 +2,6 @@ name: Host timing recorder
 
 on:
   push:
-    branches:
-      - fix/real-time-timing-metrics
     paths:
       - 'Simulation/Timing/**'
       - 'scripts/analyze_timing_csv.py'

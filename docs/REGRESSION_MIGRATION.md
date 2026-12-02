@@ -107,3 +107,18 @@ the actual board and independent safety controls; see the
 Keep the historical detail in the pinned original record; retain this
 current verification summary and the subsystem/hardware documents.
 No source, test or build change. Local documentation verification pending.
+
+Local C09.3 evidence at 5b17bae: fast-forward, whitespace check and clean
+status; 109 lines reported by wc. C09 is complete.
+
+## C10.1 — CI trigger repair
+
+Remove historical push branch filters from seven workflows, retain focused
+path triggers and manual dispatch where present, and include relevant
+production paths in focused workflows. Full host and SIL Kit regression
+workflows run on non-Markdown-only pushes across branches. Firmware CI
+also observes shared IPC/HMI changes. Both SIL Kit workflows select v5.0.7
+rather than latest; the focused SIL Kit gate builds and executes the four
+new transport/node/SDK cases as well as its existing production cases.
+No runtime, watchdog or test assertion changes. CI execution pending;
+FreeRTOS version alignment and P05 branch admission are separate steps.
