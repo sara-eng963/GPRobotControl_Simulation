@@ -19,9 +19,9 @@ static bool prep_keepalive=false;
 static unsigned prep_keepalive_sent=0;
 static int64_t prep_next_hb=0,prep_last_drive=0,prep_session_end=0;
 static CanFrame prep_hb={0};
-static const char *prep_failure="none";
+static const char *prep_failure=NULL;
 static bool prep_fail(const char *reason){
-    if(prep_failure[0]=='n' && prep_failure[1]=='o' && prep_failure[2]=='n' && prep_failure[3]=='e')prep_failure=reason;
+    if(!prep_failure)prep_failure=reason;
     return false;
 }
 #define PREP_TRACE_CAP 1024U
@@ -82,9 +82,10 @@ static bool prep_drain(void) {
     for(;;){
         CanFrame f={0}; CanBackendResult r=can_backend_receive(&prep_bus,&f);
         if(r==CAN_BACKEND_WOULD_BLOCK)return true;
-        if(r!=CAN_BACKEND_OK || esp_timer_get_time()>=end)return false;
-        if(prep_is_sdo(&f)){prep_trace("ORPHAN_SDO",&f);return false;}
-        if(prep_forbidden_frame(&f)){prep_trace("UNEXPECTED_STATE",&f);return false;}
+        if(r!=CAN_BACKEND_OK)return prep_fail("RX_BACKEND_ERROR");
+        if(esp_timer_get_time()>=end)return prep_fail("RX_DRAIN_DEADLINE");
+        if(prep_is_sdo(&f)){prep_trace("ORPHAN_SDO",&f);return prep_fail("ORPHAN_SDO");}
+        if(prep_forbidden_frame(&f)){prep_trace("UNEXPECTED_STATE",&f);return prep_fail("UNEXPECTED_STATE");}
     }
 }
 /* Reserve time before the next heartbeat rather than starting a fresh SDO
@@ -112,14 +113,14 @@ static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t wi
         CanFrame rx={0}; CanopenSdoResponse p={0};
         CanBackendResult r=can_backend_receive(&prep_bus,&rx);
         if(r==CAN_BACKEND_WOULD_BLOCK){if(!prep_service())return false;vTaskDelay(1);continue;}
-        if(r!=CAN_BACKEND_OK)return false;
-        if(prep_forbidden_frame(&rx)){prep_trace("UNEXPECTED_STATE",&rx);return false;}
+        if(r!=CAN_BACKEND_OK)return prep_fail("RX_BACKEND_ERROR");
+        if(prep_forbidden_frame(&rx)){prep_trace("UNEXPECTED_STATE",&rx);return prep_fail("UNEXPECTED_STATE");}
         if(!prep_is_sdo(&rx))continue;
         prep_trace("RX_OBSERVED",&rx);
-        if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=sub)return false;
-        if(p.type==CANOPEN_SDO_RESPONSE_ABORT){printf("ABORT,0x%08" PRIX32 "\n",p.abort_code);return false;}
-        if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK;
-        if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)return false;
+        if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=sub)return prep_fail("SDO_RESPONSE_MISMATCH");
+        if(p.type==CANOPEN_SDO_RESPONSE_ABORT){printf("ABORT,0x%08" PRIX32 "\n",p.abort_code);return prep_fail("SDO_ABORT");}
+        if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK||prep_fail("SDO_ACK_TYPE");
+        if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)return prep_fail("SDO_READ_TYPE_OR_WIDTH");
         *value=p.value;
         if(!prep_keepalive)printf("READ,0x%04X,%u,%u,0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,(unsigned)width,*value);
         return true;

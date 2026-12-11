@@ -235,7 +235,7 @@ static bool prep_stability(const char *phase,uint32_t *last_pos,
         printf("STABILITY,%s,%u,velocity_raw_signed=%" PRId32 ",pos=%" PRId32 ",span=%" PRId64 "\n",phase,i+1,speed,signed_pos,hi-lo);
         if(speed< -1 || speed>1 || hi-lo>4 ||
            (check_reference && (delta< -64 || delta>64))){
-            printf("RESULT,D05.STABILITY_%s,FAIL\n",phase);return false;
+            printf("RESULT,D05.STABILITY_%s,FAIL\n",phase);return prep_fail("RAW_STABILITY_LIMIT");
         }
         *last_pos=actual;
     }
@@ -386,7 +386,7 @@ static void prepare_d05(void){
     printf("Final controlword 0000 read back. No physical torque-state claim. Maintain inhibition.\n");
 finish:
     prep_keepalive=false;
-    printf("D05_TERMINATION,stage=%u,reason=%s,last_drive_age_us=%" PRId64 ",hb_lateness_us=%" PRId64 "\n",stage,prep_failure,(int64_t)(prep_last_drive?esp_timer_get_time()-prep_last_drive:-1),(int64_t)(prep_next_hb?esp_timer_get_time()-prep_next_hb:0));
+    printf("D05_TERMINATION,stage=%u,reason=%s,last_drive_age_us=%" PRId64 ",hb_lateness_us=%" PRId64 "\n",stage,prep_failure?prep_failure:(stage==6?"COMPLETE":"PRECONDITION_OR_TRANSITION_REJECTED"),(int64_t)(prep_last_drive?esp_timer_get_time()-prep_last_drive:-1),(int64_t)(prep_next_hb?esp_timer_get_time()-prep_next_hb:0));
     prep_flush();
     if(stage<1)prep_result("01_BASELINE","FAIL_OR_BLOCKED");
     if(stage<2)prep_result("02_RECOVERY","BLOCKED_OR_FAIL");
