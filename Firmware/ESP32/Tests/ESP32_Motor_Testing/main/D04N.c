@@ -154,12 +154,13 @@ void app_main(void){
     printf("HEARTBEAT_TRAIN,tx=%u,drive_rx=%u,mean_us=%" PRId64 ",min_us=%" PRId64 ",max_us=%" PRId64 "\n",
            sent,received,(last-first)/29,min,max);
     if(received<20U||!read_object(0x260E,0,2,&alarm)||!unchanged())goto stop;
+    const bool recovered=preop && alarm==0U;
     printf("RECOVERY_SNAPSHOT,preop_seen=%u,alarm=0x%04" PRIX32 "\n",(unsigned)preop,alarm);
     if(!monitor(last+3000000,&preop,&relatched,last,&after)||
        !read_object(0x260E,0,2,&final_alarm)||!unchanged())goto stop;
     printf("AFTER_SILENCE,drive_rx=%u,relatched=%u,alarm=0x%04" PRIX32 "\n",after,(unsigned)relatched,final_alarm);
-    printf("D04N RECOVERY_OBSERVATION,%s\n",preop&&alarm==0U?"ALARM_CLEARED_AND_PREOP_OBSERVED":"UNVERIFIED");
-    printf("D04N WATCHDOG_RETURN,%s\n",relatched&&final_alarm==0x20U?"OBSERVED":"UNVERIFIED");
+    printf("D04N RECOVERY_OBSERVATION,%s\n",recovered?"ALARM_CLEARED_AND_PREOP_OBSERVED":"UNVERIFIED");
+    printf("D04N WATCHDOG_RETURN,%s\n",recovered&&relatched&&final_alarm==0x20U?"OBSERVED":"UNVERIFIED");
     can_twai_print_status();
     printf("No more controller heartbeats. Maintain independent inhibition. No motion or restart permission granted.\n");
     return;
