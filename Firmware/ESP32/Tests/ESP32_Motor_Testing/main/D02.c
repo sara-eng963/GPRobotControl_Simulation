@@ -15,7 +15,7 @@
 /* Set to the node ID confirmed in Volume 2A before the lab build.
  * Zero deliberately prevents application transmissions. The copied TWAI
  * backend is fixed at 1 Mbit/s; verify the drive bitrate before use. */
-#define D02_NODE_ID 2U
+#define D02_NODE_ID TEST_NODE
 #define RESPONSE_TIMEOUT_US 50000LL
 #define INTERVAL_US 100000LL
 #define MAX_READS 111U

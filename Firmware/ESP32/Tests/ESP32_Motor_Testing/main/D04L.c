@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04L: inhibited heartbeat-consumer characterization in PRE-OP.
  * Read-only SDO and bounded controller heartbeat train; no automatic recovery. */
 #include <stdio.h>
@@ -13,21 +14,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"HB D04L");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool forbidden_frame(const CanFrame *f) {
@@ -131,10 +123,10 @@ static bool monitor_until(int64_t end,bool silence,int64_t last_tx,
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04L: INHIBITED HEARTBEAT CONSUMER =====\n");
-    printf("Node 2, PRE-OP, requested mode 7. Approved supply, secured unloaded actuator, independent physical torque inhibition and stop required. No other controller.\n");
+    printf("Node %u, PRE-OP, requested mode 7. Approved supply, secured unloaded actuator, independent physical torque inhibition and stop required. No other controller.\n", (unsigned)NODE);
     printf("30 controller heartbeats at nominal 100 ms, then 3 seconds silence. An alarm may latch. No NMT, SDO writes, enable, targets, SYNC, reset or automatic recovery.\n");
-    printf("Type HB D04L only if all prerequisites are verified.\n");
-    if(!confirm()){printf("D04L CANCELLED\n");return;}
+    printf("Type r then Enter only if all prerequisites are verified.\n");
+    if(!test_confirm_run()){printf("D04L CANCELLED\n");return;}
     can_twai_init(&bus);
     CanFrame tx={0};
     unsigned received=0,silent_received=0,sent=0;

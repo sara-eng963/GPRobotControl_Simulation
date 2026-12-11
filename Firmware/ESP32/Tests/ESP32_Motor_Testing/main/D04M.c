@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04M: passive watchdog-state observation and read-only alarm diagnostics.
  * No controller heartbeat, recovery, writes, NMT, targets or SYNC. */
 #include <stdio.h>
@@ -13,21 +14,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"READ D04M");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool forbidden_frame(const CanFrame *f) {
@@ -96,10 +88,10 @@ static bool observe_state(uint8_t expected){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04M: WATCHDOG ALARM READBACK =====\n");
-    printf("Node 2 only; leave existing state after D04L. Approved supply, secured unloaded actuator, independent torque inhibition and stop required.\n");
+    printf("Node %u only; leave existing state after D04L. Approved supply, secured unloaded actuator, independent torque inhibition and stop required.\n", (unsigned)NODE);
     printf("Observe 04 heartbeat, then read 260E, 6041, 6040, 6060 only if state remains 04. No recovery or controller heartbeat. Stop on first unsuccessful read.\n");
-    printf("Type READ D04M only if prerequisites verified.\n");
-    if(!confirm()){printf("D04M CANCELLED\n");return;}
+    printf("Type r then Enter only if prerequisites verified.\n");
+    if(!test_confirm_run()){printf("D04M CANCELLED\n");return;}
     can_twai_init(&bus);
     uint32_t alarm=0,status=0,control=0,mode=0;
     if(!can_backend_valid(&bus)||!observe_state(0x04U)){

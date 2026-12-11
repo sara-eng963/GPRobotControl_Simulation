@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04D: NMT pre-operational and stopped transitions only. No NMT START/reset,
  * no SDO writes, motion commands, SYNC or controller heartbeat. Independent
  * motion inhibition and secure fixture/brake required; not safety-rated. */
@@ -14,21 +15,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"NMT D04D");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -105,9 +97,9 @@ static bool baseline(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04D: NMT PRE-OPERATIONAL AND STOPPED =====\n");
-    printf("Node 2 only. Confirm approved supply, secured unloaded fixture, brake, independent motion inhibition and stop, and no other CAN controller. NMT is not a safety stop.\n");
-    printf("Starts from observed operational baseline; sends PRE-OP then STOP only; leaves node stopped. No enable, restart, reset, target or SYNC. Type NMT D04D to confirm.\n");
-    if(!confirm()){printf("D04D CANCELLED\n");return;}
+    printf("Node %u only. Confirm approved supply, secured unloaded fixture, brake, independent motion inhibition and stop, and no other CAN controller. NMT is not a safety stop.\n", (unsigned)NODE);
+    printf("Starts from observed operational baseline; sends PRE-OP then STOP only; leaves node stopped. No enable, restart, reset, target or SYNC. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04D CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!baseline()||!observe_state(CANOPEN_HEARTBEAT_OPERATIONAL))goto stop;
     if(!transition(CANOPEN_NMT_PRE_OPERATIONAL,CANOPEN_HEARTBEAT_PRE_OPERATIONAL))goto stop;

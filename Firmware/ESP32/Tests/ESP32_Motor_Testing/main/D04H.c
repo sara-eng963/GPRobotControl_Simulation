@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04H: three bounded pre-op/Stop/pre-op cycles. Read-only SDO probes.
  * No NMT Start/reset, targets, SDO writes, SYNC, or controller heartbeat.
  * Independent motion inhibition and approved electrical/mechanical conditions required. */
@@ -14,21 +15,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"NMT D04H");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -104,7 +96,7 @@ static bool baseline(void){
 }
 static bool full_baseline(void){
     return baseline()&&read_eq(0x1016,0,1,1)&&read_eq(0x1016,1,4,0x007F07D0U)&&
-        read_eq(0x1603,0,1,1)&&read_eq(0x1603,1,4,0x607A0020U)&&read_eq(0x1403,1,4,0x502U);
+        read_eq(0x1603,0,1,1)&&read_eq(0x1603,1,4,0x607A0020U)&&read_eq(0x1403,1,4,(0x500U + NODE));
 }
 static bool quiet(uint32_t ms){
     int64_t end=esp_timer_get_time()+(int64_t)ms*1000;
@@ -137,9 +129,9 @@ static bool stopped_probe(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04H: NMT STOP/RECOVERY REPEATABILITY =====\n");
-    printf("Node 2 only. Approved supply, secured unloaded fixture, brake, independent motion inhibition and stop, no other controller. NMT is not a safety stop.\n");
-    printf("From PRE-OP, three cycles: STOP, 1.5 s silence, one status read, PRE-OP, baseline readback. No START, reset, enable, targets or SYNC. Type NMT D04H to confirm.\n");
-    if(!confirm()){printf("D04H CANCELLED\n");return;}
+    printf("Node %u only. Approved supply, secured unloaded fixture, brake, independent motion inhibition and stop, no other controller. NMT is not a safety stop.\n", (unsigned)NODE);
+    printf("From PRE-OP, three cycles: STOP, 1.5 s silence, one status read, PRE-OP, baseline readback. No START, reset, enable, targets or SYNC. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04H CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!observe_state(CANOPEN_HEARTBEAT_PRE_OPERATIONAL)||!full_baseline())goto stop;
     for(unsigned i=1;i<=3;i++){

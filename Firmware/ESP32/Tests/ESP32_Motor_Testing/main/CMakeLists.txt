@@ -12,3 +12,12 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_REQUIRES esp_driver_twai esp_timer can_protocol
 )
+
+# D02 and D04B-D04M address one confirmed actuator. Node 127 belongs to
+# the controller; runtime-selected D03/D04 and locked D05-D12 keep their
+# existing node/profile validation.
+set(TEST_NODE "2" CACHE STRING "Confirmed actuator CANopen node (1..126)")
+if(NOT "${TEST_NODE}" MATCHES "^[1-9][0-9]*$" OR TEST_NODE GREATER 126)
+    message(FATAL_ERROR "TEST_NODE must be a decimal actuator node 1..126")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_NODE=${TEST_NODE})

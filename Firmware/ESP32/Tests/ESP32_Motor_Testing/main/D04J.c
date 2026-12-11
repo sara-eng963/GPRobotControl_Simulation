@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04J: one mode write with independent physical torque inhibition.
  * Already PRE-OP only. No NMT, enable, target, SYNC, save, or restore. */
 #include <stdio.h>
@@ -13,21 +14,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"MODE D04J");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool forbidden_frame(const CanFrame *f) {
@@ -135,11 +127,11 @@ static bool probe(uint16_t idx,bool *verified){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04J: INHIBITED MODE 7 COMPATIBILITY =====\n");
-    printf("Node 2 only; already PRE-OP from D04I. No NMT, enable, targets, SYNC or save.\n");
+    printf("Node %u only; already PRE-OP from D04I. No NMT, enable, targets, SYNC or save.\n", (unsigned)NODE);
     printf("REQUIRED: approved model-specific supply, secured unloaded actuator, independent physical torque inhibition and stop, no other controller.\n");
     printf("NMT PRE-OP and statusword are NOT independent torque inhibition. Do not confirm if any prerequisite is unverified.\n");
-    printf("One 6060:00=7 write only. No automatic restore. Type MODE D04J to confirm.\n");
-    if(!confirm()){printf("D04J CANCELLED\n");return;}
+    printf("One 6060:00=7 write only. No automatic restore. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04J CANCELLED\n");return;}
     can_twai_init(&bus);
     bool verified=false,attempted=false;
     CanFrame tx={0};

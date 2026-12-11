@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04I: guarded pre-op transition from cold-start baseline and isolated OD reads.
  * No NMT START/reset, SDO writes, target, enable or SYNC. Independent inhibition required. */
 #include <stdio.h>
@@ -13,21 +14,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"NMT D04I");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -134,9 +126,9 @@ static bool probe(uint16_t idx){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04I: VERIFIED PRE-OP OD EXCEPTIONS =====\n");
-    printf("Node 2 only. Confirm approved supply, secured unloaded fixture, brake, independent motion inhibition and stop; no other controller.\n");
-    printf("Cold baseline 1000 ms heartbeat, RPDO4 type FF, mode 1. One PRE-OP command and read-only 6061/2620 probes. No START/reset/enable/targets/SYNC. Type NMT D04I to confirm.\n");
-    if(!confirm()){printf("D04I CANCELLED\n");return;}
+    printf("Node %u only. Confirm approved supply, secured unloaded fixture, brake, independent motion inhibition and stop; no other controller.\n", (unsigned)NODE);
+    printf("Cold baseline 1000 ms heartbeat, RPDO4 type FF, mode 1. One PRE-OP command and read-only 6061/2620 probes. No START/reset/enable/targets/SYNC. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04I CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!observe_state(CANOPEN_HEARTBEAT_OPERATIONAL)||!baseline())goto stop;
     if(!transition(CANOPEN_NMT_PRE_OPERATIONAL,CANOPEN_HEARTBEAT_PRE_OPERATIONAL)||!baseline())goto stop;

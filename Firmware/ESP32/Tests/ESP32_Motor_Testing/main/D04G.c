@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04G: guarded recovery from post-stop silence to pre-op only.
  * No NMT START/reset, writes, target, SYNC or controller heartbeat.
  * Independent motion inhibition and approved electrical/mechanical conditions required. */
@@ -14,21 +15,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"NMT D04G");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -115,9 +107,9 @@ static bool silent_baseline(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04G: GUARDED POST-STOP PRE-OP RECOVERY =====\n");
-    printf("Node 2 only. Confirm approved supply, secure unloaded fixture, brake, independent motion inhibition and stop; no other controller. NMT is not a safety stop.\n");
-    printf("One PRE-OP command after silent baseline; no START, reset, enable, targets or SYNC. Type NMT D04G to confirm.\n");
-    if(!confirm()){printf("D04G CANCELLED\n");return;}
+    printf("Node %u only. Confirm approved supply, secure unloaded fixture, brake, independent motion inhibition and stop; no other controller. NMT is not a safety stop.\n", (unsigned)NODE);
+    printf("One PRE-OP command after silent baseline; no START, reset, enable, targets or SYNC. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04G CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!silent_baseline())goto stop;
     printf("SILENT_BASELINE,PASS\n");
@@ -125,7 +117,7 @@ void app_main(void){
     printf("PREOP_HEARTBEAT,PASS\n");
     if(!baseline()||!read_eq(0x1016,0,1,1)||!read_eq(0x1016,1,4,0x007F07D0U)||
        !read_eq(0x1603,0,1,1)||!read_eq(0x1603,1,4,0x607A0020U)||
-       !read_eq(0x1403,1,4,0x502U))goto stop;
+       !read_eq(0x1403,1,4,(0x500U + NODE)))goto stop;
     printf("PREOP_SDO_AND_BASELINE,PASS\n");
     can_twai_print_status();
     printf("D04G RECOVERY: PASS (review counters). Node left PRE-OP; no automatic restart. No motion authorized.\n");

@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04B: one allowlisted RPDO4 transmission-type write and verification.
  * No target, controlword, mode, NMT, heartbeat, SYNC or save command.
  * Independently inhibit motion before powering/testing. Not safety-rated.
@@ -13,21 +14,12 @@
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
 #include "canopen_ids.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"CONFIG D04B");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -78,15 +70,15 @@ static bool precheck(void){
     return read_eq(0x2615,0,2,NODE)&&read_eq(0x6040,0,2,2)&&
         read_eq(0x6041,0,2,0x0414)&&read_eq(0x260E,0,2,0)&&
         read_eq(0x6060,0,1,1)&&read_eq(0x1603,0,1,1)&&
-        read_eq(0x1603,1,4,0x607A0020)&&read_eq(0x1403,1,4,0x502);
+        read_eq(0x1603,1,4,0x607A0020)&&read_eq(0x1403,1,4,(0x500U + NODE));
 }
 void app_main(void){
     CanFrame tx={0};uint32_t before=0,after=0;bool attempted=false;
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04B: RPDO4 CONFIGURATION ACK AND READBACK =====\n");
-    printf("Node 2 only. Verify correct rated supply, secured actuator, independent motion inhibition and stop, no other CAN controller.\n");
-    printf("One volatile SDO write 1403:02=1 only. No motion, save, NMT or SYNC. Type CONFIG D04B to confirm.\n");
-    if(!confirm()){printf("D04B CANCELLED\n");return;}
+    printf("Node %u only. Verify correct rated supply, secured actuator, independent motion inhibition and stop, no other CAN controller.\n", (unsigned)NODE);
+    printf("One volatile SDO write 1403:02=1 only. No motion, save, NMT or SYNC. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04B CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!precheck()||!read_type(&before)||(before!=1&&before!=255))goto stop;
     printf("BEFORE,%" PRIu32 "\n",before);

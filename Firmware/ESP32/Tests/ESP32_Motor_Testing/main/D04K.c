@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04K: inhibited configuration-only qualification in requested mode 7.
  * Not production BOOT and not evidence of actual mode or physical motion. */
 #include <stdio.h>
@@ -13,21 +14,12 @@
 #include "canopen_ids.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"CONFIG D04K");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool forbidden_frame(const CanFrame *f) {
@@ -98,9 +90,9 @@ static bool observe_state(uint8_t expected){
  * physical node-2 dictionary. No dependency on its expected-value function. */
 typedef struct { uint16_t index; uint8_t sub, width; uint32_t expected; } Entry;
 static const Entry profile[]={
-    {0x1017,0,2,100},{0x1005,0,4,0x80},{0x1403,1,4,0x502},
+    {0x1017,0,2,100},{0x1005,0,4,0x80},{0x1403,1,4,(0x500U + NODE)},
     {0x1403,2,1,1},{0x1603,0,1,1},{0x1603,1,4,0x607A0020},
-    {0x1803,1,4,0x482},{0x1803,2,1,255},{0x1A03,0,1,2},
+    {0x1803,1,4,(0x480U + NODE)},{0x1803,2,1,255},{0x1A03,0,1,2},
     {0x1A03,1,4,0x60640020},{0x1A03,2,4,0x60410010}
 };
 static bool baseline(void){
@@ -125,11 +117,11 @@ static bool profile_matches(bool before){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04K: INHIBITED STARTUP PROFILE READBACK =====\n");
-    printf("Node 2 only. Already PRE-OP, requested mode 7; not actual-mode qualification.\n");
+    printf("Node %u only. Already PRE-OP, requested mode 7; not actual-mode qualification.\n", (unsigned)NODE);
     printf("REQUIRED: approved model-specific supply, secured unloaded actuator, independent physical torque inhibition and stop, no other controller.\n");
     printf("Two volatile writes only: 1017:00=100 and 1403:02=1. No NMT, enable, target, SYNC, save, or restore.\n");
-    printf("Type CONFIG D04K only when prerequisites are verified.\n");
-    if(!confirm()){printf("D04K CANCELLED\n");return;}
+    printf("Type r then Enter only when prerequisites are verified.\n");
+    if(!test_confirm_run()){printf("D04K CANCELLED\n");return;}
     can_twai_init(&bus);
     CanFrame tx={0};
     if(!can_backend_valid(&bus)||!observe_state(CANOPEN_HEARTBEAT_PRE_OPERATIONAL)||

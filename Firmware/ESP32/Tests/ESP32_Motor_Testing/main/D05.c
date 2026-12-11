@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* Volume 2D D05 -- one guarded, unloaded physical actuator.
  * Compile now; populate profile ONLY from reviewed 2A evidence before lab use.
  * This implementation supports a pre-established neutral demand and verified
@@ -196,18 +197,6 @@ static bool execute(const Step *s,unsigned n,bool recovery) {
     }
     return ok;
 }
-static bool confirm_arm(void) {
-    char line[16]; unsigned n=0; bool overflow=false;
-    for (;;) {
-        int c=getchar();
-        if (c==EOF) { clearerr(stdin); vTaskDelay(1); continue; }
-        if (c=='\r'||c=='\n') {
-            if (!n && !overflow) continue;
-            line[n]='\0'; return !overflow && strcmp(line,"ARM D05")==0;
-        }
-        if (n+1<sizeof line) line[n++]=(char)c; else overflow=true;
-    }
-}
 
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
@@ -222,8 +211,8 @@ void app_main(void) {
     printf("Stop/disable sequence must be approved for normal and fault conditions.\n");
     printf("This test sends no heartbeat, NMT, mode/target writes or SYNC.\n");
     printf("If the drive requires those for safe enable/hold/stop, do NOT arm.\n");
-    printf("Type ARM D05 to start one bounded sequence; anything else cancels.\n");
-    if (!confirm_arm()) { printf("D05 CANCELLED\n"); return; }
+    printf("Type r then Enter to start one bounded sequence; anything else cancels.\n");
+    if (!test_confirm_run()) { printf("D05 CANCELLED\n"); return; }
     can_twai_init(&bus);
     if (!can_backend_valid(&bus) || !precheck(&baseline)) {
         printf("D05 BLOCKED: precheck failed; no control writes.\n"); dump(); return;

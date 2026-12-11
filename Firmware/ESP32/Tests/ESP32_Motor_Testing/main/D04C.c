@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* D04C: guarded heartbeat configuration SDO write/ACK/readback.
  * No controlword, target, mode, NMT, heartbeat TX, SYNC or save.
  * Independent motion inhibition required. Not safety-rated.
@@ -13,21 +14,12 @@
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
 #include "canopen_ids.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static CanBackend bus={0};
 static void trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
-}
-static bool confirm(void) {
-    char s[24]; unsigned n=0; bool over=false;
-    for(;;) {
-        int c=getchar();
-        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
-        if(c=='\r'||c=='\n'){if(!n&&!over)continue;s[n]=0;return !over&&!strcmp(s,"CONFIG D04C");}
-        if(n+1<sizeof s)s[n++]=(char)c;else over=true;
-    }
 }
 static bool is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool drain(void) {
@@ -80,9 +72,9 @@ void app_main(void){
     CanFrame tx={0};bool attempted=false;
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D04C: HEARTBEAT CONFIGURATION SDO WRITES =====\n");
-    printf("Node 2 only. Verify correct rated supply, secured actuator, independent motion inhibition and stop, no other CAN controller.\n");
-    printf("Reassert unchanged consumer 1016:01=007F07D0 (32-bit); set producer 1017:00=100 ms (16-bit). No save, NMT, motion, or heartbeat TX. Type CONFIG D04C to confirm.\n");
-    if(!confirm()){printf("D04C CANCELLED\n");return;}
+    printf("Node %u only. Verify correct rated supply, secured actuator, independent motion inhibition and stop, no other CAN controller.\n", (unsigned)NODE);
+    printf("Reassert unchanged consumer 1016:01=007F07D0 (32-bit); set producer 1017:00=100 ms (16-bit). No save, NMT, motion, or heartbeat TX. Type r then Enter to confirm.\n");
+    if(!test_confirm_run()){printf("D04C CANCELLED\n");return;}
     can_twai_init(&bus);
     if(!can_backend_valid(&bus)||!precheck())goto stop;
     if(!canopen_sdo_build_write_u32(NODE,0x1016,1,0x007F07D0U,&tx))goto stop;

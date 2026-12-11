@@ -8,11 +8,11 @@
 #include "esp_timer.h"
 #include "can_backend_twai.h"
 #include "canopen_heartbeat.h"
-#define NODE 2U
+#define NODE TEST_NODE
 void app_main(void){
     CanBackend b={0};
     printf("\n===== D04E: PASSIVE POST-STOP OBSERVATION =====\n");
-    printf("Node 2; 10 s; no application TX, no SDO or NMT. Keep independent motion inhibition.\n");
+    printf("Node %u; 10 s; no application TX, no SDO or NMT. Keep independent motion inhibition.\n", (unsigned)NODE);
     can_twai_init(&b);
     if(!can_backend_valid(&b)){printf("D04E BLOCKED: backend\n");return;}
     unsigned total=0,hb=0,pdo=0,other=0,invalid=0,errors=0;

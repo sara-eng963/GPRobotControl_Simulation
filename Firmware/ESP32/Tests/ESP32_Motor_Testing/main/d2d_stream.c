@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* Volume 2D shared experiment engine. Pre-SYNC TPDO4 only, 1 Mbit/s.
  * This is lab firmware, not a safety-rated controller. No automatic recovery.
  * Read-only checks precede enable; mode/NMT configuration remains in 2A.
@@ -74,7 +75,10 @@ static bool profile_ok(void){
     }return true;
 }
 static void park(void){for(;;)vTaskDelay(pdMS_TO_TICKS(1000));}
-static bool arm(void){char want[20],line[24];snprintf(want,sizeof want,"ARM D%02u",test_no);printf("Type %s only after independent stop and approved fixture/limits are verified.\n",want);fflush(stdout);unsigned n=0;bool overflow=false;for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\n'||c=='\r'){if(!n&&!overflow)continue;line[n]=0;return !overflow&&!strcmp(line,want);}if(n+1<sizeof line)line[n++]=(char)c;else overflow=true;}}
+static bool arm(void){
+    printf("Type r then Enter only after independent stop and approved fixture/limits are verified.\n");
+    return test_confirm_run();
+}
 static bool transport(void){return d2d_transport_ok()||error("transport_failure");}
 static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!d2d_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
 static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f,r->us);if(trace_overflow&&!cleanup)return false;for(unsigned i=0;i<p.count;i++){

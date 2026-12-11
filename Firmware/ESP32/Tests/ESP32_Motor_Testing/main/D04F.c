@@ -9,7 +9,7 @@
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
 #include "canopen_ids.h"
-#define NODE 2U
+#define NODE TEST_NODE
 static void trace(const char *event,const CanFrame *f){
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned j=0;j<f->dlc&&j<8;++j)printf("%02X",(unsigned)f->data[j]);
@@ -19,7 +19,7 @@ void app_main(void){
     CanBackend b={0}; CanFrame tx={0},rx={0}; CanopenSdoResponse p={0};
     const char *result="PRECHECK_FAILED";
     printf("\n===== D04F: SINGLE POST-STOP SDO READ =====\n");
-    printf("Node 2; one read 6041:00 only. No NMT, writes, SYNC, or automatic recovery. Maintain independent motion inhibition.\n");
+    printf("Node %u; one read 6041:00 only. No NMT, writes, SYNC, or automatic recovery. Maintain independent motion inhibition.\n", (unsigned)NODE);
     can_twai_init(&b);
     if(!can_backend_valid(&b)){printf("D04F BLOCKED: backend\n");return;}
     /* Check for queued replies or boot/state activity before probing. */

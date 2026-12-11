@@ -1,3 +1,4 @@
+#include "test_console.h"
 /* Volume 2D D06: guarded single-axis profile-position experiment.
  * Derived from D05. Locked until reviewed 2A calibration and D05 lab PASS.
  * Supports absolute SDO 607A demands and reviewed 6040 trigger sequences.
@@ -291,18 +292,6 @@ static bool move(unsigned i) {
     if (!ok) fault_latched=true;
     return ok;
 }
-static bool confirm_arm(void) {
-    char line[16]; unsigned n=0; bool overflow=false;
-    for (;;) {
-        int c=getchar();
-        if (c==EOF) { clearerr(stdin); vTaskDelay(1); continue; }
-        if (c=='\r'||c=='\n') {
-            if (!n && !overflow) continue;
-            line[n]='\0'; return !overflow && strcmp(line,"ARM D06")==0;
-        }
-        if (n+1<sizeof line) line[n++]=(char)c; else overflow=true;
-    }
-}
 
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
@@ -317,8 +306,8 @@ void app_main(void) {
     printf("Stop/disable sequence must be approved for normal and fault conditions.\n");
     printf("Absolute SDO position demands only. No controller heartbeat, NMT, mode writes or SYNC.\n");
     printf("If the drive requires those for safe enable/hold/stop, do NOT arm.\n");
-    printf("Confirm verified absolute trigger sequence, signed gains, physical travel and calibrated angle reference.\nType ARM D06 to start eight bounded moves; anything else cancels.\n");
-    if (!confirm_arm()) { printf("D06 CANCELLED\n"); return; }
+    printf("Confirm verified absolute trigger sequence, signed gains, physical travel and calibrated angle reference.\nType r then Enter to start eight bounded moves; anything else cancels.\n");
+    if (!test_confirm_run()) { printf("D06 CANCELLED\n"); return; }
     can_twai_init(&bus);
     if (!can_backend_valid(&bus) || !precheck(&baseline) || !await_heartbeat()) {
         printf("D06 BLOCKED: precheck failed; no control writes.\n"); dump(); return;
