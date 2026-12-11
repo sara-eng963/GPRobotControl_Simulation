@@ -14,6 +14,7 @@
 #include "canopen_heartbeat.h"
 #define NODE TEST_NODE
 static CanBackend prep_bus={0};
+static bool prep_require_preop=false;
 static void prep_trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
@@ -21,8 +22,9 @@ static void prep_trace(const char *event,const CanFrame *f) {
 }
 static bool prep_is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool prep_forbidden_frame(const CanFrame *f) {
+    if(f->id==canopen_heartbeat_id(127U))return true;
     if(f->id==canopen_heartbeat_id(NODE))
-        return f->dlc!=1 || (f->data[0]!=0x04 && f->data[0]!=0x7F);
+        return f->dlc!=1 || (f->data[0]!=0x7F && (prep_require_preop || f->data[0]!=0x04));
     for(unsigned i=0;i<4;i++)
         if(f->id==0x180U+i*0x100U+NODE)return true;
     return false;
@@ -73,7 +75,7 @@ static bool prep_observe_state(uint8_t expected){
         CanFrame rx={0};CanopenHeartbeat h={0};
         CanBackendResult r=can_backend_receive(&prep_bus,&rx);
         if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
-        if(r!=CAN_BACKEND_OK||prep_is_sdo(&rx))return false;
+        if(r!=CAN_BACKEND_OK||prep_is_sdo(&rx)||rx.id==canopen_heartbeat_id(127U))return false;
         if(rx.id==canopen_heartbeat_id(NODE)){
             prep_trace("HEARTBEAT",&rx);
             if(!canopen_heartbeat_parse(&rx,&h)||h.node_id!=NODE||h.state==0)return false;

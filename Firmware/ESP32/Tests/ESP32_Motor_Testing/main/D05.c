@@ -60,6 +60,9 @@ static const volatile Profile lab_profile = {
     .enable = {{0}}, .stop = {{0}}, .disable = {{0}}
 };
 
+/* Do not unlock the legacy motion path by editing only the profile.
+ * Its heartbeat/NMT/fault supervision must first be qualified. */
+static const bool functional_sequence_qualified=false;
 static Profile p;
 static CanBackend bus;
 static bool communication_ok = true;
@@ -240,7 +243,9 @@ static void prepare_d05(void){
         prep_trace("CONTROLLER_HB_TX_DONE",&hb);
         ++sent;next+=100000;
     }
-    if(received<20U||!preop||!prep_read_eq(0x260E,0,2,0)||
+    if(received<20U||!preop)goto finish;
+    prep_require_preop=true;
+    if(!prep_read_eq(0x260E,0,2,0)||
        !prep_baseline(7U)||!prep_read_object(0x6064,0,4,&old_pos)||
        !prep_read_object(0x607A,0,4,&old_target))goto finish;
     prep_result("02_RECOVERY","PASS");stage=2;
@@ -281,6 +286,13 @@ finish:
     if(stage<2)prep_result("02_RECOVERY","BLOCKED_OR_FAIL");
     if(stage<3)prep_result("03_REQUESTED_MODE_1",mode_attempted?"UNVERIFIED":"BLOCKED");
     if(stage<4)prep_result("04_PROFILE_SNAPSHOT","BLOCKED_OR_INCOMPLETE");
+    if(stage<4){
+        prep_result("05_TARGET_EQUALITY","BLOCKED");
+        prep_result("06_ZERO_VELOCITY","BLOCKED");
+        prep_result("07_ACTUAL_MODE","BLOCKED");
+        prep_result("08_NEUTRAL_TARGET","BLOCKED");
+        prep_result("09_PHYSICAL_SAFETY","BLOCKED");
+    }
     prep_result("10_ENABLE","BLOCKED");
     prep_result("11_HOLD","BLOCKED");
     prep_result("12_STOP","BLOCKED");
@@ -294,7 +306,7 @@ void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
     p=lab_profile;
     printf("\n===== D05: ENABLE / STOP / DISABLE =====\n");
-    if (!valid_profile()) {
+    if (!valid_profile() || !functional_sequence_qualified) {
         printf("Functional profile locked; running inhibited preparation only.\n");
         prepare_d05(); return;
     }
