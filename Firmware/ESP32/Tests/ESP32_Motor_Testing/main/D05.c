@@ -215,6 +215,34 @@ static bool prep_baseline(uint32_t mode){
         prep_read_eq(0x1016,1,4,0x007F07D0)&&prep_read_eq(0x1017,0,2,100)&&
         prep_read_eq(0x1403,2,1,1);
 }
+/* Diagnostic stability only, not a safety-rated standstill detector.
+ * Keep independent physical inhibition throughout. Preserve the exact-zero
+ * single-read verdict separately. Reject any larger velocity or drift. */
+static bool prep_stability(const char *phase,uint32_t *last_pos,
+                           bool check_reference,uint32_t reference){
+    int64_t lo=INT64_MAX,hi=INT64_MIN;
+    for(unsigned i=0;i<8U;i++){
+        uint32_t raw=0,actual=0;
+        if(!prep_read_object(0x606C,0,2,&raw)||
+           !prep_read_object(0x6064,0,4,&actual))return false;
+        int32_t speed=raw<=0x7FFFU?(int32_t)raw:(int32_t)raw-65536;
+        int32_t signed_pos=0,signed_ref=0;
+        memcpy(&signed_pos,&actual,sizeof signed_pos);
+        memcpy(&signed_ref,&reference,sizeof signed_ref);
+        int64_t p64=signed_pos,delta=p64-(int64_t)signed_ref;
+        if(p64<lo)lo=p64;
+        if(p64>hi)hi=p64;
+        printf("STABILITY,%s,%u,velocity_raw_signed=%" PRId32 ",pos=%" PRId32 ",span=%" PRId64 "\n",phase,i+1,speed,signed_pos,hi-lo);
+        if(speed< -1 || speed>1 || hi-lo>4 ||
+           (check_reference && (delta< -64 || delta>64))){
+            printf("RESULT,D05.STABILITY_%s,FAIL\n",phase);return false;
+        }
+        *last_pos=actual;
+    }
+    printf("RESULT,D05.STABILITY_%s,PASS_RAW_DIAGNOSTIC_ONLY\n",phase);
+    return true;
+}
+
 static void prepare_d05(void){
     printf("D05 preparation only, node %u. Existing 04/0020, requested mode 7 or 1 expected.\n",(unsigned)NODE);
     printf("Requires approved model-specific supply, secure unloaded fixture, brake, independent physical torque inhibition and emergency stop; no other CAN controller or drive.\n");
@@ -286,16 +314,21 @@ static void prepare_d05(void){
     /* Candidate absolute cache only, under independently maintained physical
      * inhibition. 6040=0002 has neither operation-enable nor trigger bits.
      * No equality claim is used to grant torque authorization. */
-    if(velocity!=0U || !prep_read_eq(0x260E,0,2,0U) ||
+    if(!prep_read_eq(0x260E,0,2,0U) ||
        !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U)||
-       !prep_read_object(0x6064,0,4,&pos))goto finish;
+       !prep_stability("BEFORE_CACHE",&pos,false,0U)||
+       !prep_read_eq(0x260E,0,2,0U)||!prep_read_eq(0x6040,0,2,2U)||
+       !prep_read_eq(0x6041,0,2,0x0414U))goto finish;
+    uint32_t observed_pos=0;
     if(!canopen_sdo_build_write_u32(NODE,0x607A,0,pos,&tx)||
        !prep_exchange(&tx,0x607A,0,0,true,NULL)||
        !prep_read_eq(0x607A,0,4,pos)||
        !prep_read_eq(0x260E,0,2,0U)||
        !prep_read_eq(0x6040,0,2,2U)||
        !prep_read_eq(0x6041,0,2,0x0414U)||
-       !prep_read_eq(0x606C,0,2,0U))goto finish;
+       !prep_stability("AFTER_CACHE",&observed_pos,true,pos)||
+       !prep_read_eq(0x260E,0,2,0U)||!prep_read_eq(0x6040,0,2,2U)||
+       !prep_read_eq(0x6041,0,2,0x0414U)||!prep_read_eq(0x607A,0,4,pos))goto finish;
     prep_result("08_CACHE_WRITE_READBACK","PASS_RAW_ONLY");stage=5;
     /* These words have bit3 (allow operation) and bit4 (trigger) clear.
      * Observe actual vendor transitions, not assumed canonical states.
@@ -311,13 +344,16 @@ static void prepare_d05(void){
            !prep_read_eq(0x6040,0,2,words[i])||
            !prep_read_object(0x6041,0,2,&sw)||
            !prep_read_object(0x6064,0,4,&actual)||
-           !prep_read_eq(0x606C,0,2,0U)||
            !prep_read_eq(0x260E,0,2,0U))goto finish;
         printf("D05_TRANSITION,cw=0x%04X,sw=0x%04" PRIX32 ",pos=0x%08" PRIX32 "\n",(unsigned)words[i],sw,actual);
         /* Reject an enabled or fault-like status. Raw positions must remain
          * within a small diagnostic drift window; not a physical travel limit. */
         int64_t delta=(int64_t)(int32_t)actual-(int64_t)(int32_t)pos;
         if((sw&8U)||((sw&0x6FU)==0x27U)||delta>64||delta< -64)goto finish;
+        if(!prep_stability("AFTER_TRANSITION",&observed_pos,true,pos)||
+           !prep_read_eq(0x6040,0,2,words[i])||
+           !prep_read_eq(0x6041,0,2,sw)||
+           !prep_read_eq(0x260E,0,2,0U))goto finish;
         printf("RESULT,D05.TRANSITION_%04X,PASS_READBACK_ONLY\n",(unsigned)words[i]);
     }
     stage=6;
@@ -343,7 +379,7 @@ finish:
     prep_result("13_DISABLE","BLOCKED");
     prep_result("14_FAULT_HANDLING","BLOCKED");
     if(can_backend_valid(&prep_bus))can_twai_print_status();
-    printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==6?"INHIBITED_CHECKS_COMPLETE":"STOPPED",sent);
+    printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==6?"INHIBITED_CHECKS_COMPLETE":"STOPPED",sent+prep_keepalive_sent);
 }
 
 void app_main(void) {

@@ -16,6 +16,7 @@
 static CanBackend prep_bus={0};
 static bool prep_require_preop=false;
 static bool prep_keepalive=false;
+static unsigned prep_keepalive_sent=0;
 static int64_t prep_next_hb=0,prep_last_drive=0,prep_session_end=0;
 static CanFrame prep_hb={0};
 static void prep_trace(const char *event,const CanFrame *f) {
@@ -34,6 +35,7 @@ static inline bool prep_service(void){
     prep_trace("CONTROLLER_HB_TX_REQUEST",&prep_hb);
     if(can_backend_send(&prep_bus,&prep_hb)!=CAN_BACKEND_OK)return false;
     prep_trace("CONTROLLER_HB_TX_DONE",&prep_hb);
+    ++prep_keepalive_sent;
     prep_next_hb+=100000;
     return true;
 }
