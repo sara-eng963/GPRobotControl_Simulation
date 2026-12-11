@@ -224,14 +224,15 @@ void app_main(void) {
     unsigned long n=strtoul(input,&end,10);
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
-    printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep.\n",(unsigned)node);
+    printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep, cold for startup readback.\n",(unsigned)node);
     printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
     const bool mode_probe=!strcmp(input,"mode");
     const bool limit_probe=!strcmp(input,"limit");
     const bool single = (input[0]>='1' && input[0]<='9' && input[1]=='\0') || mode_probe || limit_probe;
     const bool sweep = !strcmp(input,"v");
-    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep) {printf("D03 BLOCKED\n");return;}
+    const bool cold = !strcmp(input,"cold");
+    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep && !cold) {printf("D03 BLOCKED\n");return;}
     const bool snapshot = !strcmp(input,"s");
     const bool all_pdos = !strcmp(input,"a");
     can_twai_init(&b);
@@ -239,7 +240,26 @@ void app_main(void) {
     printf("FRAME,seq,t_us,event,id,dlc,data_hex\n");
     printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
     bool ok=true;
-    if(single || sweep) {
+    if(cold) {
+        static const Object startup[] = {
+            {0x2615,0,2,true,"node_address","raw"},
+            {0x6040,0,2,true,"controlword","bits"},
+            {0x6041,0,2,true,"statusword","bits"},
+            {0x260E,0,2,true,"alarm_code","code"},
+            {0x6060,0,1,true,"mode","code"},
+            {0x1017,0,2,true,"heartbeat_producer","ms"},
+            {0x1016,0,0,true,"heartbeat_consumer_count","count"},
+            {0x1016,1,4,true,"heartbeat_consumer","packed"}
+        };
+        ok=idle(&b,esp_timer_get_time()+2500000);
+        printf("NMT_OBSERVED,hb_count=%u,last_state=0x%02X\n",hb_count,(unsigned)hb_last);
+        for(unsigned i=0;i<sizeof startup/sizeof startup[0]&&ok;++i){
+            ok=read_object(&b,startup[i],&v)==OK;
+            if(i==0&&v!=node)ok=false;
+        }
+        if(ok)ok=pdo_group(&b,false,3);
+        if(ok)ok=pdo_group(&b,true,3);
+    } else if(single || sweep) {
         unsigned first=single?(mode_probe?9U:limit_probe?10U:(unsigned)(input[0]-'1')):0U;
         unsigned limit=single?first+1U:7U;
         if(single)printf("SELECTED,%s,0x%04X,%u\n",input,(unsigned)supplemental[first].index,(unsigned)supplemental[first].sub);
@@ -271,6 +291,6 @@ void app_main(void) {
     printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
     printf("D03 ACQUISITION: %s\n",ok&&!errors?"PASS":"FAIL/STOPPED");
     printf("D03 DEFAULT MAP CHECK: %s\n",(snapshot||single||sweep)?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
-    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
+    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",cold?"COLD START READBACK":(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
     printf("D03 LAB ACCEPTANCE: %s\n",ok&&!errors?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
 }
