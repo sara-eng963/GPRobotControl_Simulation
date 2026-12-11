@@ -17,7 +17,7 @@ ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corre
 | D03 PDO4 | PASS acquisition / configuration mismatch | 11/11 reads; RPDO4 type 255 instead of 1; TPDO4 mapping matches; functional behavior pending |
 | D03 all PDO mappings | PASS acquisition | 43/43 reads; all 8 mappings acquired; TPDO3 differs from manual; timers and functional qualification pending |
 | D04 passive | PASS producer observation / expected idle feedback absence | 15 heartbeats, 14 intervals; no TPDO4; missing-feedback detection at 3 s; loss/recovery pending |
-| D04B | NOT RUN | Single allowlisted RPDO4 transmission-type configuration write with raw ACK/readback |
+| D04B | PASS configuration | RPDO4 transmission type 255→1; raw ACK and readback; mapping and baseline unchanged |
 | D05–D12 | NOT RUN | Locked motion tests until safety, calibration and configuration gates are met |
 
 ## Verified read command catalog
@@ -102,3 +102,17 @@ Raw evidence: 602#40021A0100000000 -> 582#43021A0120006460; 602#40021A0200000000
 M8025B node 2. Readback 1017:00=1000 ms, 1016:00=1, 1016:01=007F07D0 (monitored node 127, 2000 ms). TPDO4 ID 482 and mappings 60640020,60410010 reconfirmed. 15 seconds observation: 15 valid heartbeats (all state 05), 14 interarrival intervals, min 990000 us, mean 999285 us, max 1000000 us. No heartbeat timeout at diagnostic threshold 1500 ms, no malformed frames, no CAN errors or drops. No TPDO4 received in idle; controller diagnostic feedback timeout fired at 3 seconds, mask 02 retained. No actual motor fault inferred; no RPDO/SYNC/heartbeat TX, so this is consistent with command-triggered TPDO4 (manual p24), not proof of its response trigger. The observed timestamps are software dequeue times, not on-wire jitter. Zero-filled position/status on AGE lines are uninitialized feedback placeholders, not motor measurements. Actual heartbeat loss/return and motor watchdog stopping not tested. Production 100 ms producer and 300 ms timeout remain unqualified.
 
 Next D04B: guarded 8-bit SDO write of 1403:02=1 (node 2 only), verify baseline status/controlword/mode/alarm and RPDO4 mapping before write, capture exact ACK and readback, recheck baseline. No save, enable, target, mode, NMT or SYNC commands. Independent motion inhibition, correct supply, fixture, brake and independent stop required; current supply approval remains unverified. No retries on ambiguity; verify state independently. D05 remains locked; do not arm until its prerequisites are established. D04B source added at 3ef29a1, registered at 96334cf; compilation/physical result pending.
+
+## D04B — RPDO4 configuration write (2026-12-11)
+M8025B J2 node 2, 1 Mbit/s. Operator monitor log; source added 3ef29a1, CMake registration 96334cf. Pre/post: 2615=2, 6040=0002, 6041=0414, 260E=0, 6060=1, 1603:00=1, 1603:01=607A0020, 1403:01=502. All 18 reads and one write acknowledgment successful; TEC/REC/bus errors/RX drops 0, TX not blocked. Exact DLC8 frames:
+
+| Operation | CAN ID | Payload |
+|---|---|---|
+| Initial upload | 602 | 4003140200000000 |
+| Before | 582 | 4F031402FF000000 |
+| Download type 1 | 602 | 2F03140201000000 |
+| Write ACK | 582 | 6003140200000000 |
+| Readback upload | 602 | 4003140200000000 |
+| After | 582 | 4F03140201000000 |
+
+PASS: expedited 8-bit SDO write and matching ACK, RPDO4 type configuration 255 to 1, unchanged mapped target and COB-ID, no change in observed status/controlword/mode/alarm. No target, enable, SYNC, NMT or save sent. The earlier default comparison mismatch is a configuration finding, not a motor capability failure. Previous general-save/restart persistence mismatch remains open; no new power cycle performed. Functional SYNC latching, production BOOT enforcement and motion safety remain unqualified. Initial cancelled confirmation sent no commands. Initial local Git pull conflict prevented D04B build; stale D01 was flashed before correction; subsequent D04B output verified correct target. Next: qualify non-motion 16-bit and 32-bit SDO configuration writes, NMT and heartbeat separately before locked motion tests. No motion authorized.
