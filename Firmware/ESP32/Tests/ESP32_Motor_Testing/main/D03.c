@@ -1,4 +1,4 @@
-/* Volume 2D D03: read-only physical actuator configuration snapshot.
+/* Volume 2D D03: read-only physical actuator configuration and mapping audit.
  * Select the confirmed node at runtime. Never writes, enables or sends SYNC.
  * TWAI backend is fixed at 1 Mbit/s; verify the motor setting in Volume 2A.
  */
@@ -175,8 +175,7 @@ static bool pdo_group(CanBackend *b,bool tpdo,unsigned group) {
     }
     if(read_object(b,(Object){comm,1,4,true,"pdo_cob_id","raw"},&cob)!=OK ||
        read_object(b,(Object){comm,2,1,true,"transmission_type","code"},&type)!=OK) return false;
-    if(read_object(b,(Object){comm,3,2,false,"inhibit_time","0.1ms"},&v)==STOP) return false;
-    if(tpdo && read_object(b,(Object){comm,5,2,false,"event_timer","ms"},&v)==STOP) return false;
+    /* Core mapping acquisition deliberately excludes timers; audit separately. */
     printf("PDO,%s%u,0x%08" PRIX32 ",%" PRIu32 ",%u\n",kind,group+1,cob,type,bits);
     if(required) {
         uint32_t expected=(tpdo?0x480U:0x500U)+node;
@@ -208,24 +207,36 @@ void app_main(void) {
     unsigned long n=strtoul(input,&end,10);
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
-    printf("Node %u. Enter r then Enter to run once; anything else blocks.\n",(unsigned)node);
-    if(!read_line(input,sizeof input)||strcmp(input,"r")) {printf("D03 BLOCKED\n");return;}
+    printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot.\n",(unsigned)node);
+    if(!read_line(input,sizeof input) || (strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s"))) {printf("D03 BLOCKED\n");return;}
+    const bool snapshot = !strcmp(input,"s");
+    const bool all_pdos = !strcmp(input,"a");
     can_twai_init(&b);
     if(!can_backend_valid(&b)) {printf("D03 BLOCKED: backend\n");return;}
     printf("FRAME,seq,t_us,event,id,dlc,data_hex\n");
     printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
     bool ok=true;
-    for(unsigned i=0;i<sizeof objects/sizeof objects[0] && ok;++i) {
-        Result r=read_object(&b,objects[i],&v);
-        if(r==STOP) ok=false;
-        if(r==OK&&objects[i].index==0x2615&&v!=node) {printf("BLOCKED: node address mismatch\n");ok=false;}
+    if(snapshot) {
+        for(unsigned i=0;i<sizeof objects/sizeof objects[0] && ok;++i) {
+            Result r=read_object(&b,objects[i],&v);
+            if(r==STOP) ok=false;
+            if(r==OK&&objects[i].index==0x2615&&v!=node) {printf("BLOCKED: node address mismatch\n");ok=false;}
+        }
+    } else {
+        /* Read alarm/status before mapping; no writes or motion commands. */
+        ok=read_object(&b,objects[0],&v)==OK && read_object(&b,objects[1],&v)==OK;
+        if(ok) ok=pdo_group(&b,false,3);
+        if(ok) ok=pdo_group(&b,true,3);
+        if(all_pdos) {
+            for(unsigned i=0;i<3&&ok;++i) ok=pdo_group(&b,false,i);
+            for(unsigned i=0;i<3&&ok;++i) ok=pdo_group(&b,true,i);
+        }
     }
-    for(unsigned i=0;i<4&&ok;++i) ok=pdo_group(&b,false,i);
-    for(unsigned i=0;i<4&&ok;++i) ok=pdo_group(&b,true,i);
     if(ok) ok=idle(&b,esp_timer_get_time()+1000000);
     can_twai_print_status();
     printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
     printf("D03 ACQUISITION: %s\n",ok&&!errors?"PASS":"FAIL/STOPPED");
-    printf("D03 DEFAULT MAP CHECK: %s\n",discrepancy?"BLOCKED - RECONCILE":"NO FLAGGED DIFFERENCE (if acquisition complete)");
+    printf("D03 DEFAULT MAP CHECK: %s\n",snapshot?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
+    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
     printf("D03 LAB ACCEPTANCE: %s\n",ok&&!errors?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
 }
