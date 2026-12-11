@@ -1214,6 +1214,65 @@ static void test_p03_fault_evidence(void)
     puts("PASS: P03 production CM7 BOOT, expiry, HELLO reset, delayed progress, HMI replay");
 }
 
+/* Hardware audit F06: combine the real master health predicate with the
+ * production Supervisor containment path. Fake port supplies polling and
+ * feedback; inject decoded node state/timestamps, not on-wire CAN frames.
+ * The separate master replay tests cover frame parsing. */
+static bool f06_real_master_health(void *unused,uint32_t now_ms)
+{
+    (void)unused;
+    return canopen_master_healthy(&master,now_ms);
+}
+static void test_f06_supervisor_containment(void)
+{
+    for(unsigned c=0;c<5U;++c){
+        setup(ROBOT_STATE_PATH_EXECUTION);
+        p02_motion_ready_master(100U);
+        ctx.joint_drive.healthy=f06_real_master_health;
+        now_tick=100U;
+        CHECK(supervisor_motion_containment_check(&ctx,100U,false));
+        CHECK(master.drive_command_permission && ctx.restart_gate.authorized);
+        uint32_t failure_ms=101U;
+        switch(c){
+            case 0U:
+                failure_ms=401U;
+                /* Refresh the other nodes; only node 2 is silent. */
+                p02_motion_ready_master(failure_ms);
+                master.last_heartbeat_ms[1]=100U;
+                break;
+            case 1U:
+                master.drives[1].heartbeat_state=AVATAR_M_HEARTBEAT_STATE_PRE_OPERATIONAL;
+                break;
+            case 2U:
+                master.drives[1].heartbeat_state=AVATAR_M_HEARTBEAT_STATE_ALARM;
+                break;
+            case 3U:
+                master.drives[1].heartbeat_state=AVATAR_M_HEARTBEAT_STATE_BOOTUP;
+                break;
+            default:
+                master.drives[1].heartbeat_state=AVATAR_M_HEARTBEAT_STATE_UNKNOWN;
+                break;
+        }
+        now_tick=failure_ms;
+        CHECK(!supervisor_motion_containment_check(&ctx,failure_ms,false));
+        CHECK(ctx.machine.activeState==ROBOT_STATE_FAULT);
+        CHECK(ctx.machine.activeFaultCode==
+              state_error_code(ROBOT_STATE_PATH_EXECUTION,0xE111U));
+        check_revoked();
+        CHECK(drive.commands==0U);
+        /* Fresh operational traffic alone is not restart authorization. */
+        p02_motion_ready_master(failure_ms+1U);
+        now_tick=failure_ms+1U;
+        CHECK(canopen_master_healthy(&master,failure_ms+1U));
+        CHECK(supervisor_motion_containment_check(&ctx,failure_ms+1U,false));
+        CHECK(ctx.machine.activeState==ROBOT_STATE_FAULT);
+        check_revoked();
+        CHECK(drive.commands==0U);
+        printf("F06_SUPERVISOR,case=%u,revoked=1,recovery_no_rearm=1\n",c);
+    }
+    puts("PASS: F06 Supervisor containment using real master health predicate");
+}
+
 int main(void)
 {
     robot_config_init_ur5(&robot);
@@ -1232,6 +1291,7 @@ int main(void)
     test_p02_containment();
     test_p02_queue_and_board_failure();
     test_p03_fault_evidence();
+    test_f06_supervisor_containment();
     puts("PASS: exact production Supervisor behavioral regressions (mock scheduling)");
     return 0;
 }
