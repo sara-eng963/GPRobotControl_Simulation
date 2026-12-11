@@ -216,9 +216,9 @@ static bool prep_baseline(uint32_t mode){
         prep_read_eq(0x1403,2,1,1);
 }
 static void prepare_d05(void){
-    printf("D05 preparation only, node %u. Existing D04N 04/0020, requested mode 7 expected.\n",(unsigned)NODE);
+    printf("D05 preparation only, node %u. Existing 04/0020, requested mode 7 or 1 expected.\n",(unsigned)NODE);
     printf("Requires approved model-specific supply, secure unloaded fixture, brake, independent physical torque inhibition and emergency stop; no other CAN controller or drive.\n");
-    printf("Restores controller heartbeat (may clear alarm), requests mode 1 once, reads feedback/target/profile and rechecks baseline. No target, enable, NMT, SYNC, reset or save.\n");
+    printf("Restores controller heartbeat (may clear alarm), requests mode 1 if needed, reads feedback/target/profile and rechecks baseline. No target, enable, NMT, SYNC, reset or save.\n");
     printf("Type r then Enter only when prerequisites are verified.\n");
     if(!test_confirm_run()){printf("D05 CANCELLED\n");return;}
     can_twai_init(&prep_bus);
@@ -226,9 +226,11 @@ static void prepare_d05(void){
     bool preop=false,relatched=false,mode_attempted=false;
     unsigned received=0,sent=0,stage=0;
     int64_t next=0,last=0;
-    uint32_t old_pos=0,old_target=0,pos=0,target=0,velocity=0,v=0;
+    uint32_t old_pos=0,old_target=0,pos=0,target=0,velocity=0,v=0,initial_mode=0;
     if(!can_backend_valid(&prep_bus)||!prep_observe_state(0x04U)||
-       !prep_read_eq(0x260E,0,2,0x20)||!prep_unchanged()||
+       !prep_read_eq(0x260E,0,2,0x20)||
+       !prep_read_object(0x6060,0,1,&initial_mode)||
+       (initial_mode!=1U && initial_mode!=7U)||!prep_baseline(initial_mode)||
        !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&hb)||
        !prep_drain())goto finish;
     prep_result("01_BASELINE","PASS");stage=1;
@@ -246,18 +248,20 @@ static void prepare_d05(void){
     if(received<20U||!preop)goto finish;
     prep_require_preop=true;
     if(!prep_read_eq(0x260E,0,2,0)||
-       !prep_baseline(7U)||!prep_read_object(0x6064,0,4,&old_pos)||
+       !prep_baseline(initial_mode)||!prep_read_object(0x6064,0,4,&old_pos)||
        !prep_read_object(0x607A,0,4,&old_target))goto finish;
     prep_result("02_RECOVERY","PASS");stage=2;
     /* Existing 2-second watchdog stays active. All mode/config checks must
      * finish inside the bounded alarm-free window; no second mode write. */
-    if(esp_timer_get_time()-last>500000||!prep_drain()||
-       !canopen_sdo_build_write_u8(NODE,0x6060,0,1U,&tx))goto finish;
-    mode_attempted=true;
-    if(!prep_exchange(&tx,0x6060,0,0,true,NULL)||
-       !prep_read_eq(0x6060,0,1,1U)||!prep_read_eq(0x260E,0,2,0U)||
+    if(esp_timer_get_time()-last>500000||!prep_drain())goto finish;
+    if(initial_mode==7U){
+        if(!canopen_sdo_build_write_u8(NODE,0x6060,0,1U,&tx))goto finish;
+        mode_attempted=true;
+        if(!prep_exchange(&tx,0x6060,0,0,true,NULL))goto finish;
+    }
+    if(!prep_read_eq(0x6060,0,1,1U)||!prep_read_eq(0x260E,0,2,0U)||
        !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U))goto finish;
-    prep_result("03_REQUESTED_MODE_1","PASS");stage=3;
+    prep_result("03_REQUESTED_MODE_1",initial_mode==1U?"PASS_ALREADY_REQUESTED":"PASS");stage=3;
     static const struct{uint16_t index;uint8_t width;} fields[]={
         {0x6064,4},{0x607A,4},{0x606C,2},{0x6078,2},{0x6079,2},
         {0x6081,4},{0x6083,4},{0x260A,2},{0x260B,2},{0x261D,2},
