@@ -94,7 +94,10 @@ static void trace(const char *event, const CanFrame *f, int64_t t) {
     hex_bytes(f); putchar('\n');
 }
 static bool is_sdo(const CanFrame *f) { return f->id >= 0x581 && f->id <= 0x5ff; }
+static unsigned hb_count;
+static uint8_t hb_last;
 static void observe(const CanFrame *f) {
+    if(f->id==0x700U+node && f->dlc==1){++hb_count;hb_last=f->data[0];trace("HEARTBEAT",f,esp_timer_get_time());}
     bool pdo=false;
     for (unsigned i=0;i<4;++i) if(f->id==0x180U+i*0x100U+node) pdo=true;
     if(pdo) {
@@ -222,9 +225,11 @@ void app_main(void) {
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
     printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep.\n",(unsigned)node);
-    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, m=6061, l=2620.\n");
+    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
-    const bool single = ((input[0]>='1' && input[0]<='9') || input[0]=='m' || input[0]=='l') && input[1]=='\0';
+    const bool mode_probe=!strcmp(input,"mode");
+    const bool limit_probe=!strcmp(input,"limit");
+    const bool single = (input[0]>='1' && input[0]<='9' && input[1]=='\0') || mode_probe || limit_probe;
     const bool sweep = !strcmp(input,"v");
     if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep) {printf("D03 BLOCKED\n");return;}
     const bool snapshot = !strcmp(input,"s");
@@ -235,9 +240,15 @@ void app_main(void) {
     printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
     bool ok=true;
     if(single || sweep) {
-        ok=read_object(&b,objects[0],&v)==OK && read_object(&b,objects[1],&v)==OK;
-        unsigned first=single?(input[0]=='m'?9U:input[0]=='l'?10U:(unsigned)(input[0]-'1')):0U;
+        unsigned first=single?(mode_probe?9U:limit_probe?10U:(unsigned)(input[0]-'1')):0U;
         unsigned limit=single?first+1U:7U;
+        if(single)printf("SELECTED,%s,0x%04X,%u\n",input,(unsigned)supplemental[first].index,(unsigned)supplemental[first].sub);
+        if(mode_probe||limit_probe){
+            ok=idle(&b,esp_timer_get_time()+1500000);
+            printf("NMT_OBSERVED,hb_count=%u,last_state=0x%02X\n",hb_count,(unsigned)hb_last);
+            if(!hb_count){printf("NMT state not observed; probe blocked\n");ok=false;}
+        }
+        if(ok)ok=read_object(&b,objects[0],&v)==OK && read_object(&b,objects[1],&v)==OK;
         for(unsigned i=first;i<limit&&ok;++i) if(read_object(&b,supplemental[i],&v)==STOP) ok=false;
     } else if(snapshot) {
         for(unsigned i=0;i<sizeof objects/sizeof objects[0] && ok;++i) {
