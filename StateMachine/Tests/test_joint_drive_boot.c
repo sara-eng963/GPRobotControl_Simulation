@@ -186,6 +186,12 @@ static DriveOperationResult result(void *ctx)
             f->heartbeat_period[f->operation_axis]=(uint16_t)f->operation_arg;
             r.is_write_ok=true;
             break;
+        case DRIVE_COMMISSION_SET_INTERPOLATION_MODE:
+            /* Deliberate mock side effect: verify final configuration after mode
+             * selection even if a future firmware changes its PDO defaults. */
+            f->rpdo4_type[f->operation_axis]=255U;
+            r.is_write_ok=true;
+            break;
         case DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS:
             f->rpdo4_type[f->operation_axis]=AVATAR_M_REQUIRED_RPDO4_TYPE;
             ++f->rpdo4_writes;
@@ -204,7 +210,11 @@ static DriveOperationResult result(void *ctx)
                 r.value=f->rpdo4_type[f->operation_axis];
             ++f->startup_reads;
             if(f->operation_axis==1U && f->operation_arg==f->failed_check){
-                if(f->startup_failure==2U) r.value ^= 1U;
+                if(f->startup_failure==2U){
+                    if(f->operation_arg==AVATAR_M_STARTUP_HEARTBEAT) r.value=1000U;
+                    else if(f->operation_arg==AVATAR_M_STARTUP_RPDO4_TYPE) r.value=255U;
+                    else r.value ^= 1U;
+                }
                 if(f->startup_failure==3U) r.data_size=entry.width==1U?2U:1U;
             }
             break;

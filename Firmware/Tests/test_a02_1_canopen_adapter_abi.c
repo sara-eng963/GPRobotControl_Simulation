@@ -68,6 +68,18 @@ int main(void)
     const DriveCommissioningPort commissioning =
         canopen_drive_commissioning_port_make(&master);
     const JointDrivePort drive = canopen_joint_drive_port_make(&master);
+    EXPECT(drive_commissioning_port_valid(&commissioning));
+    EXPECT(commissioning.required_heartbeat_period_ms == 100U);
+    EXPECT(commissioning.startup_check_count == 11U);
+    /* Independent expected profile values from the physical node-2 audit. */
+    static const uint8_t widths[]={2,4,4,1,1,4,4,1,1,4,4};
+    static const uint32_t values[]={100U,0x80U,0x502U,1U,1U,0x607A0020U,
+                                    0x482U,255U,2U,0x60640020U,0x60410010U};
+    for(unsigned i=0;i<sizeof widths/sizeof widths[0];++i){
+        uint8_t width=0U; uint32_t value=0U;
+        EXPECT(commissioning.startup_requirement(commissioning.context,1U,i,&width,&value));
+        EXPECT(width==widths[i] && value==values[i]);
+    }
     EXPECT(commissioning.is_initialized != NULL);
     EXPECT(commissioning.is_configured != NULL);
     EXPECT(drive.is_configured != NULL);

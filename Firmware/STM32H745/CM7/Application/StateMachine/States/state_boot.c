@@ -400,7 +400,7 @@ StateStepResult state_boot_step(
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
                 boot_advance(boot,
-                    verify ? BOOT_PHASE_CONFIGURE_RPDO4
+                    verify ? BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE
                            : BOOT_PHASE_VERIFY_HEARTBEAT_CONSUMER,
                     now_ms);
                 return STATE_STEP_RUNNING;
@@ -442,7 +442,7 @@ StateStepResult state_boot_step(
         {
             const bool verify = boot->phase == BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION;
             if (boot->axis_index >= JOINT_DRIVE_AXES) {
-                boot_advance(boot, verify ? BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE
+                boot_advance(boot, verify ? BOOT_PHASE_REQUEST_OPERATIONAL
                                          : BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION, now_ms);
                 return STATE_STEP_RUNNING;
             }
@@ -542,7 +542,7 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_REQUEST_OPERATIONAL,
+                    BOOT_PHASE_CONFIGURE_RPDO4,
                     now_ms
                 );
 

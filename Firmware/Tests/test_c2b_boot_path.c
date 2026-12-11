@@ -48,6 +48,11 @@ static bool jt(void *ctx, const int32_t *target, size_t n)
 { (void)target; (void)n; ++((Mock*)ctx)->targets; return true; }
 static uint32_t js(void *ctx, size_t axis)
 {(void)ctx; (void)axis; return 0U;}
+/* This fixture enters at PRE_ENABLE_STATUS: earlier configuration phases
+ * are outside its scope. Never fabricate a successful profile readback. */
+static bool startup_requirement(void *ctx,size_t axis,unsigned check,
+                                uint8_t *width,uint32_t *expected)
+{ (void)ctx; (void)axis; (void)check; (void)width; (void)expected; return false; }
 static DriveCommissioningPort make_commissioning(Mock *m)
 {
     DriveCommissioningPort p = {0};
@@ -55,6 +60,8 @@ static DriveCommissioningPort make_commissioning(Mock *m)
     p.reset_runtime=reset_runtime; p.send_network_command=nmt;
     p.all_heartbeat_state=heartbeat; p.begin_operation=start_sdo;
     p.operation_result=sdo_result; p.clear_operation=sdo_clear;
+    p.required_heartbeat_period_ms=100U; p.startup_check_count=1U;
+    p.startup_requirement=startup_requirement;
     return p;
 }
 static JointDrivePort make_joint(Mock *m)
