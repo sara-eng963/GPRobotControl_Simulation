@@ -14,7 +14,7 @@ ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corre
 | D01 | PASS controller only | Backend ready, counters zero, TX not requested |
 | D02 | PASS communication | 111/111 position + 111/111 status reads; zero errors, drops, aborts; 1397 unrelated frames discarded; max software-observed latency 9843 us (not wire latency) |
 | D03 snapshot | PARTIAL | 29 valid reads, 6061 timeout at 50 and 250 ms, 2620 timeout at 50 ms; no bus errors |
-| D03 PDO4 | NOT RUN | Read-only mapping acquisition, followed by functional tests later |
+| D03 PDO4 | PASS acquisition / FAIL configuration | 11/11 reads; RPDO4 type 255 instead of 1; TPDO4 mapping matches; functional behavior pending |
 | D03 other PDOs/timers | PARTIAL | TPDO1 and TPDO3 unsolicited frames observed; mapping readback and timers pending |
 | D04–D12 | NOT RUN | Review each test against hardware evidence before execution |
 
@@ -54,7 +54,7 @@ Raw examples: 602#4064600000000000 -> 582#436460003F1E7A08; 602#4041600000000000
 ## Production discrepancies / open gates
 - Boot requires 6061 readback of mode 7; timeout in mode 1 documented, do not silently bypass.
 - Standard CiA402 decoder returns UNKNOWN for 0414; qualify vendor state transitions, not just fault bit.
-- Vendor UI observed RPDO4 type FF after restart despite p22 default 1; verify raw readback and safe startup configuration.
+- D03B raw SDO readback confirms RPDO4 type FF despite manual p22 default 1. Explicit startup write and readback gate needed; actual latching remains to be qualified.
 - TPDO4 parser accepts DLC >=6; actual DLC and malformed rejection pending.
 - Position scaling 32768 units/motor revolution assumption needs measured target and feedback scaling, direction and zero per joint.
 - 2601 readback 7 vs documented 0–1: resolve before using as safety criterion.
@@ -62,3 +62,20 @@ Raw examples: 602#4064600000000000 -> 582#436460003F1E7A08; 602#4041600000000000
 
 ## Remaining audit coverage
 Read and write widths/ACK/abort, object access and ranges (avoid destructive writes), all RPDO/TPDO mapping and actual wire layouts, event timers, SYNC latching and persistence, NMT states, heartbeat timing/watchdog, modes 1/3/6/7 where mechanically safe and applicable, motion scaling, enable/disable/stop/fault recovery, bounded single-axis timing and six-axis integration. Separate reference-only commands from production requirements. Record exact observed frames and test conditions in dated evidence files as available. No blanket write sweep.
+
+## D03B — production PDO4 mapping evidence (2026-12-11)
+Test source revision e3626285cb5080b733c0c4199ad8ecead2811593; M8025B J2 node 2, 1 Mbit/s. Read-only; no NMT, SDO writes, RPDO or SYNC. All 11 SDO reads valid, zero TEC/REC/bus errors/RX drops, TX unblocked. 45 unsolicited TPDO frames observed, 32 logged. Status 0414, alarm 0. Operator-provided monitor capture.
+
+| OD | Read response data (ID 582, DLC 8) | Actual | Manual expectation | Verdict |
+|---|---|---|---|---|
+| 1603:00 | 4F03160001000000 | 1 | 1 | PASS |
+| 1603:01 | 4303160120007A60 | 607A0020 | 607A0020 | PASS |
+| 1403:01 | 4303140102050000 | 502 | 502 | PASS |
+| 1403:02 | 4F031402FF000000 | 255 | 1 | FAIL (configuration mismatch) |
+| 1A03:00 | 4F031A0002000000 | 2 | 2 | PASS |
+| 1A03:01 | 43031A0120006460 | 60640020 | 60640020 | PASS |
+| 1A03:02 | 43031A0210004160 | 60410010 | 60410010 | PASS |
+| 1803:01 | 4303180182040000 | 482 | 482 | PASS |
+| 1803:02 | 4F031802FF000000 | 255 | 255 | PASS |
+
+RPDO4 mapped length 32 bits; TPDO4 mapped length 48 bits. No actual RPDO4 or TPDO4 data frame exchanged in this test; wire codec, feedback timing, SYNC application and persistence remain unverified. 255 is unsigned for transmission type; the generic signed column showing -1 is not the semantic value. Firmware action: add explicit 1403:02 configuration and verified readback before allowing synchronized targets, subject to safe write/behavior tests. Next: reset ESP32 and run D03 command a for all PDO mappings; no motor power cycle required for this read-only run with motion independently inhibited. PDO timers and remaining OD reads separately pending.
