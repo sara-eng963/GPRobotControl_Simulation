@@ -414,12 +414,64 @@ finish:
  * physical safety are qualified. No heartbeat restoration on entry. */
 static const volatile bool d05_vendor_sequence_qualified=false;
 
+/* After 0007 -> 0437, never restore heartbeat with a possibly enabled
+ * demand. Characterize disable command only while independent torque
+ * inhibition is maintained and the known communication alarm is present.
+ * This is not an emergency stop or proof of electrical torque removal. */
+static void d05_disable_in_alarm(void){
+    printf("D05: inhibited disable characterization, node %u.\n",(unsigned)NODE);
+    printf("Maintain independent physical torque inhibition, secure fixture and verified stop/brake. No other CAN controller.\n");
+    printf("No heartbeat restoration, NMT, SYNC, target, mode or enable write. At most one 6040=0000 write under existing 04/0020 alarm.\n");
+    printf("Type r then Enter only with these prerequisites established.\n");
+    if(!test_confirm_run())return;
+    can_twai_init(&prep_bus);
+    uint32_t cw=0,sw=0,pos=0,after=0,velocity=0,alarm=0;
+    CanFrame tx={0};
+    bool attempted=false,acked=false,verified=false;
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(0x04U)||
+       !prep_read_eq(0x2615,0,2,NODE)||
+       !prep_read_eq(0x260E,0,2,0x20U)||
+       !prep_read_object(0x6040,0,2,&cw)||
+       !prep_read_object(0x6041,0,2,&sw)||
+       !prep_read_eq(0x6060,0,1,1U)||
+       !prep_read_object(0x6064,0,4,&pos)||
+       !prep_read_object(0x606C,0,2,&velocity))goto done;
+    printf("DISABLE_BASELINE,cw=%04" PRIX32 ",sw=%04" PRIX32 ",pos=%08" PRIX32 ",velocity=%04" PRIX32 "\n",cw,sw,pos,velocity);
+    if((cw!=7U&&cw!=0U)|| (sw!=0x0437U&&sw!=0x0434U&&sw!=0x0414U))goto done;
+    if(!prep_read_eq(0x260E,0,2,0x20U)||
+       !prep_read_eq(0x6040,0,2,cw)||
+       !prep_read_eq(0x6041,0,2,sw))goto done;
+    if(cw==7U){
+        if(!canopen_sdo_build_write_u16(NODE,0x6040,0,0U,&tx))goto done;
+        attempted=true;
+        if(!prep_exchange(&tx,0x6040,0,0,true,NULL))goto done;
+        acked=true;
+    }
+    if(!prep_read_eq(0x6040,0,2,0U)||
+       !prep_read_object(0x6041,0,2,&sw)||
+       !prep_read_object(0x6064,0,4,&after)||
+       !prep_read_object(0x606C,0,2,&velocity)||
+       !prep_read_object(0x260E,0,2,&alarm))goto done;
+    printf("DISABLE_READBACK,cw=0000,sw=%04" PRIX32 ",pos=%08" PRIX32 ",velocity=%04" PRIX32 ",alarm=%04" PRIX32 "\n",sw,after,velocity,alarm);
+    if(alarm!=0x20U||!prep_observe_state(0x04U)||
+       !prep_read_eq(0x6040,0,2,0U)||
+       !prep_read_eq(0x260E,0,2,0x20U))goto done;
+    verified=true;
+done:
+    printf("RESULT,D05.DISABLE_COMMAND,%s\n",verified?(acked?"PASS_ACK_READBACK_ONLY":"ALREADY_ZERO_READBACK_ONLY"):(attempted?"UNVERIFIED":"BLOCKED"));
+    printf("RESULT,D05.PHYSICAL_TORQUE_REMOVAL,BLOCKED_UNVERIFIED\n");
+    printf("RESULT,D05.ENABLE_HOLD_QUICKSTOP_FAULT,BLOCKED\n");
+    printf("D05_END,reason=%s,write_attempted=%u,write_ack=%u\n",prep_failure?prep_failure:(verified?"COMPLETE_RAW_ONLY":"BASELINE_OR_STATE_REJECTED"),(unsigned)attempted,(unsigned)acked);
+    if(can_backend_valid(&prep_bus))can_twai_print_status();
+    printf("Maintain independent inhibition. No automatic recovery or re-arm.\n");
+}
+
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
     if(!d05_vendor_sequence_qualified){
         printf("D05 BLOCKED: unexpected 0007 -> 0437 observed on M8025B.\n");
-        printf("No CAN initialization, heartbeat or command transmission.\n");
-        printf("Maintain independent torque inhibition; verify physical safe state.\n");
+        printf("Normal sequence locked; only inhibited disable characterization available.\n");
+        d05_disable_in_alarm();
         return;
     }
     p=lab_profile;
