@@ -15,16 +15,37 @@
 #define NODE TEST_NODE
 static CanBackend prep_bus={0};
 static bool prep_require_preop=false;
+static bool prep_keepalive=false;
+static int64_t prep_next_hb=0,prep_last_drive=0,prep_session_end=0;
+static CanFrame prep_hb={0};
 static void prep_trace(const char *event,const CanFrame *f) {
     printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
 }
+/* Single-owner heartbeat service, active only for the bounded D05 session.
+ * No retry, catch-up burst, or heartbeat restoration after a fault. */
+static inline bool prep_service(void){
+    if(!prep_keepalive)return true;
+    int64_t now=esp_timer_get_time();
+    if(now>=prep_session_end || !prep_last_drive ||
+       now-prep_last_drive>300000 || now-prep_next_hb>20000)return false;
+    if(now<prep_next_hb)return true;
+    prep_trace("CONTROLLER_HB_TX_REQUEST",&prep_hb);
+    if(can_backend_send(&prep_bus,&prep_hb)!=CAN_BACKEND_OK)return false;
+    prep_trace("CONTROLLER_HB_TX_DONE",&prep_hb);
+    prep_next_hb+=100000;
+    return true;
+}
 static bool prep_is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool prep_forbidden_frame(const CanFrame *f) {
     if(f->id==canopen_heartbeat_id(127U))return true;
-    if(f->id==canopen_heartbeat_id(NODE))
-        return f->dlc!=1 || (f->data[0]!=0x7F && (prep_require_preop || f->data[0]!=0x04));
+    if(f->id==canopen_heartbeat_id(NODE)){
+        if(f->dlc!=1 || (f->data[0]!=0x7F && (prep_require_preop || f->data[0]!=0x04)))return true;
+        if(f->data[0]==0x7FU)prep_last_drive=esp_timer_get_time();
+        return false;
+    }
+    if(prep_keepalive && f->id>=0x701U && f->id<=0x77FU)return true;
     for(unsigned i=0;i<4;i++)
         if(f->id==0x180U+i*0x100U+NODE)return true;
     return false;
@@ -40,7 +61,7 @@ static bool prep_drain(void) {
     }
 }
 static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
-    if(!prep_drain())return false;
+    if(!prep_drain()||!prep_service())return false;
     prep_trace("TX_REQUEST",tx);
     if(can_backend_send(&prep_bus,tx)!=CAN_BACKEND_OK)return false;
     prep_trace("TX_DONE_OBSERVED",tx);
@@ -48,7 +69,7 @@ static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t wi
     while(esp_timer_get_time()<end){
         CanFrame rx={0}; CanopenSdoResponse p={0};
         CanBackendResult r=can_backend_receive(&prep_bus,&rx);
-        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r==CAN_BACKEND_WOULD_BLOCK){if(!prep_service())return false;vTaskDelay(1);continue;}
         if(r!=CAN_BACKEND_OK)return false;
         if(prep_forbidden_frame(&rx)){prep_trace("UNEXPECTED_STATE",&rx);return false;}
         if(!prep_is_sdo(&rx))continue;

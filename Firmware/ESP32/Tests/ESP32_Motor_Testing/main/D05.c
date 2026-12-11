@@ -218,7 +218,7 @@ static bool prep_baseline(uint32_t mode){
 static void prepare_d05(void){
     printf("D05 preparation only, node %u. Existing 04/0020, requested mode 7 or 1 expected.\n",(unsigned)NODE);
     printf("Requires approved model-specific supply, secure unloaded fixture, brake, independent physical torque inhibition and emergency stop; no other CAN controller or drive.\n");
-    printf("Restores controller heartbeat (may clear alarm), requests mode 1 if needed, reads feedback/target/profile and rechecks baseline. No target, enable, NMT, SYNC, reset or save.\n");
+    printf("Restores controller heartbeat (may clear alarm), requests mode 1 if needed, reads feedback/target/profile and rechecks baseline. Inhibited target-cache staging and non-enable controlword readbacks; no operation enable, NMT, SYNC, reset or save.\n");
     printf("Type r then Enter only when prerequisites are verified.\n");
     if(!test_confirm_run()){printf("D05 CANCELLED\n");return;}
     can_twai_init(&prep_bus);
@@ -247,13 +247,17 @@ static void prepare_d05(void){
     }
     if(received<20U||!preop)goto finish;
     prep_require_preop=true;
+    prep_hb=hb;
+    prep_next_hb=next;
+    prep_session_end=esp_timer_get_time()+10000000;
+    prep_keepalive=true;
     if(!prep_read_eq(0x260E,0,2,0)||
        !prep_baseline(initial_mode)||!prep_read_object(0x6064,0,4,&old_pos)||
        !prep_read_object(0x607A,0,4,&old_target))goto finish;
     prep_result("02_RECOVERY","PASS");stage=2;
     /* Existing 2-second watchdog stays active. All mode/config checks must
      * finish inside the bounded alarm-free window; no second mode write. */
-    if(esp_timer_get_time()-last>500000||!prep_drain())goto finish;
+    if(!prep_drain()||!prep_service())goto finish;
     if(initial_mode==7U){
         if(!canopen_sdo_build_write_u8(NODE,0x6060,0,1U,&tx))goto finish;
         mode_attempted=true;
@@ -268,24 +272,59 @@ static void prepare_d05(void){
         {0x2619,2},{0x261C,2},{0x261F,4}
     };
     for(unsigned i=0;i<sizeof fields/sizeof fields[0];i++){
-        if(esp_timer_get_time()-last>1000000||
-           !prep_read_object(fields[i].index,0,fields[i].width,&v))goto finish;
+        if(!prep_read_object(fields[i].index,0,fields[i].width,&v))goto finish;
         if(fields[i].index==0x6064)pos=v;
         if(fields[i].index==0x607A)target=v;
         if(fields[i].index==0x606C)velocity=v;
     }
-    if(esp_timer_get_time()-last>1250000||
-       !prep_read_eq(0x260E,0,2,0U)||!prep_baseline(1U)||
-       esp_timer_get_time()-last>1600000)goto finish;
+    if(!prep_read_eq(0x260E,0,2,0U)||!prep_baseline(1U))goto finish;
     prep_result("04_PROFILE_SNAPSHOT","PASS");stage=4;
     printf("D05_SNAPSHOT,old_pos=0x%08" PRIX32 ",old_target=0x%08" PRIX32 ",pos=0x%08" PRIX32 ",target=0x%08" PRIX32 ",velocity_raw=0x%08" PRIX32 "\n",old_pos,old_target,pos,target,velocity);
     prep_result("05_TARGET_EQUALITY",pos==target?"PASS_RAW_EQUALITY_ONLY":"FAIL");
     prep_result("06_ZERO_VELOCITY",velocity==0?"PASS_RAW_READBACK_ONLY":"FAIL");
     prep_result("07_ACTUAL_MODE","BLOCKED_6061_UNVERIFIED");
-    prep_result("08_NEUTRAL_TARGET","BLOCKED_NOT_QUALIFIED");
-    prep_result("09_PHYSICAL_SAFETY","BLOCKED_PENDING_INDEPENDENT_APPROVAL");
-    printf("Requested mode 1 retained; no automatic restore. Controller heartbeat withdrawal may re-latch alarm.\n");
+    /* Candidate absolute cache only, under independently maintained physical
+     * inhibition. 6040=0002 has neither operation-enable nor trigger bits.
+     * No equality claim is used to grant torque authorization. */
+    if(velocity!=0U || !prep_read_eq(0x260E,0,2,0U) ||
+       !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U)||
+       !prep_read_object(0x6064,0,4,&pos))goto finish;
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,pos,&tx)||
+       !prep_exchange(&tx,0x607A,0,0,true,NULL)||
+       !prep_read_eq(0x607A,0,4,pos)||
+       !prep_read_eq(0x260E,0,2,0U)||
+       !prep_read_eq(0x6040,0,2,2U)||
+       !prep_read_eq(0x6041,0,2,0x0414U)||
+       !prep_read_eq(0x606C,0,2,0U))goto finish;
+    prep_result("08_CACHE_WRITE_READBACK","PASS_RAW_ONLY");stage=5;
+    /* These words have bit3 (allow operation) and bit4 (trigger) clear.
+     * Observe actual vendor transitions, not assumed canonical states.
+     * Independent physical torque inhibition remains mandatory throughout. */
+    static const uint16_t words[]={0x0006U,0x0007U,0x0002U,0x0000U};
+    for(unsigned i=0;i<sizeof words/sizeof words[0];i++){
+        uint32_t sw=0,actual=0;
+        if(!prep_read_eq(0x260E,0,2,0U)||
+           !prep_read_eq(0x6060,0,1,1U)||
+           !prep_read_eq(0x607A,0,4,pos)||
+           !canopen_sdo_build_write_u16(NODE,0x6040,0,words[i],&tx)||
+           !prep_exchange(&tx,0x6040,0,0,true,NULL)||
+           !prep_read_eq(0x6040,0,2,words[i])||
+           !prep_read_object(0x6041,0,2,&sw)||
+           !prep_read_object(0x6064,0,4,&actual)||
+           !prep_read_eq(0x606C,0,2,0U)||
+           !prep_read_eq(0x260E,0,2,0U))goto finish;
+        printf("D05_TRANSITION,cw=0x%04X,sw=0x%04" PRIX32 ",pos=0x%08" PRIX32 "\n",(unsigned)words[i],sw,actual);
+        /* Reject an enabled or fault-like status. Raw positions must remain
+         * within a small diagnostic drift window; not a physical travel limit. */
+        int64_t delta=(int64_t)(int32_t)actual-(int64_t)(int32_t)pos;
+        if((sw&8U)||((sw&0x6FU)==0x27U)||delta>64||delta< -64)goto finish;
+        printf("RESULT,D05.TRANSITION_%04X,PASS_READBACK_ONLY\n",(unsigned)words[i]);
+    }
+    stage=6;
+    prep_result("09_INHIBITED_TRANSITIONS","PASS_READBACK_ONLY");
+    printf("Final controlword 0000 read back. No physical torque-state claim. Maintain inhibition.\n");
 finish:
+    prep_keepalive=false;
     if(stage<1)prep_result("01_BASELINE","FAIL_OR_BLOCKED");
     if(stage<2)prep_result("02_RECOVERY","BLOCKED_OR_FAIL");
     if(stage<3)prep_result("03_REQUESTED_MODE_1",mode_attempted?"UNVERIFIED":"BLOCKED");
@@ -294,16 +333,17 @@ finish:
         prep_result("05_TARGET_EQUALITY","BLOCKED");
         prep_result("06_ZERO_VELOCITY","BLOCKED");
         prep_result("07_ACTUAL_MODE","BLOCKED");
-        prep_result("08_NEUTRAL_TARGET","BLOCKED");
-        prep_result("09_PHYSICAL_SAFETY","BLOCKED");
+
     }
+    if(stage<5)prep_result("08_CACHE_WRITE_READBACK","BLOCKED_OR_INCOMPLETE");
+    if(stage<6)prep_result("09_INHIBITED_TRANSITIONS","BLOCKED_OR_INCOMPLETE");
     prep_result("10_ENABLE","BLOCKED");
     prep_result("11_HOLD","BLOCKED");
     prep_result("12_STOP","BLOCKED");
     prep_result("13_DISABLE","BLOCKED");
     prep_result("14_FAULT_HANDLING","BLOCKED");
     if(can_backend_valid(&prep_bus))can_twai_print_status();
-    printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==4?"COMPLETE":"STOPPED",sent);
+    printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==6?"INHIBITED_CHECKS_COMPLETE":"STOPPED",sent);
 }
 
 void app_main(void) {
