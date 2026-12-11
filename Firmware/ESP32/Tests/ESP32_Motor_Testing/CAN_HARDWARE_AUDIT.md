@@ -18,6 +18,7 @@ ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corre
 | D03 all PDO mappings | PASS acquisition | 43/43 reads; all 8 mappings acquired; TPDO3 differs from manual; timers and functional qualification pending |
 | D04 passive | PASS producer observation / expected idle feedback absence | 15 heartbeats, 14 intervals; no TPDO4; missing-feedback detection at 3 s; loss/recovery pending |
 | D04B | PASS configuration | RPDO4 transmission type 255→1; raw ACK and readback; mapping and baseline unchanged |
+| D04C | PASS configuration | 16-bit producer write 1000→100 ms; 32-bit consumer same-value write; raw ACK/readback; passive period retest pending |
 | D05–D12 | NOT RUN | Locked motion tests until safety, calibration and configuration gates are met |
 
 ## Verified read command catalog
@@ -116,3 +117,19 @@ M8025B J2 node 2, 1 Mbit/s. Operator monitor log; source added 3ef29a1, CMake re
 | After | 582 | 4F03140201000000 |
 
 PASS: expedited 8-bit SDO write and matching ACK, RPDO4 type configuration 255 to 1, unchanged mapped target and COB-ID, no change in observed status/controlword/mode/alarm. No target, enable, SYNC, NMT or save sent. The earlier default comparison mismatch is a configuration finding, not a motor capability failure. Previous general-save/restart persistence mismatch remains open; no new power cycle performed. Functional SYNC latching, production BOOT enforcement and motion safety remain unqualified. Initial cancelled confirmation sent no commands. Initial local Git pull conflict prevented D04B build; stale D01 was flashed before correction; subsequent D04B output verified correct target. Next: qualify non-motion 16-bit and 32-bit SDO configuration writes, NMT and heartbeat separately before locked motion tests. No motion authorized.
+
+## D04C — 16-bit and 32-bit heartbeat configuration (2026-12-11)
+M8025B J2 node 2, 1 Mbit/s. Operator monitor log; test registered at 531c0367665496fab713a535a5852ec2c66d0a85. All 16 uploads and two download acknowledgments successful; TEC/REC/bus errors/RX drops zero, TX unblocked. Exact DLC8 frames:
+
+| Operation | CAN ID | Payload |
+|---|---|---|
+| Consumer 32-bit download | 602 | 23161001D0077F00 |
+| Matching ACK | 582 | 6016100100000000 |
+| Consumer upload | 602 | 4016100100000000 |
+| Consumer readback | 582 | 43161001D0077F00 |
+| Producer 16-bit download | 602 | 2B17100064000000 |
+| Matching ACK | 582 | 6017100000000000 |
+| Producer upload | 602 | 4017100000000000 |
+| Producer readback | 582 | 4B17100064000000 |
+
+PASS: u32 same-value download accepted and readback preserved (1016:01=007F07D0; node 127, timeout 2000 ms); u16 download accepted and readback changed 1017:00 from 1000 to 100 ms. D04B RPDO4 type 1 retained across ESP32 firmware change (no motor power cycle); 6040=0002, 6041=0414, 260E=0 unchanged. With D04B, all three expedited download widths and corresponding ACK formats physically verified using the test protocol component. All three upload widths previously verified. This is not exhaustive production master validation, malformed-response testing or proof that a different u32 value takes effect. No save, motion, NMT, controller heartbeat or SYNC sent. Next: D04 passive at node 2, heartbeat timeout 300 ms, feedback timeout 3000 ms, duration 10 s, r. Verify actual 100 ms heartbeat with software dequeue timestamps and no heartbeat loss; idle TPDO4 absence expected. Motor watchdog behavior, persistence and synchronized execution pending. No motion authorized.
