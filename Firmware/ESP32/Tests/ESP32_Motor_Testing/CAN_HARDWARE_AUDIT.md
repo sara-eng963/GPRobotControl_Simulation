@@ -16,7 +16,9 @@ ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corre
 | D03 snapshot | PARTIAL | 29 valid reads, 6061 timeout at 50 and 250 ms, 2620 timeout at 50 ms; no bus errors |
 | D03 PDO4 | PASS acquisition / configuration mismatch | 11/11 reads; RPDO4 type 255 instead of 1; TPDO4 mapping matches; functional behavior pending |
 | D03 all PDO mappings | PASS acquisition | 43/43 reads; all 8 mappings acquired; TPDO3 differs from manual; timers and functional qualification pending |
-| D04–D12 | NOT RUN | Review each test against hardware evidence before execution |
+| D04 passive | PASS producer observation / expected idle feedback absence | 15 heartbeats, 14 intervals; no TPDO4; missing-feedback detection at 3 s; loss/recovery pending |
+| D04B | NOT RUN | Single allowlisted RPDO4 transmission-type configuration write with raw ACK/readback |
+| D05–D12 | NOT RUN | Locked motion tests until safety, calibration and configuration gates are met |
 
 ## Verified read command catalog
 All SDO requests use ID 0x602, DLC 8, 40 index-low index-high sub 00 00 00 00; responses ID 0x582, DLC 8. Observed expedited response specifiers 4F (1 byte), 4B (2), 43 (4). This contradicts the response-ID table on manual p16 (examples and p20 correctly imply 0x580+node).
@@ -95,3 +97,8 @@ M8025B J2 node 2, 1 Mbit/s, same test source as D03B. 43/43 valid SDO reads, 114
 | TPDO4 | 482 | 60640020, 60410010 | 6 | 255 | Manual matches |
 
 Raw evidence: 602#40021A0100000000 -> 582#43021A0120006460; 602#40021A0200000000 -> 582#43021A0220006C60. Unsolicited 382#331E7A0800000000 (DLC8; mapped position 0x087A1E33, velocity raw zero), 182#331E7A081404 (DLC6; same position, status 0414). Independent moving-speed signedness/scaling and SDO velocity width remain pending. Manual p24 mapping table and DLC examples are also internally inconsistent. All 8 PDO COB-IDs and ordered mapped widths verified, not all actual command/feedback exchanges. No evidence of a defective actuator. RPDO4 configuration may be writable; ESP32 ACK/readback and actual synchronization still pending. D03 core mapping acquisition complete; remaining optional snapshot objects and PDO timers deferred, not passed. Next D04 passive heartbeat/feedback observation, with no expectation that TPDO4 is periodic at idle. No motion authorized.
+
+## D04 — passive heartbeat and feedback supervision (2026-12-11)
+M8025B node 2. Readback 1017:00=1000 ms, 1016:00=1, 1016:01=007F07D0 (monitored node 127, 2000 ms). TPDO4 ID 482 and mappings 60640020,60410010 reconfirmed. 15 seconds observation: 15 valid heartbeats (all state 05), 14 interarrival intervals, min 990000 us, mean 999285 us, max 1000000 us. No heartbeat timeout at diagnostic threshold 1500 ms, no malformed frames, no CAN errors or drops. No TPDO4 received in idle; controller diagnostic feedback timeout fired at 3 seconds, mask 02 retained. No actual motor fault inferred; no RPDO/SYNC/heartbeat TX, so this is consistent with command-triggered TPDO4 (manual p24), not proof of its response trigger. The observed timestamps are software dequeue times, not on-wire jitter. Zero-filled position/status on AGE lines are uninitialized feedback placeholders, not motor measurements. Actual heartbeat loss/return and motor watchdog stopping not tested. Production 100 ms producer and 300 ms timeout remain unqualified.
+
+Next D04B: guarded 8-bit SDO write of 1403:02=1 (node 2 only), verify baseline status/controlword/mode/alarm and RPDO4 mapping before write, capture exact ACK and readback, recheck baseline. No save, enable, target, mode, NMT or SYNC commands. Independent motion inhibition, correct supply, fixture, brake and independent stop required; current supply approval remains unverified. No retries on ambiguity; verify state independently. D05 remains locked; do not arm until its prerequisites are established. D04B source added at 3ef29a1, registered at 96334cf; compilation/physical result pending.
