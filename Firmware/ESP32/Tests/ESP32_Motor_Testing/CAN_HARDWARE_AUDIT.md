@@ -14,8 +14,8 @@ ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corre
 | D01 | PASS controller only | Backend ready, counters zero, TX not requested |
 | D02 | PASS communication | 111/111 position + 111/111 status reads; zero errors, drops, aborts; 1397 unrelated frames discarded; max software-observed latency 9843 us (not wire latency) |
 | D03 snapshot | PARTIAL | 29 valid reads, 6061 timeout at 50 and 250 ms, 2620 timeout at 50 ms; no bus errors |
-| D03 PDO4 | PASS acquisition / FAIL configuration | 11/11 reads; RPDO4 type 255 instead of 1; TPDO4 mapping matches; functional behavior pending |
-| D03 other PDOs/timers | PARTIAL | TPDO1 and TPDO3 unsolicited frames observed; mapping readback and timers pending |
+| D03 PDO4 | PASS acquisition / configuration mismatch | 11/11 reads; RPDO4 type 255 instead of 1; TPDO4 mapping matches; functional behavior pending |
+| D03 all PDO mappings | PASS acquisition | 43/43 reads; all 8 mappings acquired; TPDO3 differs from manual; timers and functional qualification pending |
 | D04–D12 | NOT RUN | Review each test against hardware evidence before execution |
 
 ## Verified read command catalog
@@ -71,7 +71,7 @@ Test source revision e3626285cb5080b733c0c4199ad8ecead2811593; M8025B J2 node 2,
 | 1603:00 | 4F03160001000000 | 1 | 1 | PASS |
 | 1603:01 | 4303160120007A60 | 607A0020 | 607A0020 | PASS |
 | 1403:01 | 4303140102050000 | 502 | 502 | PASS |
-| 1403:02 | 4F031402FF000000 | 255 | 1 | FAIL (configuration mismatch) |
+| 1403:02 | 4F031402FF000000 | 255 | 1 | CONFIGURATION MISMATCH (capability not failed) |
 | 1A03:00 | 4F031A0002000000 | 2 | 2 | PASS |
 | 1A03:01 | 43031A0120006460 | 60640020 | 60640020 | PASS |
 | 1A03:02 | 43031A0210004160 | 60410010 | 60410010 | PASS |
@@ -79,3 +79,19 @@ Test source revision e3626285cb5080b733c0c4199ad8ecead2811593; M8025B J2 node 2,
 | 1803:02 | 4F031802FF000000 | 255 | 255 | PASS |
 
 RPDO4 mapped length 32 bits; TPDO4 mapped length 48 bits. No actual RPDO4 or TPDO4 data frame exchanged in this test; wire codec, feedback timing, SYNC application and persistence remain unverified. 255 is unsigned for transmission type; the generic signed column showing -1 is not the semantic value. Firmware action: add explicit 1403:02 configuration and verified readback before allowing synchronized targets, subject to safe write/behavior tests. Next: reset ESP32 and run D03 command a for all PDO mappings; no motor power cycle required for this read-only run with motion independently inhibited. PDO timers and remaining OD reads separately pending.
+
+## D03C — complete PDO mapping readback (2026-12-11)
+M8025B J2 node 2, 1 Mbit/s, same test source as D03B. 43/43 valid SDO reads, 114 unsolicited TPDOs (32 logged), TEC/REC/bus errors/RX drops all 0. Operator log; no writes or motion commands. Status 0414, alarm 0.
+
+| PDO | COB-ID | Ordered mapping words | Mapped bytes | Transmission type | Comparison |
+|---|---|---|---:|---:|---|
+| RPDO1 | 202 | 60400010, 60600008, 607A0020 | 7 | 255 | Manual matches |
+| RPDO2 | 302 | 607A0020, 60810020 | 8 | 255 | Manual matches |
+| RPDO3 | 402 | 60400010, 60600008, 60FF0020 | 7 | 255 | Manual matches |
+| RPDO4 | 502 | 607A0020 | 4 | 255 | Config differs from documented default 1; capability pending |
+| TPDO1 | 182 | 60640020, 60410010 | 6 | 255 | Manual matches |
+| TPDO2 | 282 | 60640020, 60410010 | 6 | 255 | Manual matches |
+| TPDO3 | 382 | 60640020, 606C0020 | 8 | 255 | Manual p24 differs: actual position + 32-bit velocity, not velocity + statusword |
+| TPDO4 | 482 | 60640020, 60410010 | 6 | 255 | Manual matches |
+
+Raw evidence: 602#40021A0100000000 -> 582#43021A0120006460; 602#40021A0200000000 -> 582#43021A0220006C60. Unsolicited 382#331E7A0800000000 (DLC8; mapped position 0x087A1E33, velocity raw zero), 182#331E7A081404 (DLC6; same position, status 0414). Independent moving-speed signedness/scaling and SDO velocity width remain pending. Manual p24 mapping table and DLC examples are also internally inconsistent. All 8 PDO COB-IDs and ordered mapped widths verified, not all actual command/feedback exchanges. No evidence of a defective actuator. RPDO4 configuration may be writable; ESP32 ACK/readback and actual synchronization still pending. D03 core mapping acquisition complete; remaining optional snapshot objects and PDO timers deferred, not passed. Next D04 passive heartbeat/feedback observation, with no expectation that TPDO4 is periodic at idle. No motion authorized.
