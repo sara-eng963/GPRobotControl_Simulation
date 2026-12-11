@@ -209,9 +209,9 @@ static bool execute(const Step *s,unsigned n,bool recovery) {
 static void prep_result(const char *id,const char *result){
     printf("RESULT,D05.%s,%s\n",id,result);
 }
-static bool prep_baseline(uint32_t mode){
-    return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,2)&&
-        prep_read_eq(0x6041,0,2,0x0414)&&prep_read_eq(0x6060,0,1,mode)&&
+static bool prep_baseline(uint32_t mode,uint32_t cw,uint32_t sw){
+    return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,cw)&&
+        prep_read_eq(0x6041,0,2,sw)&&prep_read_eq(0x6060,0,1,mode)&&
         prep_read_eq(0x1016,1,4,0x007F07D0)&&prep_read_eq(0x1017,0,2,100)&&
         prep_read_eq(0x1403,2,1,1);
 }
@@ -244,7 +244,7 @@ static bool prep_stability(const char *phase,uint32_t *last_pos,
 }
 
 static void prepare_d05(void){
-    printf("D05 preparation only, node %u. Existing 04/0020, requested mode 7 or 1 expected.\n",(unsigned)NODE);
+    printf("D05 preparation only, node %u. Existing 04/0020, requested mode 7 or 1; supports verified 0006 partial-run continuation.\n",(unsigned)NODE);
     printf("Requires approved model-specific supply, secure unloaded fixture, brake, independent physical torque inhibition and emergency stop; no other CAN controller or drive.\n");
     printf("Restores controller heartbeat (may clear alarm), requests mode 1 if needed, reads feedback/target/profile and rechecks baseline. Inhibited target-cache staging and non-enable controlword readbacks; no operation enable, NMT, SYNC, reset or save.\n");
     printf("Type r then Enter only when prerequisites are verified.\n");
@@ -254,13 +254,23 @@ static void prepare_d05(void){
     bool preop=false,relatched=false,mode_attempted=false;
     unsigned received=0,sent=0,stage=0;
     int64_t next=0,last=0;
-    uint32_t old_pos=0,old_target=0,pos=0,target=0,velocity=0,v=0,initial_mode=0;
+    uint32_t old_pos=0,old_target=0,pos=0,target=0,velocity=0,v=0,initial_mode=0,initial_cw=0,initial_sw=0,recovered_sw=0;
+    bool resume=false;
     if(!can_backend_valid(&prep_bus)||!prep_observe_state(0x04U)||
        !prep_read_eq(0x260E,0,2,0x20)||
        !prep_read_object(0x6060,0,1,&initial_mode)||
-       (initial_mode!=1U && initial_mode!=7U)||!prep_baseline(initial_mode)||
+       (initial_mode!=1U && initial_mode!=7U)||
+       !prep_read_object(0x6040,0,2,&initial_cw)||
+       !prep_read_object(0x6041,0,2,&initial_sw)||
+       !((initial_cw==2U && initial_sw==0x0414U)||
+         (initial_cw==6U && initial_mode==1U &&
+          (initial_sw==0x0414U||initial_sw==0x0434U)))||
+       !prep_baseline(initial_mode,initial_cw,initial_sw)||
        !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&hb)||
        !prep_drain())goto finish;
+    resume=initial_cw==6U;
+    recovered_sw=resume?0x0434U:0x0414U;
+    printf("D05_ENTRY,%s\n",resume?"RESUME_0006":"FRESH_0002");
     prep_result("01_BASELINE","PASS");stage=1;
     next=esp_timer_get_time();
     for(unsigned i=0;i<30U;i++){
@@ -280,7 +290,7 @@ static void prepare_d05(void){
     prep_session_end=esp_timer_get_time()+10000000;
     prep_keepalive=true;
     if(!prep_read_eq(0x260E,0,2,0)||
-       !prep_baseline(initial_mode)||!prep_read_object(0x6064,0,4,&old_pos)||
+       !prep_baseline(initial_mode,initial_cw,recovered_sw)||!prep_read_object(0x6064,0,4,&old_pos)||
        !prep_read_object(0x607A,0,4,&old_target))goto finish;
     prep_result("02_RECOVERY","PASS");stage=2;
     /* Existing 2-second watchdog stays active. All mode/config checks must
@@ -292,7 +302,7 @@ static void prepare_d05(void){
         if(!prep_exchange(&tx,0x6060,0,0,true,NULL))goto finish;
     }
     if(!prep_read_eq(0x6060,0,1,1U)||!prep_read_eq(0x260E,0,2,0U)||
-       !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U))goto finish;
+       !prep_read_eq(0x6040,0,2,initial_cw)||!prep_read_eq(0x6041,0,2,recovered_sw))goto finish;
     prep_result("03_REQUESTED_MODE_1",initial_mode==1U?"PASS_ALREADY_REQUESTED":"PASS");stage=3;
     static const struct{uint16_t index;uint8_t width;} fields[]={
         {0x6064,4},{0x607A,4},{0x606C,2},{0x6078,2},{0x6079,2},
@@ -305,7 +315,7 @@ static void prepare_d05(void){
         if(fields[i].index==0x607A)target=v;
         if(fields[i].index==0x606C)velocity=v;
     }
-    if(!prep_read_eq(0x260E,0,2,0U)||!prep_baseline(1U))goto finish;
+    if(!prep_read_eq(0x260E,0,2,0U)||!prep_baseline(1U,initial_cw,recovered_sw))goto finish;
     prep_result("04_PROFILE_SNAPSHOT","PASS");stage=4;
     printf("D05_SNAPSHOT,old_pos=0x%08" PRIX32 ",old_target=0x%08" PRIX32 ",pos=0x%08" PRIX32 ",target=0x%08" PRIX32 ",velocity_raw=0x%08" PRIX32 "\n",old_pos,old_target,pos,target,velocity);
     prep_result("05_TARGET_EQUALITY",pos==target?"PASS_RAW_EQUALITY_ONLY":"FAIL");
@@ -314,12 +324,26 @@ static void prepare_d05(void){
     /* Candidate absolute cache only, under independently maintained physical
      * inhibition. 6040=0002 has neither operation-enable nor trigger bits.
      * No equality claim is used to grant torque authorization. */
+    uint32_t observed_pos=0;
+    if(resume){
+        /* Prior run failed velocity criterion after acknowledged 0006.
+         * Requalify current condition without rewriting the cache or
+         * erasing historical failure. Never resume after an unknown state. */
+        pos=target;
+        if(!prep_read_eq(0x607A,0,4,pos)||
+           !prep_stability("RESUME_0006",&observed_pos,true,pos)||
+           !prep_read_eq(0x260E,0,2,0U)||
+           !prep_baseline(1U,6U,0x0434U)||
+           !prep_read_eq(0x607A,0,4,pos))goto finish;
+        prep_result("08_CACHE_REVALIDATION","PASS_RAW_ONLY");
+        prep_result("TRANSITION_0006_RECHECK","PASS_RAW_DIAGNOSTIC_ONLY");
+        stage=5;
+    } else {
     if(!prep_read_eq(0x260E,0,2,0U) ||
        !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U)||
        !prep_stability("BEFORE_CACHE",&pos,false,0U)||
        !prep_read_eq(0x260E,0,2,0U)||!prep_read_eq(0x6040,0,2,2U)||
        !prep_read_eq(0x6041,0,2,0x0414U))goto finish;
-    uint32_t observed_pos=0;
     if(!canopen_sdo_build_write_u32(NODE,0x607A,0,pos,&tx)||
        !prep_exchange(&tx,0x607A,0,0,true,NULL)||
        !prep_read_eq(0x607A,0,4,pos)||
@@ -330,11 +354,12 @@ static void prepare_d05(void){
        !prep_read_eq(0x260E,0,2,0U)||!prep_read_eq(0x6040,0,2,2U)||
        !prep_read_eq(0x6041,0,2,0x0414U)||!prep_read_eq(0x607A,0,4,pos))goto finish;
     prep_result("08_CACHE_WRITE_READBACK","PASS_RAW_ONLY");stage=5;
+    }
     /* These words have bit3 (allow operation) and bit4 (trigger) clear.
      * Observe actual vendor transitions, not assumed canonical states.
      * Independent physical torque inhibition remains mandatory throughout. */
     static const uint16_t words[]={0x0006U,0x0007U,0x0002U,0x0000U};
-    for(unsigned i=0;i<sizeof words/sizeof words[0];i++){
+    for(unsigned i=resume?1U:0U;i<sizeof words/sizeof words[0];i++){
         uint32_t sw=0,actual=0;
         if(!prep_read_eq(0x260E,0,2,0U)||
            !prep_read_eq(0x6060,0,1,1U)||
