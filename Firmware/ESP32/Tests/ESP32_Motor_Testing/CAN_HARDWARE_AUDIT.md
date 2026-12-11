@@ -136,3 +136,18 @@ PASS: u32 same-value download accepted and readback preserved (1016:01=007F07D0;
 
 ## D04 — 100 ms production heartbeat retest (2026-12-11)
 M8025B J2 node 2, 1 Mbit/s. D04C configuration retained across ESP32 reflash: 1017:00=100 ms, 1016:01=007F07D0 (node 127, 2000 ms). Passive observation 10 s; diagnostic controller heartbeat timeout 300 ms, feedback timeout 3000 ms. Received 100 valid heartbeats, 99 intervals min/mean/max all 100000 us (software dequeue timestamps), state 05 throughout, no malformed frames or heartbeat losses, TEC/REC/bus errors/RX drops zero, TX unblocked. No TPDO4 received without commands; diagnostic timeout at 3 s and latch 02 retained. PASS producer configuration and observed cadence; no on-wire jitter bound, no actual heartbeat loss/return, consumer watchdog, persistence or cyclic feedback qualification. No movement, NMT, RPDO, controller heartbeat or SYNC transmitted. Next qualify remaining non-motion read-only OD exceptions and NMT state transitions before guarded motion tests. No motion authorization.
+
+## D03D — supplemental OD acquisition (2026-12-11)
+M8025B J2 node 2, 1 Mbit/s, test source cbb4784cde753f5abb4ff11e8891a58385c63b15. Nine valid uploads (including status/alarm), no aborts or timeouts, TEC/REC/bus errors/RX drops zero, TX unblocked; 40 unsolicited TPDOs (32 logged). All DLC8 replies on 582:
+
+| OD | SDO reply payload | Width (bits) | Raw value |
+|---|---|---:|---:|
+| 606C:00 | 4B6C600001000000 | 16 | 1 |
+| 6078:00 | 4B78600010000000 | 16 | 16 |
+| 6079:00 | 4B796000EE260000 | 16 | 9966 |
+| 2612:00 | 4B12260016000000 | 16 | 22 |
+| 2613:00 | 4B1326002C010000 | 16 | 300 |
+| 607A:00 | 437A600000000000 | 32 | 0 |
+| 60FF:00 | 43FF600000000000 | 32 | 0 |
+
+606C expedited SDO is 16-bit whereas verified TPDO3 mapping is 606C0020 (32-bit). Example TPDO3 382#3B1E7A0800000000 and SDO velocity raw 1 are not simultaneous; signedness/scale and extension behavior at nonzero speed remain unqualified. 607A target zero while observed TPDO1 position 0x087A1E3B (142220859); do not assume zero is neutral or enable with stale target. Status 0414, alarm 0. Voltage raw 9966 is not an independent supply measurement and cannot clear the electrical safety gate. Acquisition PASS; engineering-unit scaling, writes to targets, PDO timers, 6061 and 2620 exceptions, malformed/abort handling and functional tests pending. No motion authorized. Next isolate read-only PDO communication timer probes, before NMT transitions or enable.
