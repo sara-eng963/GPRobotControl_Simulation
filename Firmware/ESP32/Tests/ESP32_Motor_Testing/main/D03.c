@@ -37,6 +37,8 @@ static const Object supplemental[] = {
     {0x2613,0,0,false,"pwm","raw_unverified"},
     {0x607A,0,0,false,"target_position","raw_unverified"},
     {0x60FF,0,0,false,"target_velocity","raw_unverified"},
+    {0x1803,3,0,false,"tpdo4_inhibit_time","raw_unverified"},
+    {0x1803,5,0,false,"tpdo4_event_timer","raw_unverified"},
 };
 static const Object objects[] = {
     {0x6041,0,2,true,"statusword","bits"},
@@ -218,9 +220,9 @@ void app_main(void) {
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
     printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep.\n",(unsigned)node);
-    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF.\n");
+    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
-    const bool single = input[0]>='1' && input[0]<='7' && input[1]=='\0';
+    const bool single = input[0]>='1' && input[0]<='9' && input[1]=='\0';
     const bool sweep = !strcmp(input,"v");
     if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep) {printf("D03 BLOCKED\n");return;}
     const bool snapshot = !strcmp(input,"s");
@@ -233,7 +235,7 @@ void app_main(void) {
     if(single || sweep) {
         ok=read_object(&b,objects[0],&v)==OK && read_object(&b,objects[1],&v)==OK;
         unsigned first=single?(unsigned)(input[0]-'1'):0U;
-        unsigned limit=single?first+1U:(unsigned)(sizeof supplemental/sizeof supplemental[0]);
+        unsigned limit=single?first+1U:7U;
         for(unsigned i=first;i<limit&&ok;++i) if(read_object(&b,supplemental[i],&v)==STOP) ok=false;
     } else if(snapshot) {
         for(unsigned i=0;i<sizeof objects/sizeof objects[0] && ok;++i) {
