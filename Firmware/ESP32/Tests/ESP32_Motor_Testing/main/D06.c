@@ -1,0 +1,351 @@
+/* Volume 2D D06: guarded single-axis profile-position experiment.
+ * Derived from D05. Locked until reviewed 2A calibration and D05 lab PASS.
+ * Supports absolute SDO 607A demands and reviewed 6040 trigger sequences.
+ * Does not configure mode/speed, send NMT, SYNC, or controller heartbeat.
+ * Independent stop and supervision required. Not a safety-rated controller.
+ */
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <inttypes.h>
+#include <string.h>
+#include <math.h>
+#include <stdlib.h>
+#include <limits.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include "can_backend_twai.h"
+#include "canopen_sdo.h"
+#include "canopen_ids.h"
+
+#define MAX_STEPS 4U
+#define ALARM_BIT 0x0008U
+#define RESPONSE_US 50000LL
+#define TRACE_CAP 2048U
+#define SAMPLE_PERIOD_US 40000LL
+
+typedef struct {
+    uint16_t word;           /* Exact 2A controlword, no generic sequence. */
+    uint16_t status_mask;    /* Verified 6041 bits for this step. */
+    uint16_t status_expected;
+    uint32_t settle_ms;      /* Verified bounded settling interval. */
+} Step;
+
+typedef struct {
+    bool approved;
+    uint8_t node, mode;
+    uint16_t initial_control, initial_mask, initial_status;
+    uint16_t neutral_index;
+    uint8_t neutral_sub;
+    uint32_t neutral_raw;    /* Exact readable neutral target/cache value. */
+    int32_t reference_raw;   /* Verified actual position at neutral demand. */
+    int32_t lower_raw, upper_raw;
+    uint32_t max_displacement_raw, hold_ms;
+    unsigned enable_n, stop_n, disable_n;
+    Step enable[MAX_STEPS], stop[MAX_STEPS], disable[MAX_STEPS];
+    /* Signed counts per output degree, independently measured in 2A. */
+    double command_gain, feedback_gain, move_deg, tolerance_deg;
+    uint32_t move_ms, heartbeat_ms, heartbeat_timeout_ms;
+    unsigned trigger_n;
+    Step trigger[MAX_STEPS];
+} Profile;
+
+/* Replace all placeholders with reviewed 2A values. Set approved last.
+ * Volatile source prevents build-time removal of the locked test path. */
+static const volatile Profile lab_profile = {
+    .approved = false,
+    .node = 0, .mode = 0,
+    .initial_control = 0, .initial_mask = 0, .initial_status = 0,
+    .neutral_index = 0, .neutral_sub = 0, .neutral_raw = 0,
+    .reference_raw = 0, .lower_raw = 0, .upper_raw = 0,
+    .max_displacement_raw = 0, .hold_ms = 0,
+    .enable_n = 0, .stop_n = 0, .disable_n = 0,
+    .enable = {{0}}, .stop = {{0}}, .disable = {{0}}
+};
+
+static Profile p;
+static CanBackend bus;
+static bool communication_ok = true;
+static bool fault_latched;
+static int32_t baseline;
+static int64_t last_heartbeat;
+static bool heartbeat_seen;
+static int32_t command_target[3], feedback_target[3]; /* reference, +, - */
+static struct { int32_t target, expected, start, actual; int64_t peak_error;
+    unsigned settled; bool ok; } moves[8];
+static unsigned move_n;
+static int32_t tolerance_raw;
+static bool movement_active;
+static bool hold_neutral=true;
+static int32_t move_start, move_expected;
+static unsigned trace_n;
+static bool trace_overflow;
+static struct { int64_t t; CanFrame f; const char *event; } trace[TRACE_CAP];
+
+static void record(const char *event, const CanFrame *f) {
+    if (trace_n >= TRACE_CAP) { trace_overflow = true; return; }
+    trace[trace_n].t = esp_timer_get_time();
+    trace[trace_n].f = *f;
+    trace[trace_n++].event = event;
+}
+static void dump(void) {
+    printf("FRAME,t_us,event,id,dlc,data_hex\n");
+    for (unsigned i=0;i<trace_n;i++) {
+        const CanFrame *f=&trace[i].f;
+        printf("FRAME,%" PRId64 ",%s,%03X,%u,",trace[i].t,trace[i].event,(unsigned)f->id,(unsigned)f->dlc);
+        for (unsigned j=0;j<f->dlc && j<8;j++) printf("%02X",(unsigned)f->data[j]);
+        putchar('\n');
+    }
+    printf("TRACE_OVERFLOW,%u\n",(unsigned)trace_overflow);
+}
+
+static bool valid_steps(const Step *s,unsigned n,bool trigger) {
+    if (!n || n>MAX_STEPS) return false;
+    for (unsigned i=0;i<n;i++) {
+        /* No fault reset; absolute trigger steps only (no relative bit). */
+        if ((s[i].word & (trigger ? 0x00C0U : 0x0090U)) || !s[i].status_mask ||
+            !(s[i].status_mask & ALARM_BIT) || (s[i].status_expected & ALARM_BIT) ||
+            (s[i].status_expected & (uint16_t)~s[i].status_mask) ||
+            s[i].settle_ms>500U) return false;
+    }
+    return true;
+}
+static bool valid_profile(void) {
+    return p.approved && canopen_node_id_valid(p.node) && p.mode==1 &&
+        p.neutral_index==0x607AU && p.neutral_sub==0 &&
+        p.initial_mask && (p.initial_mask & ALARM_BIT) && !(p.initial_status & ALARM_BIT) &&
+        !(p.initial_status & (uint16_t)~p.initial_mask) &&
+        p.lower_raw < p.reference_raw && p.reference_raw < p.upper_raw &&
+        p.max_displacement_raw && p.hold_ms && p.hold_ms<=2000U &&
+        valid_steps(p.enable,p.enable_n,false) && valid_steps(p.stop,p.stop_n,false) &&
+        valid_steps(p.disable,p.disable_n,false) && valid_steps(p.trigger,p.trigger_n,true) &&
+        p.heartbeat_ms>0 && p.heartbeat_ms<=2000U &&
+        p.heartbeat_timeout_ms>p.heartbeat_ms && p.heartbeat_timeout_ms<=5000U &&
+        p.move_ms>=120U && p.move_ms<=2000U &&
+        isfinite(p.command_gain) && p.command_gain!=0.0 &&
+        isfinite(p.feedback_gain) && p.feedback_gain!=0.0 &&
+        isfinite(p.move_deg) && p.move_deg>0.0 && isfinite(p.tolerance_deg) &&
+        p.tolerance_deg>0.0 && p.tolerance_deg<p.move_deg/2.0;
+}
+
+static bool heartbeat_frame(const CanFrame *f) {
+    if (f->id!=canopen_heartbeat_id(p.node)) return true;
+    record("HEARTBEAT",f);
+    if (f->dlc!=1 || f->data[0]!=5U) return false; /* approved operational state */
+    heartbeat_seen=true; last_heartbeat=esp_timer_get_time(); return true;
+}
+static bool heartbeat_fresh(void) {
+    return heartbeat_seen && esp_timer_get_time()-last_heartbeat <= (int64_t)p.heartbeat_timeout_ms*1000;
+}
+/* Reject orphan replies before a request. No retries after ambiguity. */
+static bool exchange(CanFrame *tx, uint16_t index, bool write, uint8_t width, uint32_t *value) {
+    CanFrame rx={0}; CanopenSdoResponse r={0};
+    if (!communication_ok) return false;
+    int64_t deadline=esp_timer_get_time()+10000;
+    for (;;) {
+        CanBackendResult rc=can_backend_receive(&bus,&rx);
+        if (rc==CAN_BACKEND_WOULD_BLOCK) break;
+        if (rc!=CAN_BACKEND_OK || rx.id==canopen_sdo_tx_id(p.node) || esp_timer_get_time()>=deadline) goto fail;
+        if (!heartbeat_frame(&rx)) goto fail;
+    }
+    record("TX_REQUEST",tx);
+    if (can_backend_send(&bus,tx)!=CAN_BACKEND_OK) goto fail;
+    record("TX_DONE_OBSERVED",tx);
+    deadline=esp_timer_get_time()+RESPONSE_US;
+    while (esp_timer_get_time()<deadline) {
+        CanBackendResult rc=can_backend_receive(&bus,&rx);
+        if (rc==CAN_BACKEND_WOULD_BLOCK) { vTaskDelay(1); continue; }
+        if (rc!=CAN_BACKEND_OK) goto fail;
+        if (!heartbeat_frame(&rx)) goto fail;
+        if (rx.id!=canopen_sdo_tx_id(p.node)) continue;
+        record("RX_OBSERVED",&rx);
+        if (esp_timer_get_time()>=deadline || !canopen_sdo_parse_response(p.node,&rx,&r) || r.index!=index || r.subindex!=0) goto fail;
+        if (r.type==CANOPEN_SDO_RESPONSE_ABORT) goto fail; /* raw abort retained */
+        if (write) { if (r.type!=CANOPEN_SDO_RESPONSE_WRITE_OK) goto fail; }
+        else { if (r.type!=CANOPEN_SDO_RESPONSE_READ || r.data_size!=width) goto fail; *value=r.value; }
+        return true;
+    }
+fail:
+    communication_ok=false; fault_latched=true;
+    printf("D06 TRANSPORT FAULT: use independent stop NOW; command effect unknown.\n");
+    return false;
+}
+static bool read_object(uint16_t index,uint8_t width,uint32_t *value) {
+    CanFrame tx;
+    return canopen_sdo_build_read(p.node,index,0,&tx) && exchange(&tx,index,false,width,value);
+}
+static bool write_control(uint16_t word) {
+    CanFrame tx;
+    return canopen_sdo_build_write_u16(p.node,0x6040,0,word,&tx) && exchange(&tx,0x6040,true,0,NULL);
+}
+static bool position_ok(int32_t pos,int32_t reference) {
+    int64_t d=(int64_t)pos-reference;
+    if (d<0) d=-d;
+    return pos>=p.lower_raw && pos<=p.upper_raw && (uint64_t)d<=p.max_displacement_raw;
+}
+static bool sample(uint16_t *status,int32_t *pos) {
+    uint32_t s=0,v=0;
+    if (!read_object(0x6041,2,&s) || !read_object(0x6064,4,&v)) return false;
+    *status=(uint16_t)s; memcpy(pos,&v,sizeof *pos); return true;
+}
+static bool write_target(int32_t value) {
+    CanFrame tx;
+    return canopen_sdo_build_write_u32(p.node,0x607A,0,(uint32_t)value,&tx) && exchange(&tx,0x607A,true,0,NULL);
+}
+static bool round_raw(double value,int32_t *out) {
+    if (!isfinite(value) || value<(double)INT32_MIN+1 || value>(double)INT32_MAX-1) return false;
+    *out=(int32_t)(value+(value>=0.0?0.5:-0.5)); return true;
+}
+static bool calculate_targets(void) {
+    int32_t neutral; memcpy(&neutral,&p.neutral_raw,sizeof neutral);
+    command_target[0]=neutral; feedback_target[0]=p.reference_raw;
+    if (!round_raw(fabs(p.feedback_gain)*p.tolerance_deg,&tolerance_raw) || tolerance_raw<1) return false;
+    for (unsigned i=1;i<=2;i++) {
+        double angle=i==1?p.move_deg:-p.move_deg;
+        if (!round_raw((double)neutral+p.command_gain*angle,&command_target[i]) ||
+            !round_raw((double)p.reference_raw+p.feedback_gain*angle,&feedback_target[i]) ||
+            !position_ok(feedback_target[i],p.reference_raw) || command_target[i]==neutral ||
+            llabs((long long)feedback_target[i]-p.reference_raw)<=tolerance_raw) return false;
+    }
+    return command_target[1]!=command_target[2];
+}
+static bool await_heartbeat(void) {
+    int64_t until=esp_timer_get_time()+(int64_t)p.heartbeat_timeout_ms*1000;
+    while (!heartbeat_fresh() && esp_timer_get_time()<until) {
+        CanFrame f; CanBackendResult rc=can_backend_receive(&bus,&f);
+        if (rc==CAN_BACKEND_ERROR) return false;
+        if (rc==CAN_BACKEND_WOULD_BLOCK) {vTaskDelay(1);continue;}
+        if (f.id==canopen_sdo_tx_id(p.node) || !heartbeat_frame(&f)) return false;
+    }
+    return heartbeat_fresh();
+}
+static bool precheck(int32_t *position) {
+    uint32_t cw=0,mode=0,neutral=0,hb=0; uint16_t st=0;
+    if (!read_object(0x6040,2,&cw) || !read_object(0x6060,1,&mode) ||
+        !read_object(p.neutral_index,4,&neutral) || !read_object(0x1017,2,&hb) || !sample(&st,position)) return false;
+    printf("PRECHECK,cw=%04" PRIX32 ",mode=%" PRIu32 ",target=%08" PRIX32 ",status=%04X,pos=%" PRId32 "\n",cw,mode,neutral,(unsigned)st,*position);
+    return hb==p.heartbeat_ms && cw==p.initial_control && mode==p.mode && neutral==p.neutral_raw &&
+        (st&p.initial_mask)==p.initial_status && !(st&ALARM_BIT) && position_ok(*position,p.reference_raw) && llabs((long long)*position-p.reference_raw)<=tolerance_raw;
+}
+/* A bounded wait samples position/status continuously. It is not hard real-time. */
+static bool supervise(uint32_t ms,uint16_t mask,uint16_t expected,bool settling) {
+    int64_t end=esp_timer_get_time()+(int64_t)ms*1000;
+    uint16_t st=0; int32_t pos=0;
+    do {
+        int64_t next=esp_timer_get_time()+SAMPLE_PERIOD_US;
+        if (!sample(&st,&pos)) return false;
+        if ((st&ALARM_BIT) || !position_ok(pos,p.reference_raw) || trace_overflow || !heartbeat_fresh() ||
+            (hold_neutral && llabs((long long)pos-p.reference_raw)>tolerance_raw) ||
+            (movement_active && ((move_expected>move_start && (int64_t)pos< (int64_t)move_start-tolerance_raw) ||
+                                 (move_expected<move_start && (int64_t)pos> (int64_t)move_start+tolerance_raw))) ||
+            (!settling && (st&mask)!=expected)) {
+            if (!fault_latched) printf("D06 SUPERVISION FAULT: use independent stop NOW.\n");
+            fault_latched=true; return false;
+        }
+        if (movement_active && move_n<8) {
+            int64_t error=llabs((long long)pos-move_expected);
+            if (error>moves[move_n].peak_error) moves[move_n].peak_error=error;
+            moves[move_n].actual=pos;
+            if (error<=tolerance_raw) moves[move_n].settled++; else moves[move_n].settled=0;
+        }
+        while (esp_timer_get_time()<next && esp_timer_get_time()<end) vTaskDelay(1);
+    } while (esp_timer_get_time()<end);
+    if ((st&mask)!=expected) {
+        if (!fault_latched) printf("D06 STATUS MISMATCH: use independent stop NOW.\n");
+        fault_latched=true; return false;
+    }
+    return true;
+}
+static bool execute(const Step *s,unsigned n,bool recovery) {
+    bool ok=true;
+    for (unsigned i=0;i<n;i++) {
+        if (!communication_ok || (!recovery && !heartbeat_fresh()) || !write_control(s[i].word)) return false;
+        if (!supervise(s[i].settle_ms,s[i].status_mask,s[i].status_expected,true)) {
+            ok=false; fault_latched=true;
+            if (!recovery || !communication_ok) return false;
+        }
+    }
+    return ok;
+}
+static bool move(unsigned i) {
+    uint16_t st; int32_t pos;
+    if (i>2 || move_n>=8 || fault_latched || !heartbeat_fresh() || !sample(&st,&pos) ||
+        !heartbeat_fresh() || (st&ALARM_BIT) || !position_ok(pos,p.reference_raw)) return false;
+    const Step *enabled=&p.enable[p.enable_n-1];
+    const Step *trigger_end=&p.trigger[p.trigger_n-1];
+    /* State at start must be the verified enable/trigger terminal state. */
+    const Step *start=move_n?trigger_end:enabled;
+    if ((st&start->status_mask)!=start->status_expected ||
+        llabs((long long)pos-(move_n?moves[move_n-1].expected:p.reference_raw))>tolerance_raw) return false;
+    move_start=pos; move_expected=feedback_target[i];
+    moves[move_n].target=command_target[i]; moves[move_n].expected=move_expected;
+    moves[move_n].start=pos; moves[move_n].actual=pos;
+    movement_active=true;
+    uint32_t target_readback=0;
+    bool ok=write_target(command_target[i]) && read_object(0x607A,4,&target_readback) &&
+        target_readback==(uint32_t)command_target[i] && execute(p.trigger,p.trigger_n,false) &&
+        supervise(p.move_ms,trigger_end->status_mask,trigger_end->status_expected,false) &&
+        moves[move_n].settled>=3;
+    moves[move_n++].ok=ok; movement_active=false;
+    if (!ok) fault_latched=true;
+    return ok;
+}
+static bool confirm_arm(void) {
+    char line[16]; unsigned n=0; bool overflow=false;
+    for (;;) {
+        int c=getchar();
+        if (c==EOF) { clearerr(stdin); vTaskDelay(1); continue; }
+        if (c=='\r'||c=='\n') {
+            if (!n && !overflow) continue;
+            line[n]='\0'; return !overflow && strcmp(line,"ARM D06")==0;
+        }
+        if (n+1<sizeof line) line[n++]=(char)c; else overflow=true;
+    }
+}
+
+void app_main(void) {
+    setvbuf(stdin,NULL,_IONBF,0);
+    p=lab_profile;
+    printf("\n===== D06: BOUNDED POSITION MOVES =====\n");
+    if (!valid_profile() || !calculate_targets()) {
+        printf("D06 BLOCKED: review 2A profile; no CAN initialized or commands sent.\n"); return;
+    }
+    printf("One secured unloaded actuator, verified 1 Mbit/s, D01-D05 physical tests passed.\n");
+    printf("Confirm independent stop, safe travel, brake, neutralized cached targets,\n");
+    printf("approved speed/acceleration, static neutral hold and heartbeat configuration.\n");
+    printf("Stop/disable sequence must be approved for normal and fault conditions.\n");
+    printf("Absolute SDO position demands only. No controller heartbeat, NMT, mode writes or SYNC.\n");
+    printf("If the drive requires those for safe enable/hold/stop, do NOT arm.\n");
+    printf("Confirm verified absolute trigger sequence, signed gains, physical travel and calibrated angle reference.\nType ARM D06 to start eight bounded moves; anything else cancels.\n");
+    if (!confirm_arm()) { printf("D06 CANCELLED\n"); return; }
+    can_twai_init(&bus);
+    if (!can_backend_valid(&bus) || !precheck(&baseline) || !await_heartbeat()) {
+        printf("D06 BLOCKED: precheck failed; no control writes.\n"); dump(); return;
+    }
+    /* No serial waits while energized. Stop/disable follows automatically. */
+    bool enabled=execute(p.enable,p.enable_n,false);
+    const Step *last=&p.enable[p.enable_n-1];
+    bool held=enabled && supervise(p.hold_ms,last->status_mask,last->status_expected,false);
+    if (!held) fault_latched=true;
+    hold_neutral=false;
+    bool moved=held;
+    const unsigned order[]={1,0,2,0,1,0,2,0};
+    for (unsigned i=0; moved && i<sizeof order/sizeof order[0]; i++) moved=move(order[i]);
+    if (!moved) { fault_latched=true; printf("D06 MOVE FAULT: apply independent stop NOW.\n"); }
+    /* Use approved stop and disable only while SDO transport remains trustworthy.
+     * If transport fails, the previous TX may have taken effect; operator must
+     * use independent stop. No blind retries or stale-command replay. */
+    bool stopped=communication_ok && execute(p.stop,p.stop_n,true);
+    bool disabled=communication_ok && execute(p.disable,p.disable_n,true);
+    if (!stopped || !disabled || trace_overflow) fault_latched=true;
+    if (fault_latched) printf("D06 FAULT: apply independent stop; verify physical safe state. No automatic re-arm.\n");
+    printf("ENABLE,%s\nHOLD,%s\nSTOP,%s\nDISABLE,%s\n",enabled?"PASS":"FAIL",held?"PASS":"FAIL",stopped?"PASS":"UNVERIFIED",disabled?"PASS":"UNVERIFIED");
+    printf("MOVE,number,target_raw,expected_feedback_raw,start_raw,actual_raw,angle_deg,peak_error_raw,settled_samples,result\n");
+    for (unsigned i=0;i<move_n;i++) printf("MOVE,%u,%" PRId32 ",%" PRId32 ",%" PRId32 ",%" PRId32 ",%.6f,%" PRId64 ",%u,%s\n",i+1,moves[i].target,moves[i].expected,moves[i].start,moves[i].actual,((double)moves[i].actual-p.reference_raw)/p.feedback_gain,moves[i].peak_error,moves[i].settled,moves[i].ok?"PASS":"FAIL");
+    dump();
+    can_twai_print_status();
+    printf("D06 SOFTWARE SEQUENCE: %s\n",fault_latched?"FAIL":"PASS");
+    printf("Independent physical angle, direction, repeatability, stop and brake evidence required for lab acceptance.\n");
+    printf("No restart or re-arm within this run. Reset only after verified safe state.\n");
+}

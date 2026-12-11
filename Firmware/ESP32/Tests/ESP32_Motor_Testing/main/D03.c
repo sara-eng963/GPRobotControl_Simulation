@@ -1,0 +1,231 @@
+/* Volume 2D D03: read-only physical actuator configuration snapshot.
+ * Select the confirmed node at runtime. Never writes, enables or sends SYNC.
+ * TWAI backend is fixed at 1 Mbit/s; verify the motor setting in Volume 2A.
+ */
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include "can_backend_twai.h"
+#include "canopen_sdo.h"
+#include "canopen_ids.h"
+
+#define RESPONSE_US 50000LL
+#define SPACING_US 100000LL
+#define MAP_LIMIT 64U
+#define PDO_LOG_LIMIT 32U
+
+typedef struct {
+    uint16_t index;
+    uint8_t sub, width; /* 0 = preserve actual width; verify against 2A */
+    bool required;
+    const char *name;
+    const char *units;
+} Object;
+
+static const Object objects[] = {
+    {0x6041,0,2,true,"statusword","bits"},
+    {0x260E,0,2,true,"alarm_code","code"},
+    {0x6064,0,4,true,"position","raw_counts"},
+    {0x6040,0,2,true,"controlword","bits"},
+    {0x6060,0,1,true,"mode","code"},
+//    {0x6061,0,1,false,"mode_display","code"},
+    {0x1000,0,4,false,"device_type","raw"},
+    {0x1018,1,4,false,"vendor_id","raw"},
+    {0x1018,2,4,false,"product_code","raw"},
+    {0x1018,3,4,false,"revision","raw"},
+    {0x1018,4,4,false,"serial_number","raw"},
+    {0x1005,0,4,true,"sync_cob_id","raw"},
+    {0x1017,0,2,true,"heartbeat_producer","ms"},
+    {0x1016,0,0,false,"heartbeat_consumer_count","count"},
+    {0x1016,1,4,true,"heartbeat_consumer","packed"},
+    {0x2600,0,2,false,"communication_enable","raw"},
+    {0x2601,0,2,false,"drive_enable","raw"},
+    {0x260A,0,2,true,"gear_numerator","raw"},
+    {0x260B,0,2,true,"gear_denominator","raw"},
+    {0x6081,0,4,true,"profile_speed","raw"},
+    {0x6083,0,4,true,"profile_acceleration","raw"},
+    {0x60F9,1,2,false,"speed_Kp","raw"},
+    {0x60F9,2,2,false,"speed_integration_time","raw"},
+    {0x60FB,1,2,false,"position_Kp","raw"},
+    {0x60FB,2,2,false,"feedforward","raw"},
+    {0x2615,0,2,true,"node_address","raw"},
+    {0x2619,0,2,true,"special_mode","raw"},
+    {0x261C,0,2,true,"synchronization_setting","raw"},
+    {0x261D,0,2,true,"current_limit","raw"},
+    {0x261F,0,4,false,"min_position","raw"},
+    {0x2620,0,4,false,"max_position","raw"},
+    {0x606C,0,0,false,"actual_velocity","raw_unverified"},
+    {0x6078,0,0,false,"actual_current","raw_unverified"},
+    {0x6079,0,0,false,"system_voltage","raw_unverified"},
+    {0x2612,0,0,false,"temperature","raw_unverified"},
+    {0x2613,0,0,false,"pwm","raw_unverified"},
+};
+
+typedef enum { OK, UNSUPPORTED, STOP } Result;
+static uint8_t node;
+static unsigned seq, good, unsupported, errors, pdo_seen, other;
+static bool discrepancy;
+
+static void hex_bytes(const CanFrame *f) {
+    for (unsigned i=0; i<f->dlc && i<8; ++i) printf("%02X", (unsigned)f->data[i]);
+}
+static void trace(const char *event, const CanFrame *f, int64_t t) {
+    printf("FRAME,%u,%" PRId64 ",%s,0x%03X,%u,",seq,t,event,(unsigned)f->id,(unsigned)f->dlc);
+    hex_bytes(f); putchar('\n');
+}
+static bool is_sdo(const CanFrame *f) { return f->id >= 0x581 && f->id <= 0x5ff; }
+static void observe(const CanFrame *f) {
+    bool pdo=false;
+    for (unsigned i=0;i<4;++i) if(f->id==0x180U+i*0x100U+node) pdo=true;
+    if(pdo) {
+        if(pdo_seen < PDO_LOG_LIMIT) trace("UNSOLICITED_TPDO",f,esp_timer_get_time());
+        ++pdo_seen;
+    } else ++other;
+}
+/* Drain unsolicited frames; an orphan SDO must never satisfy a new request. */
+static bool idle(CanBackend *b, int64_t until) {
+    do {
+        CanFrame f={0};
+        CanBackendResult r=can_backend_receive(b,&f);
+        if(r==CAN_BACKEND_ERROR) return false;
+        if(r==CAN_BACKEND_OK) {
+            if(is_sdo(&f)) {trace("ORPHAN_SDO",&f,esp_timer_get_time()); return false;}
+            observe(&f);
+        } else if(esp_timer_get_time()<until) vTaskDelay(1);
+    } while(esp_timer_get_time()<until);
+    return true;
+}
+static int64_t signed_value(uint32_t v, uint8_t w) {
+    unsigned bits=w*8U;
+    return (v & (UINT32_C(1) << (bits-1))) ? (int64_t)v-(INT64_C(1)<<bits) : (int64_t)v;
+}
+/* The allowlist consists solely of the table above and bounded PDO metadata reads.
+ * No arbitrary serial object entry or SDO download path is exposed. */
+static Result read_object(CanBackend *b, Object o, uint32_t *value) {
+    CanFrame tx={0},rx={0}; CanopenSdoResponse p={0};
+    const char *result="BACKEND_ERROR";
+    Result out=STOP;
+    int64_t start=esp_timer_get_time(),done=0,observed=0;
+    bool received=false;
+    ++seq;
+    if(!idle(b,start+1000)) goto finish;
+    if(!canopen_sdo_build_read(node,o.index,o.sub,&tx)) goto finish;
+    start=esp_timer_get_time();
+    if(can_backend_send(b,&tx)!=CAN_BACKEND_OK) goto finish;
+    done=esp_timer_get_time(); result="TIMEOUT";
+    while(esp_timer_get_time()-done < RESPONSE_US) {
+        CanBackendResult r=can_backend_receive(b,&rx);
+        if(r==CAN_BACKEND_ERROR) {result="BACKEND_ERROR"; break;}
+        if(r==CAN_BACKEND_WOULD_BLOCK) {vTaskDelay(1); continue;}
+        observed=esp_timer_get_time();
+        if(!is_sdo(&rx)) {observe(&rx);continue;}
+        received=true;
+        if(observed-done >= RESPONSE_US) break;
+        if(rx.id!=canopen_sdo_tx_id(node)) {result="WRONG_NODE";break;}
+        if(!canopen_sdo_parse_response(node,&rx,&p)) {result="MALFORMED";break;}
+        if(p.index!=o.index||p.subindex!=o.sub) {result="WRONG_OBJECT";break;}
+        if(p.type==CANOPEN_SDO_RESPONSE_ABORT) {
+            result="ABORT";
+            if(!o.required && (p.abort_code==0x06020000U||p.abort_code==0x06090011U)) out=UNSUPPORTED;
+            break;
+        }
+        if(p.type!=CANOPEN_SDO_RESPONSE_READ||(o.width && p.data_size!=o.width)) {result="UNEXPECTED_TYPE_OR_WIDTH";break;}
+        if(o.index==0x6041 && (p.value & 8U)) {result="DRIVE_ALARM";break;}
+        if(o.index==0x260E && p.value!=0) {result="ALARM_CODE_NONZERO";break;}
+        *value=p.value; result="OK"; out=OK; break;
+    }
+finish:
+    if(tx.dlc) trace("TX_REQUEST",&tx,start);
+    if(done) trace("TX_DONE_OBSERVED",&tx,done);
+    if(received) trace("RX_OBSERVED",&rx,observed);
+    printf("OBJECT,%u,%u,0x%04X,%u,%s,%s,%u,",seq,(unsigned)node,(unsigned)o.index,(unsigned)o.sub,o.name,result,(unsigned)p.data_size);
+    if(received) hex_bytes(&rx);
+    putchar(',');
+    if(p.type==CANOPEN_SDO_RESPONSE_READ) printf("0x%08" PRIX32 ",%" PRIu32 ",%" PRId64,p.value,p.value,signed_value(p.value,p.data_size));
+    else printf(",,");
+    printf(",%s,0x%08" PRIX32 "\n",o.units,p.abort_code);
+    if(out==OK) ++good; else if(out==UNSUPPORTED) ++unsupported; else ++errors;
+    if(out!=STOP && !idle(b,start+SPACING_US)) {++errors;return STOP;}
+    return out;
+}
+
+static bool pdo_group(CanBackend *b,bool tpdo,unsigned group) {
+    const uint16_t map=(uint16_t)((tpdo?0x1A00:0x1600)+group);
+    const uint16_t comm=(uint16_t)((tpdo?0x1800:0x1400)+group);
+    const bool required=group==3;
+    const char *kind=tpdo?"TPDO":"RPDO";
+    uint32_t count=0,cob=0,type=0,v=0,entries[2]={0}; unsigned bits=0;
+    Result r=read_object(b,(Object){map,0,1,required,"mapping_count","count"},&count);
+    if(r==STOP) return false;
+    if(r==UNSUPPORTED) {printf("MAP,%s%u,UNSUPPORTED\n",kind,group+1);return true;}
+    if(count>MAP_LIMIT) {printf("BLOCKED: unexpected mapping count\n");return false;}
+    for(unsigned i=1;i<=count;++i) {
+        r=read_object(b,(Object){map,(uint8_t)i,4,true,"mapping_entry","packed"},&v);
+        if(r!=OK) return false;
+        if(i<=2) entries[i-1]=v;
+        unsigned len=(unsigned)(v&0xffU); bits+=len;
+        printf("MAP,%s%u,%u,0x%04X,%u,%u\n",kind,group+1,i,(unsigned)(v>>16),(unsigned)((v>>8)&0xffU),len);
+        if(!len||bits>64) discrepancy=true;
+    }
+    if(read_object(b,(Object){comm,1,4,true,"pdo_cob_id","raw"},&cob)!=OK ||
+       read_object(b,(Object){comm,2,1,true,"transmission_type","code"},&type)!=OK) return false;
+    if(read_object(b,(Object){comm,3,2,false,"inhibit_time","0.1ms"},&v)==STOP) return false;
+    if(tpdo && read_object(b,(Object){comm,5,2,false,"event_timer","ms"},&v)==STOP) return false;
+    printf("PDO,%s%u,0x%08" PRIX32 ",%" PRIu32 ",%u\n",kind,group+1,cob,type,bits);
+    if(required) {
+        uint32_t expected=(tpdo?0x480U:0x500U)+node;
+        bool matches=(cob==expected && count==(tpdo?2U:1U) &&
+            entries[0]==(tpdo?0x60640020U:0x607A0020U) &&
+            (!tpdo || entries[1]==0x60410010U) && type==(tpdo?255U:1U));
+        printf("DEFAULT_CHECK,%s4,%s\n",kind,matches?"MATCH":"RECONCILE_WITH_2A");
+        if(!matches) discrepancy=true;
+    }
+    return true;
+}
+
+static bool read_line(char *buf,size_t cap) {
+    size_t n=0; bool overflow=false;
+    for(;;) {
+        int c=getchar();
+        if(c==EOF) {clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n') {if(n==0&&!overflow)continue;buf[n]='\0';return !overflow;}
+        if(n+1<cap) buf[n++]=(char)c;else overflow=true;
+    }
+}
+void app_main(void) {
+    char input[16],*end=NULL; CanBackend b={0}; uint32_t v=0;
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("\n===== D03: READ-ONLY CONFIGURATION AND PDO MAPPINGS =====\n");
+    printf("Confirm Volume 2A, motion inhibition, independent stop and 1 Mbit/s bitrate.\n");
+    printf("Enter confirmed node ID (decimal 1..127), then Enter:\n");
+    if(!read_line(input,sizeof input)) {printf("D03 BLOCKED: input too long\n");return;}
+    unsigned long n=strtoul(input,&end,10);
+    if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
+    node=(uint8_t)n;
+    printf("Node %u. Enter r then Enter to run once; anything else blocks.\n",(unsigned)node);
+    if(!read_line(input,sizeof input)||strcmp(input,"r")) {printf("D03 BLOCKED\n");return;}
+    can_twai_init(&b);
+    if(!can_backend_valid(&b)) {printf("D03 BLOCKED: backend\n");return;}
+    printf("FRAME,seq,t_us,event,id,dlc,data_hex\n");
+    printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
+    bool ok=true;
+    for(unsigned i=0;i<sizeof objects/sizeof objects[0] && ok;++i) {
+        Result r=read_object(&b,objects[i],&v);
+        if(r==STOP) ok=false;
+        if(r==OK&&objects[i].index==0x2615&&v!=node) {printf("BLOCKED: node address mismatch\n");ok=false;}
+    }
+    for(unsigned i=0;i<4&&ok;++i) ok=pdo_group(&b,false,i);
+    for(unsigned i=0;i<4&&ok;++i) ok=pdo_group(&b,true,i);
+    if(ok) ok=idle(&b,esp_timer_get_time()+1000000);
+    can_twai_print_status();
+    printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
+    printf("D03 ACQUISITION: %s\n",ok&&!errors?"PASS":"FAIL/STOPPED");
+    printf("D03 DEFAULT MAP CHECK: %s\n",discrepancy?"BLOCKED - RECONCILE":"NO FLAGGED DIFFERENCE (if acquisition complete)");
+    printf("D03 LAB ACCEPTANCE: %s\n",ok&&!errors?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
+}

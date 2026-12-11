@@ -1,0 +1,228 @@
+
+#include <stdio.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+#include "esp_err.h"
+
+#include "can_backend_twai.h"
+
+#define CAN_BITRATE 1000000
+#define RX_QUEUE_LENGTH 32
+#define TX_TIMEOUT_MS 100
+
+static twai_node_handle_t node;
+
+static QueueHandle_t rx_queue;
+static QueueHandle_t tx_queue;
+
+static volatile uint32_t rx_drops = 0;
+static bool tx_blocked = false;
+
+static uint8_t tx_data[8];
+static twai_frame_t tx_frame;
+
+/* ============== RX CALLBACK ============== */
+
+static bool rx_callback(
+    twai_node_handle_t handle,
+    const twai_rx_done_event_data_t *event,
+    void *context)
+{
+    CanFrame received = {0};
+
+    twai_frame_t frame = {
+        .buffer = received.data,
+        .buffer_len = sizeof(received.data)
+    };
+
+    BaseType_t wake = pdFALSE;
+
+    if (twai_node_receive_from_isr(handle, &frame)
+            != ESP_OK) {
+        rx_drops++;
+        return false;
+    }
+
+    /* The repository supports standard Classical CAN. */
+
+    if (frame.header.ide ||
+        frame.header.rtr ||
+        frame.header.fdf ||
+        frame.header.dlc > 8 ||
+        frame.header.id > CAN_STANDARD_ID_MAX) {
+        return false;
+    }
+
+    received.id = (uint16_t)frame.header.id;
+    received.dlc = frame.header.dlc;
+
+    if (xQueueSendFromISR(
+            rx_queue, &received, &wake) != pdTRUE) {
+        rx_drops++;
+    }
+
+    return wake == pdTRUE;
+}
+
+/* ============== TX CALLBACK ============== */
+
+static bool tx_callback(
+    twai_node_handle_t handle,
+    const twai_tx_done_event_data_t *event,
+    void *context)
+{
+    bool success = event->is_tx_success;
+
+    BaseType_t wake = pdFALSE;
+
+    xQueueSendFromISR(tx_queue, &success, &wake);
+
+    return wake == pdTRUE;
+}
+
+/* ============== BACKEND SEND ============== */
+
+static CanBackendResult backend_send(
+    void *context,
+    const CanFrame *frame)
+{
+    if (frame == NULL ||
+        frame->id > CAN_STANDARD_ID_MAX ||
+        frame->dlc > CAN_CLASSIC_MAX_DATA_BYTES ||
+        tx_blocked) {
+        return CAN_BACKEND_ERROR;
+    }
+
+    memcpy(tx_data, frame->data, frame->dlc);
+
+    memset(&tx_frame, 0, sizeof(tx_frame));
+
+    tx_frame.header.id = frame->id;
+    tx_frame.header.dlc = frame->dlc;
+    tx_frame.buffer = tx_data;
+    tx_frame.buffer_len = frame->dlc;
+
+    if (twai_node_transmit(node, &tx_frame, 0)
+            != ESP_OK) {
+        tx_blocked = true;
+        return CAN_BACKEND_ERROR;
+    }
+
+    bool success = false;
+
+    if (xQueueReceive(
+            tx_queue,
+            &success,
+            pdMS_TO_TICKS(TX_TIMEOUT_MS))
+            != pdTRUE || !success) {
+
+        tx_blocked = true;
+
+        return CAN_BACKEND_ERROR;
+    }
+
+    return CAN_BACKEND_OK;
+}
+
+/* ============== BACKEND RECEIVE ============== */
+
+static CanBackendResult backend_receive(
+    void *context,
+    CanFrame *frame)
+{
+    if (frame == NULL || rx_drops != 0) {
+        return CAN_BACKEND_ERROR;
+    }
+
+    if (xQueueReceive(rx_queue, frame, 0)
+            != pdTRUE) {
+        return CAN_BACKEND_WOULD_BLOCK;
+    }
+
+    return CAN_BACKEND_OK;
+}
+
+/* ============== INITIALIZATION ============== */
+
+void can_twai_init(CanBackend *backend)
+{
+    configASSERT(backend != NULL);
+    configASSERT(node == NULL);
+
+    rx_queue = xQueueCreate(
+        RX_QUEUE_LENGTH, sizeof(CanFrame));
+
+    tx_queue = xQueueCreate(
+        1, sizeof(bool));
+
+    ESP_ERROR_CHECK(
+        rx_queue && tx_queue ? ESP_OK : ESP_ERR_NO_MEM
+    );
+
+    twai_onchip_node_config_t config = {
+        .io_cfg.tx = 21,
+        .io_cfg.rx = 22,
+        .io_cfg.quanta_clk_out = -1,
+        .io_cfg.bus_off_indicator = -1,
+        .bit_timing.bitrate = CAN_BITRATE,
+        .fail_retry_cnt = 0,
+        .tx_queue_depth = 4
+    };
+
+    ESP_ERROR_CHECK(
+        twai_new_node_onchip(&config, &node)
+    );
+
+    twai_event_callbacks_t callbacks = {
+        .on_rx_done = rx_callback,
+        .on_tx_done = tx_callback
+    };
+
+    ESP_ERROR_CHECK(
+        twai_node_register_event_callbacks(
+            node, &callbacks, NULL)
+    );
+
+    ESP_ERROR_CHECK(twai_node_enable(node));
+
+    *backend = (CanBackend) {
+        .context = NULL,
+        .send = backend_send,
+        .receive = backend_receive,
+        .close = NULL
+    };
+
+    printf("\nTWAI BACKEND READY\n");
+    printf("Bitrate: %d bit/s\n", CAN_BITRATE);
+    printf("TX=21 RX=22\n");
+}
+
+/* ============== DIAGNOSTICS ============== */
+
+void can_twai_print_status(void)
+{
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+
+    ESP_ERROR_CHECK(
+        twai_node_get_info(node, &status, &record)
+    );
+
+    printf("\n--- CAN STATUS ---\n");
+    printf("State: %d\n", (int)status.state);
+    printf("TEC: %u\n",
+           (unsigned)status.tx_error_count);
+    printf("REC: %u\n",
+           (unsigned)status.rx_error_count);
+    printf("Bus errors: %lu\n",
+           (unsigned long)record.bus_err_num);
+    printf("RX drops: %lu\n",
+           (unsigned long)rx_drops);
+    printf("TX blocked: %s\n",
+           tx_blocked ? "YES" : "NO");
+}

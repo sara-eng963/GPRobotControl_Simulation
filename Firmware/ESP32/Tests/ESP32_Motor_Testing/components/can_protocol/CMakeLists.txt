@@ -1,0 +1,15 @@
+idf_component_register(
+    SRCS
+        "can_backend_twai.c"
+        "CANComm/CANopen/canopen_sdo.c"
+        "CANComm/CANopen/canopen_nmt.c"
+        "CANComm/CANopen/canopen_heartbeat.c"
+        "ServoDrive/AvatarM/avatar_m_pdo.c"
+    INCLUDE_DIRS
+        "."
+        "CANComm"
+        "CANComm/CANopen"
+        "ServoDrive/AvatarM"
+    PRIV_REQUIRES
+        esp_driver_twai
+)

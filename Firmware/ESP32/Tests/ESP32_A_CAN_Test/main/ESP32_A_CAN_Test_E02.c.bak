@@ -1,0 +1,329 @@
+
+#include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+#include "esp_timer.h"
+#include "esp_err.h"
+
+#define BOARD_NAME "ESP32 A"
+#define CAN_BITRATE 500000
+
+#define REQUEST_ID 0x321
+#define REPLY_ID   0x322
+
+static twai_node_handle_t node;
+
+static QueueHandle_t rx_queue;
+static QueueHandle_t tx_queue;
+static QueueHandle_t cmd_queue;
+
+static volatile uint32_t rx_drops = 0;
+static bool tx_blocked = false;
+
+static uint8_t payload[8] = {
+    0x00, 0x11, 0x22, 0x33,
+    0x44, 0x55, 0x66, 0x77
+};
+
+typedef struct {
+    uint32_t id;
+    uint8_t dlc;
+    bool extended;
+    bool remote;
+    uint8_t data[8];
+    int64_t timestamp;
+} received_frame_t;
+
+typedef struct {
+    bool success;
+    int64_t timestamp;
+} tx_result_t;
+
+static twai_frame_t request = {
+    .header.id = REQUEST_ID,
+    .buffer = payload,
+    .buffer_len = 8
+};
+
+static twai_frame_t reply = {
+    .header.id = REPLY_ID,
+    .buffer = payload,
+    .buffer_len = 8
+};
+
+/* CAN receive callback */
+static bool rx_callback(
+    twai_node_handle_t handle,
+    const twai_rx_done_event_data_t *event,
+    void *context)
+{
+    received_frame_t received = {0};
+
+    twai_frame_t frame = {
+        .buffer = received.data,
+        .buffer_len = 8
+    };
+
+    BaseType_t wake = pdFALSE;
+
+    if (twai_node_receive_from_isr(handle, &frame) == ESP_OK) {
+
+        received.id = frame.header.id;
+        received.dlc = frame.header.dlc;
+        received.extended = frame.header.ide;
+        received.remote = frame.header.rtr;
+        received.timestamp = esp_timer_get_time();
+
+        if (xQueueSendFromISR(
+                rx_queue, &received, &wake) != pdTRUE) {
+            rx_drops++;
+        }
+    }
+
+    return wake == pdTRUE;
+}
+
+/* CAN transmission completion callback */
+static bool tx_callback(
+    twai_node_handle_t handle,
+    const twai_tx_done_event_data_t *event,
+    void *context)
+{
+    tx_result_t result = {
+        .success = event->is_tx_success,
+        .timestamp = esp_timer_get_time()
+    };
+
+    BaseType_t wake = pdFALSE;
+
+    xQueueSendFromISR(tx_queue, &result, &wake);
+
+    return wake == pdTRUE;
+}
+
+/* Print CAN health information */
+static void print_status(void)
+{
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+
+    ESP_ERROR_CHECK(
+        twai_node_get_info(node, &status, &record)
+    );
+
+    printf("\n--- CAN STATUS ---\n");
+    printf("State: %d\n", (int)status.state);
+    printf("TEC: %u\n", (unsigned)status.tx_error_count);
+    printf("REC: %u\n", (unsigned)status.rx_error_count);
+    printf("Bus errors: %lu\n",
+           (unsigned long)record.bus_err_num);
+    printf("RX queue drops: %lu\n",
+           (unsigned long)rx_drops);
+    printf("------------------\n");
+}
+
+/* Validate ID, DLC and payload */
+static bool valid_frame(
+    const received_frame_t *frame, uint32_t expected_id)
+{
+    return !frame->extended &&
+           !frame->remote &&
+           frame->id == expected_id &&
+           frame->dlc == 8 &&
+           memcmp(frame->data, payload, 8) == 0;
+}
+
+/* Send frame and confirm physical TX completion */
+static bool send_frame(twai_frame_t *frame)
+{
+    if (tx_blocked) {
+        printf("TX blocked. Reset board.\n");
+        return false;
+    }
+
+    tx_result_t result;
+
+    if (twai_node_transmit(node, frame, 100) != ESP_OK) {
+        printf("TX enqueue failed\n");
+        tx_blocked = true;
+        return false;
+    }
+
+    if (xQueueReceive(
+            tx_queue, &result,
+            pdMS_TO_TICKS(500)) != pdTRUE) {
+
+        printf("TX completion timeout\n");
+        tx_blocked = true;
+        return false;
+    }
+
+    if (!result.success) {
+        printf("TX FAILED: ID=0x%03lX\n",
+               (unsigned long)frame->header.id);
+        tx_blocked = true;
+        return false;
+    }
+
+    printf("[%lld us] TX SUCCESS ID=0x%03lX\n",
+           (long long)result.timestamp,
+           (unsigned long)frame->header.id);
+
+    return true;
+}
+
+/* Run ten request/reply transactions */
+static void run_test(void)
+{
+    int passed = 0;
+
+    printf("\nStarting E02 test...\n");
+
+    for (int i = 1; i <= 10; i++) {
+
+        printf("\nTransaction %d/10\n", i);
+
+        if (!send_frame(&request)) {
+            break;
+        }
+
+        received_frame_t received;
+
+        if (xQueueReceive(
+                rx_queue, &received,
+                pdMS_TO_TICKS(500)) != pdTRUE) {
+
+            printf("FAIL: Reply timeout\n");
+            break;
+        }
+
+        if (!valid_frame(&received, REPLY_ID)) {
+            printf("FAIL: Incorrect reply\n");
+            break;
+        }
+
+        printf("[%lld us] RX 0x322 PAYLOAD MATCH\n",
+               (long long)received.timestamp);
+
+        passed++;
+
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    printf("\nRESULT: %d/10 exact replies\n", passed);
+
+    print_status();
+}
+
+/* Read commands from laptop independently of CAN */
+static void console_task(void *arg)
+{
+    while (1) {
+
+        int c = getchar();
+
+        if (c == 't' || c == 's') {
+            xQueueSend(cmd_queue, &c, 0);
+        }
+
+        if (c == EOF) {
+            clearerr(stdin);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+void app_main(void)
+{
+    rx_queue = xQueueCreate(16, sizeof(received_frame_t));
+    tx_queue = xQueueCreate(4, sizeof(tx_result_t));
+    cmd_queue = xQueueCreate(4, sizeof(int));
+
+    configASSERT(rx_queue && tx_queue && cmd_queue);
+
+    twai_onchip_node_config_t config = {
+        .io_cfg.tx = 21,
+        .io_cfg.rx = 22,
+        .io_cfg.quanta_clk_out = -1,
+        .io_cfg.bus_off_indicator = -1,
+        .bit_timing.bitrate = CAN_BITRATE,
+        .fail_retry_cnt = 0,
+        .tx_queue_depth = 4
+    };
+
+    ESP_ERROR_CHECK(
+        twai_new_node_onchip(&config, &node)
+    );
+
+    twai_event_callbacks_t callbacks = {
+        .on_rx_done = rx_callback,
+        .on_tx_done = tx_callback
+    };
+
+    ESP_ERROR_CHECK(
+        twai_node_register_event_callbacks(
+            node, &callbacks, NULL)
+    );
+
+    ESP_ERROR_CHECK(twai_node_enable(node));
+
+    printf("\n============================\n");
+    printf("%s CAN TEST READY\n", BOARD_NAME);
+    printf("Bitrate: %d bit/s\n", CAN_BITRATE);
+    printf("TX GPIO: 21\n");
+    printf("RX GPIO: 22\n");
+    printf("t: Start 10-frame test\n");
+    printf("s: Show CAN status\n");
+    printf("============================\n");
+
+    BaseType_t task_result = xTaskCreate(
+        console_task, "console", 4096,
+        NULL, 5, NULL
+    );
+
+    configASSERT(task_result == pdPASS);
+
+    while (1) {
+
+        int command;
+
+        if (xQueueReceive(cmd_queue, &command, 0)
+                == pdTRUE) {
+
+            if (command == 't') {
+                run_test();
+            }
+
+            if (command == 's') {
+                print_status();
+            }
+        }
+
+        received_frame_t received;
+
+        if (xQueueReceive(
+                rx_queue, &received,
+                pdMS_TO_TICKS(20)) == pdTRUE) {
+
+            if (valid_frame(&received, REQUEST_ID)) {
+
+                printf("[%lld us] RX 0x321 PAYLOAD MATCH\n",
+                       (long long)received.timestamp);
+
+                send_frame(&reply);
+            } else {
+                printf("Unexpected frame: 0x%03lX\n",
+                       (unsigned long)received.id);
+            }
+        }
+    }
+}

@@ -1,0 +1,161 @@
+/* Volume 2D shared experiment engine. Pre-SYNC TPDO4 only, 1 Mbit/s.
+ * This is lab firmware, not a safety-rated controller. No automatic recovery.
+ * Read-only checks precede enable; mode/NMT configuration remains in 2A.
+ * For unsupported drive behavior leave profile locked. */
+#include "d2d_stream.h"
+#include "d2d_timed.h"
+#include "d2d_profile.h"
+#include "canopen_ids.h"
+#include "canopen_sdo.h"
+#include "avatar_m_pdo.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <inttypes.h>
+#include <limits.h>
+#define FAULT 0x0008U
+#define PI 3.14159265358979323846
+#define SDO_US 50000
+#define HIST 256
+#define TRACE_BUDGET 80000U
+#define TRACE_AUX 1024U
+#define KIND_TX 1
+#define KIND_RX 2
+static D2dProfile p;
+static unsigned test_no,cycle,complete;
+static bool failed,streaming,trace_overflow,control_written,cleanup;
+static const char *reason="none";
+static uint32_t trace_n,trace_cap,frames,other_frames,emcy;
+static D2dBusInfo before,after;
+typedef struct {int64_t us; uint32_t seq; uint16_t cyc,id; uint8_t kind,dlc,data[8];} Trace;
+static Trace *trace;
+typedef struct {int64_t min,max,sum;uint32_t n,bin[HIST];} Stat;
+static Stat release_stat,period_stat,cycle_stat,age_stat[D2D_MAX_NODES],feedback_stat[D2D_MAX_NODES];
+static int64_t last_release,hb[D2D_MAX_NODES],fb_us[D2D_MAX_NODES],rpdo_done[D2D_MAX_NODES];
+static AvatarMFeedback fb[D2D_MAX_NODES];
+static bool staged[D2D_MAX_NODES],seen[D2D_MAX_NODES];
+static int32_t previous_expected[D2D_MAX_NODES];
+static int64_t peak_error[D2D_MAX_NODES];
+static uint32_t bin_width;
+static bool stop_sent,disable_verified,sdo_ambiguous;
+static bool error(const char *why){if(!failed)reason=why;failed=true;return false;}
+static int64_t now(void){return esp_timer_get_time();}
+static int64_t absdiff(int32_t a,int32_t b){return llabs((long long)a-b);}
+static void stat(Stat *s,int64_t v){if(v<0)v=0;if(!s->n||v<s->min)s->min=v;if(!s->n||v>s->max)s->max=v;s->n++;s->sum+=v;uint64_t b=(uint64_t)v/bin_width;if(b>=HIST)b=HIST-1;s->bin[b]++;}
+static void stats(const char *label,unsigned id,const Stat *s){if(!s->n)return;uint32_t n=0,q50=(s->n+1)/2,q99=(s->n*99+99)/100;unsigned b50=0,b99=0;bool found=false;for(unsigned b=0;b<HIST;b++){n+=s->bin[b];if(!found&&n>=q50){b50=b;found=true;}if(n>=q99){b99=b;break;}}printf("STAT,%s,%u,%u,%" PRId64 ",%.2f,%u,%u,%" PRId64 "\n",label,id,(unsigned)s->n,s->min,(double)s->sum/s->n,(b50+1)*bin_width,(b99+1)*bin_width,s->max);}
+static void record(uint8_t kind,const CanFrame *f,int64_t t){frames++;if(!trace)return;if(trace_n==trace_cap){trace_overflow=true;error("trace_capacity");return;}Trace *r=&trace[trace_n++];*r=(Trace){.us=t,.seq=frames,.cyc=(uint16_t)cycle,.id=f->id,.kind=kind,.dlc=f->dlc};memcpy(r->data,f->data,8);}
+static bool in_range(int32_t v,int32_t low,int32_t high){return v>=low&&v<=high;}
+static bool steps_ok(const D2dStep *s,unsigned n){if(!n||n>D2D_MAX_STEPS)return false;for(unsigned i=0;i<n;i++)if(!s[i].mask||!(s[i].mask&FAULT)||(s[i].expected&FAULT)||(s[i].expected&~s[i].mask)||(s[i].word&0x80)||s[i].settle_ms>500)return false;return true;}
+static bool profile_ok(void){
+    if(!p.approved||!p.pre_sync_feedback_verified||!p.static_hold_verified||!p.stop_without_sync_verified||!p.cache_recovery_verified||!p.no_controller_heartbeat_required)return false;
+    if((test_no==9&&p.count!=2)||(test_no==10&&p.count!=3&&p.count!=6)||(test_no!=9&&test_no!=10&&p.count!=1))return false;
+    if(p.count>1&&!p.group_fixture_approved)return false;
+    if(p.cycles<1||p.cycles>10000||p.period_us<1000||p.period_us>100000||!p.release_jitter_us||p.release_jitter_us>=p.period_us||p.feedback_timeout_us<p.period_us||p.feedback_timeout_us>500000||!p.stop_budget_us||p.stop_budget_us>3000000)return false;
+    if((test_no==7||test_no==9||test_no==11||test_no==12)&&!p.full_trace)return false;
+    if(test_no==12&&!p.motion)return false;
+    if(p.motion&&(p.hold_cycles<2||p.move_cycles<4||p.hold_cycles+p.move_cycles+2>=p.cycles))return false;
+    if(!p.motion&&p.cycles<10)return false;
+    if(test_no==11&&p.motion)return false;
+    for(unsigned i=0;i<p.count;i++){
+        D2dMotor *m=&p.motor[i];if(!canopen_node_id_valid(m->id)||!m->heartbeat_ms||m->heartbeat_timeout_us<=(uint32_t)m->heartbeat_ms*1000||m->heartbeat_timeout_us>5000000||!m->sync_setting||m->rpdo_type!=1||m->tpdo_type!=255)return false;
+        for(unsigned j=0;j<i;j++)if(m->id==p.motor[j].id)return false;
+        if(!m->initial_mask||!(m->initial_mask&FAULT)||(m->initial_status&FAULT)||(m->initial_status&~m->initial_mask)||!m->run_mask||!(m->run_mask&FAULT)||(m->run_status&FAULT)||(m->run_status&~m->run_mask)||!m->neutral_tolerance_raw||!m->tracking_tolerance_raw)return false;
+        if(m->lower_cmd>=m->upper_cmd||m->lower_feedback>=m->upper_feedback||!in_range(m->neutral_cmd,m->lower_cmd,m->upper_cmd)||!in_range(m->reference_feedback,m->lower_feedback,m->upper_feedback))return false;
+        if(!steps_ok(m->enable,m->enable_n)||!steps_ok(m->stop,m->stop_n)||!steps_ok(m->disable,m->disable_n))return false;
+        if(!isfinite(m->command_counts_per_rad)||!isfinite(m->feedback_counts_per_rad))return false;
+        if((test_no==11||test_no==12)&&(m->command_counts_per_rad==0||m->feedback_counts_per_rad==0))return false;
+        if(p.motion){double t=p.move_cycles*p.period_us/1e6,a=fabs(m->amplitude_rad);if(!isfinite(a)||a<=0||!isfinite(m->command_counts_per_rad)||m->command_counts_per_rad==0||!isfinite(m->feedback_counts_per_rad)||m->feedback_counts_per_rad==0||!isfinite(m->max_speed_rad_s)||!isfinite(m->max_accel_rad_s2)||a*PI/t>m->max_speed_rad_s||a*2*PI*PI/(t*t)>m->max_accel_rad_s2)return false;
+            double c=m->neutral_cmd+m->command_counts_per_rad*m->amplitude_rad,f=m->reference_feedback+m->feedback_counts_per_rad*m->amplitude_rad;if(!isfinite(c)||!isfinite(f)||c<m->lower_cmd||c>m->upper_cmd||f<m->lower_feedback||f>m->upper_feedback)return false;
+        }
+    }return true;
+}
+static void park(void){for(;;)vTaskDelay(pdMS_TO_TICKS(1000));}
+static bool arm(void){char want[20],line[24];snprintf(want,sizeof want,"ARM D%02u",test_no);printf("Type %s only after independent stop and approved fixture/limits are verified.\n",want);fflush(stdout);unsigned n=0;bool overflow=false;for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\n'||c=='\r'){if(!n&&!overflow)continue;line[n]=0;return !overflow&&!strcmp(line,want);}if(n+1<sizeof line)line[n++]=(char)c;else overflow=true;}}
+static bool transport(void){return d2d_transport_ok()||error("transport_failure");}
+static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!d2d_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
+static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f,r->us);if(trace_overflow&&!cleanup)return false;for(unsigned i=0;i<p.count;i++){
+    const D2dMotor *m=&p.motor[i];if(f->id==canopen_rpdo4_id(m->id)||f->id==canopen_sdo_rx_id(m->id))return error("foreign_controller_command");
+    if(f->id==canopen_heartbeat_id(m->id)){if(f->dlc!=1||f->data[0]!=5)return error("heartbeat_state");hb[i]=r->us;return true;}
+    if(f->id==0x80U+m->id){emcy++;return error("emergency_frame");}
+    if(f->id==canopen_tpdo4_id(m->id)){AvatarMFeedback v;if(f->dlc!=6||!avatar_m_parse_tpdo4(m->id,f,&v))return error("malformed_tpdo");if((v.statusword&FAULT)||!in_range(v.actual_position,m->lower_feedback,m->upper_feedback))return error("feedback_fault_or_limit");if(streaming){if((v.statusword&m->run_mask)!=m->run_status||!staged[i]||seen[i]||r->us<rpdo_done[i])return error("unmatched_tpdo");int64_t e=absdiff(v.actual_position,previous_expected[i]);if(e>peak_error[i])peak_error[i]=e;if(e>m->tracking_tolerance_raw||((!p.motion||cycle<=p.hold_cycles||cycle>p.hold_cycles+p.move_cycles+2)&&absdiff(v.actual_position,m->reference_feedback)>m->neutral_tolerance_raw))return error("tracking_limit");seen[i]=true;stat(&feedback_stat[i],r->us-rpdo_done[i]);}fb[i]=v;fb_us[i]=r->us;return true;}
+    }if(f->id==0x80)return error("foreign_sync");other_frames++;return true;}
+static bool fresh(int64_t t,bool check_fb){for(unsigned i=0;i<p.count;i++){if(!hb[i]||t-hb[i]>p.motor[i].heartbeat_timeout_us)return error("heartbeat_timeout");if(check_fb&&(!fb_us[i]||t-fb_us[i]>p.feedback_timeout_us))return error("feedback_timeout");}return true;}
+static bool drain(void){D2dRx r;unsigned n=0;while(d2d_pop(&r)){if(++n>128)return error("rx_backlog");if(!observe(&r)&&!cleanup)return false;for(unsigned i=0;i<p.count;i++)if(r.frame.id==canopen_sdo_tx_id(p.motor[i].id))return error("orphan_sdo");}return transport();}
+static bool sdo_inner(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){CanFrame f;D2dRx r;CanopenSdoResponse q={0};uint8_t id=p.motor[i].id;int64_t t=0,deadline=now()+SDO_US;if(deadline>limit)deadline=limit;if(!drain()||now()>=deadline)return false;if(write){if(idx!=0x6040||width!=2||!canopen_sdo_build_write_u16(id,idx,sub,(uint16_t)*value,&f))return error("write_not_allowed");}else if(!canopen_sdo_build_read(id,idx,sub,&f))return false;if(!send(&f,deadline,&t))return false;do{while(d2d_pop(&r)){bool observed=observe(&r);if(!observed&&!cleanup)return false;if(r.frame.id!=canopen_sdo_tx_id(id)){for(unsigned j=0;j<p.count;j++)if(r.frame.id==canopen_sdo_tx_id(p.motor[j].id))return error("unexpected_sdo");continue;}if(r.us<t||now()>=deadline||!canopen_sdo_parse_response(id,&r.frame,&q)||q.index!=idx||q.subindex!=sub)return error("sdo_mismatch");if(write)return q.type==CANOPEN_SDO_RESPONSE_WRITE_OK||error("sdo_write_abort");if(q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)return error("sdo_read_abort_or_width");*value=q.value;return true;}}while(d2d_wait(deadline));return error("sdo_timeout");}
+static bool sdo(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){bool ok=sdo_inner(i,idx,sub,width,value,write,limit);if(!ok)sdo_ambiguous=true;return ok;}
+static bool expect(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected,uint32_t mask,int64_t end){uint32_t v=0;if(!sdo(i,idx,sub,width,&v,false,end))return false;return ((v&mask)==expected)||error("precheck_or_status_mismatch");}
+#define EX(idx,sub,w,val) expect(i,idx,sub,w,(uint32_t)(val),UINT32_MAX,end)
+static bool precheck(unsigned i){D2dMotor *m=&p.motor[i];int64_t end=now()+2000000;uint32_t v=0;int32_t pos;
+    if(!EX(0x6060,0,1,7)||!EX(0x6040,0,2,m->initial_cw)||!expect(i,0x6041,0,2,m->initial_status,m->initial_mask,end)||!EX(0x607A,0,4,m->neutral_cmd)||!EX(0x1017,0,2,m->heartbeat_ms)||!EX(0x261C,0,2,m->sync_setting)||!EX(0x1403,1,4,canopen_rpdo4_id(m->id))||!EX(0x1403,2,1,m->rpdo_type)||!EX(0x1603,0,1,1)||!EX(0x1603,1,4,0x607A0020)||!EX(0x1803,1,4,canopen_tpdo4_id(m->id))||!EX(0x1803,2,1,m->tpdo_type)||!EX(0x1A03,0,1,2)||!EX(0x1A03,1,4,0x60640020)||!EX(0x1A03,2,4,0x60410010))return false;
+    if(m->serial&&!EX(0x1018,4,4,m->serial))return false;
+    if(!sdo(i,0x6064,0,4,&v,false,end))return false;memcpy(&pos,&v,4);if(!in_range(pos,m->lower_feedback,m->upper_feedback)||absdiff(pos,m->reference_feedback)>m->neutral_tolerance_raw)return error("neutral_mismatch");previous_expected[i]=m->reference_feedback;return true;}
+#undef EX
+static bool await_hb(void){int64_t end=now()+5000000;do{if(!drain())return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!hb[i]||now()-hb[i]>p.motor[i].heartbeat_timeout_us)all=false;if(all)return true;}while(d2d_wait(end));return error("initial_heartbeat_timeout");}
+static bool sample_neutral(unsigned i,int64_t end){uint32_t v=0;int32_t pos;if(!sdo(i,0x6064,0,4,&v,false,end))return false;memcpy(&pos,&v,4);return (absdiff(pos,p.motor[i].reference_feedback)<=p.motor[i].neutral_tolerance_raw&&in_range(pos,p.motor[i].lower_feedback,p.motor[i].upper_feedback))||error("enable_displacement");}
+static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,bool enabling){for(unsigned k=0;k<n;k++){uint32_t word=s[k].word;if(now()>=end||(!cleanup&&!fresh(now(),false)))return false;control_written=true;if(!sdo(i,0x6040,0,2,&word,true,end))return false;int64_t settle=now()+(int64_t)s[k].settle_ms*1000;if(settle>end)return false;while(now()<settle){if(!drain()&&!cleanup)return false;if(enabling&&!sample_neutral(i,end))return false;if(now()<settle)(void)d2d_wait(settle);if(!transport())return false;}if(!expect(i,0x6041,0,2,s[k].expected,s[k].mask,end))return false;if(enabling&&!sample_neutral(i,end))return false;}return true;}
+static bool target(unsigned i,unsigned k,int32_t *cmd,int32_t *expected){D2dMotor *m=&p.motor[i];double a=0;if(p.motion&&k>=p.hold_cycles&&k<=p.hold_cycles+p.move_cycles){double x=(double)(k-p.hold_cycles)/p.move_cycles;a=m->amplitude_rad*0.5*(1-cos(2*PI*x));}double c=m->neutral_cmd+m->command_counts_per_rad*a,e=m->reference_feedback+m->feedback_counts_per_rad*a;if(!isfinite(c)||!isfinite(e)||c<INT32_MIN||c>INT32_MAX||e<INT32_MIN||e>INT32_MAX)return false;*cmd=(int32_t)llround(c);*expected=(int32_t)llround(e);return in_range(*cmd,m->lower_cmd,m->upper_cmd)&&in_range(*expected,m->lower_feedback,m->upper_feedback);}
+static bool bus_clean(void){D2dBusInfo b;if(!d2d_info(&b)||b.drops||b.tec||b.rec||b.errors!=before.errors||b.state!=before.state)return error("can_error_counters");return true;}
+static bool run_cycles(void){int64_t release=now()+p.period_us;streaming=true;for(cycle=1;cycle<=p.cycles;cycle++,release+=p.period_us){while(now()<release){if(!drain()||!fresh(now(),cycle>1))return false;if(now()<release)(void)d2d_wait(release);if(!transport())return false;}int64_t actual=now(),end=release+p.period_us;CanFrame marker={0};record(3,&marker,release);record(4,&marker,actual);if(trace_overflow)return false;stat(&release_stat,actual-release);if(last_release)stat(&period_stat,actual-last_release);last_release=actual;if(actual-release>p.release_jitter_us||actual>=end||!fresh(actual,cycle>1)||!bus_clean())return error("release_or_bus_deadline");
+        memset(staged,0,sizeof staged);memset(seen,0,sizeof seen);int32_t next[D2D_MAX_NODES];
+        for(unsigned i=0;i<p.count;i++){CanFrame f;int32_t cmd;if(!target(i,cycle-1,&cmd,&next[i])||!avatar_m_build_rpdo4(p.motor[i].id,cmd,&f))return error("target_limit");if(!send(&f,end,&rpdo_done[i]))return false;staged[i]=true;if(!drain())return false;}
+        for(;;){if(!drain()||!fresh(now(),false))return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!seen[i])all=false;if(all)break;if(!d2d_wait(end))return error("missing_tpdo_before_sync");}
+        if(now()>=end||!bus_clean())return error("pre_sync_deadline");for(unsigned i=0;i<p.count;i++){int64_t a=now()-fb_us[i];stat(&age_stat[i],a);if(a>p.feedback_timeout_us)return error("stale_pre_sync");}
+        CanFrame f;int64_t synced=0;avatar_m_build_sync(&f);if(!send(&f,end,&synced))return false;stat(&cycle_stat,synced-release);complete++;for(unsigned i=0;i<p.count;i++)previous_expected[i]=next[i];
+    }streaming=false;return true;}
+static void dump(void){
+    printf("META,D%02u,count=%u,period_us=%u,cycles=%u,completed=%u,motion=%u,trace=%u\n",test_no,p.count,(unsigned)p.period_us,p.cycles,complete,p.motion,p.full_trace);
+    for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];printf("MOTOR,%u,%" PRId32 ",%" PRId32 ",%.12g,%.12g,%" PRId64 "\n",m->id,m->neutral_cmd,m->reference_feedback,m->command_counts_per_rad,m->feedback_counts_per_rad,peak_error[i]);}
+    printf("FRAME,seq,cycle,t_us,event,id,dlc,data_hex\n");
+    for(uint32_t j=0;j<trace_n;j++){Trace *r=&trace[j];const char *k=r->kind==1?"TX_DONE":r->kind==2?"RX":r->kind==3?"SCHEDULED":"RELEASE";printf("FRAME,%" PRIu32 ",%u,%" PRId64 ",%s,%03X,%u,",r->seq,r->cyc,r->us,k,r->id,r->dlc);for(unsigned b=0;b<r->dlc;b++)printf("%02X",r->data[b]);putchar('\n');}
+    printf("STAT,metric,node,count,min_us,mean_us,median_upper_us,p99_upper_us,max_us\n");stats("release_lateness",0,&release_stat);stats("release_interval",0,&period_stat);stats("cycle_to_sync",0,&cycle_stat);
+    for(unsigned i=0;i<p.count;i++){stats("feedback_latency",p.motor[i].id,&feedback_stat[i]);stats("feedback_age_at_sync",p.motor[i].id,&age_stat[i]);}
+    printf("BUS,tec=%u,rec=%u,errors=%u,drops=%u,rx_high_water=%u,state=%d\n",(unsigned)after.tec,(unsigned)after.rec,(unsigned)after.errors,(unsigned)after.drops,(unsigned)after.high_water,after.state);
+    printf("COUNTS,records=%u,stored=%u,capacity=%u,overflow=%u,other=%u,emcy=%u\n",(unsigned)frames,(unsigned)trace_n,(unsigned)trace_cap,trace_overflow,(unsigned)other_frames,(unsigned)emcy);
+    printf("STOP,%s\nDISABLE,%s\n",stop_sent?"VERIFIED_STATUS":"UNVERIFIED",disable_verified?"VERIFIED_STATUS":"UNVERIFIED");
+    printf("RESULT,D%02u,%s,%s\n",test_no,failed?"FAIL": "SOFTWARE_PASS",reason);
+    if(!p.full_trace)printf("TRACE,SUMMARY_ONLY - full run trace not captured; do not claim full trace qualification\n");
+    printf("LAB_ACCEPTANCE,PENDING physical observations, independent stop, cache recovery and plan-specific evidence\n");
+}
+void d2d_run(unsigned test){
+    test_no=test;p=lab_profiles[test-7];setvbuf(stdin,NULL,_IONBF,0);
+    printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
+    if(!profile_ok()){printf("BLOCKED: complete reviewed lab profile. No CAN initialized or motion commands sent.\n");return;}
+    bin_width=(p.period_us+HIST-2)/(HIST-1);if(!bin_width)bin_width=1;
+    if(p.full_trace){trace_cap=TRACE_BUDGET/sizeof(Trace);uint64_t need=(uint64_t)p.cycles*(2*p.count+3)+512U;if(need>trace_cap){printf("BLOCKED: full trace exceeds RAM budget (estimate=%llu records, capacity=%u). Use shorter capture or summary-only D08/D10.\n",(unsigned long long)need,(unsigned)trace_cap);return;}trace=calloc(trace_cap,sizeof *trace);if(!trace){printf("BLOCKED: trace allocation failed.\n");return;}}
+    printf("Only verified mode 7, RPDO4/TPDO4 pre-SYNC feedback, default IDs, no controller heartbeat required.\n");
+    printf("Confirm D01-D06 per motor, D07/D08 before group runs, D09 before D10; prior timing/logging before D12.\n");
+    printf("Verify 2A neutralization, NMT operational, 1 Mbit/s, no other controller/SYNC, safe stop without SYNC and cached target recovery.\n");
+    printf("Count=%u period=%u us cycles=%u motion=%u. No serial output during active cycles.\n",p.count,(unsigned)p.period_us,p.cycles,p.motion);
+    if(!arm()){free(trace);printf("CANCELLED\n");return;}
+    if(!d2d_bus_init()){free(trace);printf("BLOCKED: TWAI initialization\n");park();return;}
+    if(!d2d_info(&before)||before.tec||before.rec||before.drops){printf("BLOCKED: bus baseline\n");(void)d2d_bus_quiet();free(trace);park();return;}
+    bool ok=true;
+    for(unsigned i=0;i<p.count&&ok;i++)ok=precheck(i);
+    if(ok)ok=await_hb()&&bus_clean();
+    if(!ok){error("precheck_failed");(void)d2d_info(&after);(void)d2d_bus_quiet();dump();free(trace);park();return;}
+    /* Enable individually at an externally verified neutral cache. No new
+     * motion demands until every motor has passed the enable/status gate. */
+    for(unsigned i=0;i<p.count&&ok;i++){D2dMotor *m=&p.motor[i];ok=execute_steps(i,m->enable,m->enable_n,now()+2000000,true);}
+    for(unsigned i=0;i<p.count&&ok;i++){D2dMotor *m=&p.motor[i];ok=expect(i,0x6041,0,2,m->run_status,m->run_mask,now()+SDO_US)&&sample_neutral(i,now()+SDO_US);}
+    if(ok)ok=run_cycles();
+    if(!ok)error("sequence_failed");
+    streaming=false;cleanup=true;
+    /* A partial group staging is never followed by SYNC. A TX timeout may
+     * have left a frame in flight; independent stop is mandatory on fault.
+     * Do not attempt SDO recovery when an earlier SDO is ambiguous. */
+    if(control_written&&d2d_transport_ok()&&!sdo_ambiguous){
+        int64_t limit=now()+p.stop_budget_us;bool st=true,dis=true;
+        for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->stop,m->stop_n,limit,false)){st=false;if(sdo_ambiguous||!d2d_transport_ok()||now()>=limit)break;}}
+        if(!sdo_ambiguous&&d2d_transport_ok()){for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->disable,m->disable_n,limit,false)){dis=false;if(sdo_ambiguous||!d2d_transport_ok()||now()>=limit)break;}}}else dis=false;
+        stop_sent=st;disable_verified=dis;
+    }
+    if(!stop_sent||!disable_verified)error("stop_unverified");
+    if(!d2d_info(&after)||after.errors!=before.errors||after.tec||after.rec||after.drops||after.state!=before.state||trace_overflow)error("final_bus_or_trace_error");
+    if(!d2d_bus_quiet())error("twai_disable_failed");
+    if(failed)printf("FAULT: USE INDEPENDENT STOP. Confirm safe state and clear staged targets using approved recovery. No restart.\n");
+    dump();free(trace);park();
+}

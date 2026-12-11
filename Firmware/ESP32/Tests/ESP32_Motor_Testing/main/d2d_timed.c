@@ -1,0 +1,75 @@
+/* Separate deadline-aware transport for D07-D12. Original component unchanged.
+ * Uses the same ESP-IDF 6.1 TWAI API and pinout as the tested backend.
+ * Callback timestamps are software timestamps, not hardware bus timestamps. */
+#include "d2d_timed.h"
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_timer.h"
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+#define RX_CAP 64
+static twai_node_handle_t node;
+static QueueHandle_t rxq,txq;
+static TaskHandle_t owner;
+static esp_timer_handle_t timer;
+static volatile uint32_t drops,high_water;
+static bool failed;
+static twai_frame_t tx;
+static uint8_t data[8];
+typedef struct {int64_t us; bool ok;} TxDone;
+static bool rx_cb(twai_node_handle_t h,const twai_rx_done_event_data_t *e,void *ctx){
+    (void)e;(void)ctx; D2dRx r={0}; BaseType_t wake=pdFALSE;
+    twai_frame_t f={.buffer=r.frame.data,.buffer_len=8};
+    if(twai_node_receive_from_isr(h,&f)!=ESP_OK){drops++;return false;}
+    if(f.header.ide||f.header.rtr||f.header.fdf||f.header.dlc>8||f.header.id>0x7ff){drops++;return false;}
+    r.us=esp_timer_get_time();r.frame.id=f.header.id;r.frame.dlc=f.header.dlc;
+    if(xQueueSendFromISR(rxq,&r,&wake)!=pdTRUE) drops++;
+    UBaseType_t n=uxQueueMessagesWaitingFromISR(rxq);if(n>high_water)high_water=n;
+    vTaskNotifyGiveFromISR(owner,&wake);return wake==pdTRUE;
+}
+static bool tx_cb(twai_node_handle_t h,const twai_tx_done_event_data_t *e,void *ctx){
+    (void)h;(void)ctx;BaseType_t wake=pdFALSE;TxDone d={esp_timer_get_time(),e->is_tx_success};
+    if(xQueueSendFromISR(txq,&d,&wake)!=pdTRUE)drops++;
+    vTaskNotifyGiveFromISR(owner,&wake);return wake==pdTRUE;
+}
+static void timer_cb(void *arg){(void)arg;xTaskNotifyGive(owner);}
+bool d2d_bus_init(void){
+    owner=xTaskGetCurrentTaskHandle();rxq=xQueueCreate(RX_CAP,sizeof(D2dRx));txq=xQueueCreate(1,sizeof(TxDone));
+    if(!rxq||!txq)return false;
+    esp_timer_create_args_t t={.callback=timer_cb,.name="d2d_wait"};
+    if(esp_timer_create(&t,&timer)!=ESP_OK)return false;
+    twai_onchip_node_config_t cfg={.io_cfg.tx=21,.io_cfg.rx=22,.io_cfg.quanta_clk_out=-1,.io_cfg.bus_off_indicator=-1,.bit_timing.bitrate=1000000,.fail_retry_cnt=0,.tx_queue_depth=1};
+    if(twai_new_node_onchip(&cfg,&node)!=ESP_OK)return false;
+    twai_event_callbacks_t cb={.on_rx_done=rx_cb,.on_tx_done=tx_cb};
+    return twai_node_register_event_callbacks(node,&cb,NULL)==ESP_OK&&twai_node_enable(node)==ESP_OK;
+}
+bool d2d_transport_ok(void){return !failed&&!drops;}
+bool d2d_pop(D2dRx *r){return xQueueReceive(rxq,r,0)==pdTRUE;}
+bool d2d_wait(int64_t deadline){
+    int64_t left=deadline-esp_timer_get_time();if(left<=0)return false;
+    (void)esp_timer_stop(timer);
+    if(esp_timer_start_once(timer,(uint64_t)left)!=ESP_OK){failed=true;return false;}
+    /* Notifications are retained if an ISR runs between queue check and wait.
+     * Timer task delay is measured, not assumed to be zero. */
+    (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS((uint32_t)(left/1000)+20)+1);
+    (void)esp_timer_stop(timer);return d2d_transport_ok()&&esp_timer_get_time()<deadline;
+}
+bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done){
+    if(!d2d_transport_ok()||esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return false;
+    TxDone d;if(xQueueReceive(txq,&d,0)==pdTRUE){failed=true;return false;}
+    memset(&tx,0,sizeof tx);memcpy(data,f->data,f->dlc);tx.header.id=f->id;tx.header.dlc=f->dlc;tx.buffer=data;tx.buffer_len=f->dlc;
+    if(twai_node_transmit(node,&tx,0)!=ESP_OK){failed=true;return false;}
+    do {
+        if(xQueueReceive(txq,&d,0)==pdTRUE){*done=d.us;if(d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok())return true;break;}
+    }while(d2d_wait(deadline));
+    /* Outstanding frame may still complete. Never reuse its buffer or retry. */
+    failed=true;return false;
+}
+bool d2d_info(D2dBusInfo *o){
+    twai_node_status_t s={0};twai_node_record_t r={0};if(twai_node_get_info(node,&s,&r)!=ESP_OK)return false;
+    *o=(D2dBusInfo){s.tx_error_count,s.rx_error_count,r.bus_err_num,drops,high_water,(int)s.state};return true;
+}
+
+bool d2d_bus_quiet(void){ (void)esp_timer_stop(timer); return twai_node_disable(node)==ESP_OK; }
