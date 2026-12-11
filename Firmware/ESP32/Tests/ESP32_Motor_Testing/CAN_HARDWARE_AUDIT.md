@@ -198,3 +198,28 @@ M8025B J2 node 2, 1 Mbit/s, test revision 7b301d9. First run: 6041=0414 and 260E
 
 ## D03F corrected selectors and intervening cold restart (2026-12-11)
 Operator confirms actuator supply was removed and restored between D04H and subsequent D03 runs. Thus the change from pre-op to operational is consistent with cold startup, not evidence of spontaneous state change. D03 revision c4d99bf confirmed node 2 heartbeat 702#05 in both runs and consecutive observed heartbeat timestamps spaced 1000000 us (one interval per run); 1000 ms producer configuration suspected, not yet read back. Both statusword 0414 and alarm 0 reads succeeded. Exact requests 602#4020260000000000 (2620:00) and 602#4061600000000000 (6061:00) transmitted with no response or abort within 50 ms; all CAN error counters zero. Previous operational 6061 timeout at 250 ms also recorded. C04.03 remains BLOCKED, 2620 position limit unverified; no inference that either object is unsupported in all states/modes. Next cold-start read-only configuration snapshot of node, mode, control/status/alarm, 1017, 1016, RPDO4 and TPDO4 config before any writes. No save occurred in D04B/C; distinguish volatile changes from saved settings. Check startup enforcement of both heartbeat and RPDO4 type. No motion authorized.
+
+## D03G — cold-start configuration readback (2026-12-11)
+M8025B J2 node 2 at 1 Mbit/s; source 08719c7. Operator-confirmed power cycle after D04H; no saves during D04B/C. 17/17 SDO uploads valid, 108 unsolicited TPDOs (32 logged), five heartbeats 702#05 separated by 1000000 us in software timestamps; CAN counters all zero. Exact cold-start readbacks:
+
+| OD | DLC8 reply on 582 | Value after power cycle | Previous value |
+|---|---|---|---|
+| 2615:00 | 4B15260002000000 | 2 | 2 |
+| 6040:00 | 4B40600002000000 | 2 | 2 |
+| 6041:00 | 4B41600014040000 | 0414 | 0414 |
+| 260E:00 | 4B0E260000000000 | 0 | 0 |
+| 6060:00 | 4F60600001000000 | 1 | 1 |
+| 1017:00 | 4B171000E8030000 | 1000 ms | 100 ms |
+| 1016:00 | 4F16100001000000 | 1 | 1 |
+| 1016:01 | 43161001D0077F00 | 007F07D0 | 007F07D0 |
+| 1603:00 | 4F03160001000000 | 1 | 1 |
+| 1603:01 | 4303160120007A60 | 607A0020 | 607A0020 |
+| 1403:01 | 4303140102050000 | 502 | 502 |
+| 1403:02 | 4F031402FF000000 | 255 (unsigned) | 1 |
+| 1A03:00 | 4F031A0002000000 | 2 | 2 |
+| 1A03:01 | 43031A0120006460 | 60640020 | 60640020 |
+| 1A03:02 | 43031A0210004160 | 60410010 | 60410010 |
+| 1803:01 | 4303180182040000 | 482 | 482 |
+| 1803:02 | 4F031802FF000000 | 255 | 255 |
+
+C15.04 PASS characterization: observed volatile 1017=100 and 1403:02=1 reverted to prior stored values; node and mappings retained. This does not prove factory defaults or that an explicit vendor save cannot retain these settings. Historical C15.02 saved-persistence mismatch remains. C16.02 commissioning must configure and verify 1403:02=1 and required TPDO4 mapping; verify 1017=100 ms and consumer requirements before declaring readiness. Do not interpret unsigned type FF as signed -1. NMT operational after power cycle does not imply drive readiness. F01/F10 open for production enforcement and watchdog validation. Next: reconcile mode-display and maximum-limit timeouts in verified pre-op, using one bounded guarded NMT pre-op transition and two isolated read probes. No NMT Start/reset, enable, target, writes or SYNC. No motion authorized.
