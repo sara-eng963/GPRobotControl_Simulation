@@ -121,7 +121,7 @@ void app_main(void){
     printf("\n===== D04N: WATCHDOG RECOVERY AND HEARTBEAT TIMING =====\n");
     printf("Node %u. Existing 04/0020 alarm from D04M required. Controller heartbeat may clear alarm automatically.\n",(unsigned)NODE);
     printf("Approved supply, secured unloaded actuator, independently verified physical torque inhibition and stop required; no other controller.\n");
-    printf("30 controller heartbeats at absolute 100 ms deadlines, then silence. No NMT, controlword, target, SYNC, reset or SDO writes. No motion authorized.\n");
+    printf("30 controller heartbeats at absolute 100 ms deadlines, read-only D05 planning snapshot, then silence. No NMT, controlword, target, SYNC, reset or SDO writes. No motion authorized.\n");
     printf("Type r then Enter only after prerequisites are verified.\n");
     if(!test_confirm_run()){printf("CANCELLED\n");return;}
     can_twai_init(&bus);
@@ -156,6 +156,30 @@ void app_main(void){
     if(received<20U||!read_object(0x260E,0,2,&alarm)||!unchanged())goto stop;
     const bool recovered=preop && alarm==0U;
     printf("RECOVERY_SNAPSHOT,preop_seen=%u,alarm=0x%04" PRIX32 "\n",(unsigned)preop,alarm);
+    /* Gather the D05 planning inputs in the existing alarm-free window.
+     * This remains requested mode 7, not a qualified mode-1 enable baseline.
+     * Stop well before the configured 2 s consumer timeout if reads are slow. */
+    static const struct {uint16_t idx;uint8_t width;} prep[]={
+        {0x6064,4},{0x607A,4},{0x606C,2},{0x6078,2},
+        {0x6079,2},{0x6081,4},{0x6083,4}
+    };
+    uint32_t actual=0,target=0,v=0;
+    if(!recovered)goto stop;
+    for(unsigned i=0;i<sizeof prep/sizeof prep[0];i++){
+        if(esp_timer_get_time()-last>1000000 ||
+           !read_object(prep[i].idx,0,prep[i].width,&v))goto stop;
+        if(prep[i].idx==0x6064)actual=v;
+        if(prep[i].idx==0x607A)target=v;
+    }
+    if(esp_timer_get_time()-last>1250000 ||
+       !read_eq(0x260E,0,2,0U) ||
+       !read_eq(0x6040,0,2,2U) ||
+       !read_eq(0x6041,0,2,0x0414U) ||
+       esp_timer_get_time()-last>1600000)goto stop;
+    printf("D05_PLANNING_SNAPSHOT,actual_raw=0x%08" PRIX32 ",target_raw=0x%08" PRIX32 ",equal=%u,requested_mode=7\n",
+           actual,target,(unsigned)(actual==target));
+    printf("D05 profile remains locked. No enable, neutral-target write or physical approval.\n");
+
     if(!monitor(last+3000000,&preop,&relatched,last,&after)||
        !read_object(0x260E,0,2,&final_alarm)||!unchanged())goto stop;
     printf("AFTER_SILENCE,drive_rx=%u,relatched=%u,alarm=0x%04" PRIX32 "\n",after,(unsigned)relatched,final_alarm);
