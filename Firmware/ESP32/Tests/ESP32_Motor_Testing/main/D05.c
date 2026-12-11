@@ -18,6 +18,7 @@
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
 #include "canopen_ids.h"
+#include "motor_test_inhibited_session.h"
 
 #define MAX_STEPS 4U
 #define ALARM_BIT 0x0008U
@@ -198,12 +199,104 @@ static bool execute(const Step *s,unsigned n,bool recovery) {
     return ok;
 }
 
+
+/* D05 preparation runs on the known inhibited 04/0020 baseline. A mode
+ * request is not proof of actual drive mode; no target or enable is issued.
+ * The legacy functional sequence remains locked until separately qualified. */
+static void prep_result(const char *id,const char *result){
+    printf("RESULT,D05.%s,%s\n",id,result);
+}
+static bool prep_baseline(uint32_t mode){
+    return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,2)&&
+        prep_read_eq(0x6041,0,2,0x0414)&&prep_read_eq(0x6060,0,1,mode)&&
+        prep_read_eq(0x1016,1,4,0x007F07D0)&&prep_read_eq(0x1017,0,2,100)&&
+        prep_read_eq(0x1403,2,1,1);
+}
+static void prepare_d05(void){
+    printf("D05 preparation only, node %u. Existing D04N 04/0020, requested mode 7 expected.\n",(unsigned)NODE);
+    printf("Requires approved model-specific supply, secure unloaded fixture, brake, independent physical torque inhibition and emergency stop; no other CAN controller or drive.\n");
+    printf("Restores controller heartbeat (may clear alarm), requests mode 1 once, reads feedback/target/profile and rechecks baseline. No target, enable, NMT, SYNC, reset or save.\n");
+    printf("Type r then Enter only when prerequisites are verified.\n");
+    if(!test_confirm_run()){printf("D05 CANCELLED\n");return;}
+    can_twai_init(&prep_bus);
+    CanFrame hb={0},tx={0};
+    bool preop=false,relatched=false,mode_attempted=false;
+    unsigned received=0,sent=0,stage=0;
+    int64_t next=0,last=0;
+    uint32_t old_pos=0,old_target=0,pos=0,target=0,velocity=0,v=0;
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(0x04U)||
+       !prep_read_eq(0x260E,0,2,0x20)||!prep_unchanged()||
+       !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&hb)||
+       !prep_drain())goto finish;
+    prep_result("01_BASELINE","PASS");stage=1;
+    next=esp_timer_get_time();
+    for(unsigned i=0;i<30U;i++){
+        if(!prep_monitor(next,&preop,&relatched,last,&received)||relatched)goto finish;
+        int64_t now=esp_timer_get_time();
+        if(now-next>20000 || (i && now-last<75000))goto finish;
+        prep_trace("CONTROLLER_HB_TX_REQUEST",&hb);
+        if(can_backend_send(&prep_bus,&hb)!=CAN_BACKEND_OK)goto finish;
+        last=esp_timer_get_time();
+        prep_trace("CONTROLLER_HB_TX_DONE",&hb);
+        ++sent;next+=100000;
+    }
+    if(received<20U||!preop||!prep_read_eq(0x260E,0,2,0)||
+       !prep_baseline(7U)||!prep_read_object(0x6064,0,4,&old_pos)||
+       !prep_read_object(0x607A,0,4,&old_target))goto finish;
+    prep_result("02_RECOVERY","PASS");stage=2;
+    /* Existing 2-second watchdog stays active. All mode/config checks must
+     * finish inside the bounded alarm-free window; no second mode write. */
+    if(esp_timer_get_time()-last>500000||!prep_drain()||
+       !canopen_sdo_build_write_u8(NODE,0x6060,0,1U,&tx))goto finish;
+    mode_attempted=true;
+    if(!prep_exchange(&tx,0x6060,0,0,true,NULL)||
+       !prep_read_eq(0x6060,0,1,1U)||!prep_read_eq(0x260E,0,2,0U)||
+       !prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U))goto finish;
+    prep_result("03_REQUESTED_MODE_1","PASS");stage=3;
+    static const struct{uint16_t index;uint8_t width;} fields[]={
+        {0x6064,4},{0x607A,4},{0x606C,2},{0x6078,2},{0x6079,2},
+        {0x6081,4},{0x6083,4},{0x260A,2},{0x260B,2},{0x261D,2},
+        {0x2619,2},{0x261C,2},{0x261F,4}
+    };
+    for(unsigned i=0;i<sizeof fields/sizeof fields[0];i++){
+        if(esp_timer_get_time()-last>1000000||
+           !prep_read_object(fields[i].index,0,fields[i].width,&v))goto finish;
+        if(fields[i].index==0x6064)pos=v;
+        if(fields[i].index==0x607A)target=v;
+        if(fields[i].index==0x606C)velocity=v;
+    }
+    if(esp_timer_get_time()-last>1250000||
+       !prep_read_eq(0x260E,0,2,0U)||!prep_baseline(1U)||
+       esp_timer_get_time()-last>1600000)goto finish;
+    prep_result("04_PROFILE_SNAPSHOT","PASS");stage=4;
+    printf("D05_SNAPSHOT,old_pos=0x%08" PRIX32 ",old_target=0x%08" PRIX32 ",pos=0x%08" PRIX32 ",target=0x%08" PRIX32 ",velocity_raw=0x%08" PRIX32 "\n",old_pos,old_target,pos,target,velocity);
+    prep_result("05_TARGET_EQUALITY",pos==target?"PASS_RAW_EQUALITY_ONLY":"FAIL");
+    prep_result("06_ZERO_VELOCITY",velocity==0?"PASS_RAW_READBACK_ONLY":"FAIL");
+    prep_result("07_ACTUAL_MODE","BLOCKED_6061_UNVERIFIED");
+    prep_result("08_NEUTRAL_TARGET","BLOCKED_NOT_QUALIFIED");
+    prep_result("09_PHYSICAL_SAFETY","BLOCKED_PENDING_INDEPENDENT_APPROVAL");
+    printf("Requested mode 1 retained; no automatic restore. Controller heartbeat withdrawal may re-latch alarm.\n");
+finish:
+    if(stage<1)prep_result("01_BASELINE","FAIL_OR_BLOCKED");
+    if(stage<2)prep_result("02_RECOVERY","BLOCKED_OR_FAIL");
+    if(stage<3)prep_result("03_REQUESTED_MODE_1",mode_attempted?"UNVERIFIED":"BLOCKED");
+    if(stage<4)prep_result("04_PROFILE_SNAPSHOT","BLOCKED_OR_INCOMPLETE");
+    prep_result("10_ENABLE","BLOCKED");
+    prep_result("11_HOLD","BLOCKED");
+    prep_result("12_STOP","BLOCKED");
+    prep_result("13_DISABLE","BLOCKED");
+    prep_result("14_FAULT_HANDLING","BLOCKED");
+    if(can_backend_valid(&prep_bus))can_twai_print_status();
+    printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==4?"COMPLETE":"STOPPED",sent);
+}
+
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
     p=lab_profile;
     printf("\n===== D05: ENABLE / STOP / DISABLE =====\n");
     if (!valid_profile()) {
-        printf("D05 BLOCKED: review 2A profile; no CAN initialized or commands sent.\n"); return;
+        printf("Functional profile locked; running inhibited preparation only.\n");
+        prepare_d05(); return;
     }
     printf("One secured unloaded actuator, verified 1 Mbit/s, D01-D04 passed.\n");
     printf("Confirm independent stop, safe travel, brake, neutralized cached targets,\n");

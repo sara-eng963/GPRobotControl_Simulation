@@ -1,0 +1,119 @@
+#ifndef MOTOR_TEST_INHIBITED_SESSION_H
+#define MOTOR_TEST_INHIBITED_SESSION_H
+/* Shared inhibited 04/7F diagnostics. Not a motion supervisor. */
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <inttypes.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include "can_backend_twai.h"
+#include "canopen_sdo.h"
+#include "canopen_ids.h"
+#include "canopen_heartbeat.h"
+#define NODE TEST_NODE
+static CanBackend prep_bus={0};
+static void prep_trace(const char *event,const CanFrame *f) {
+    printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
+    for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
+    putchar('\n');
+}
+static bool prep_is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
+static bool prep_forbidden_frame(const CanFrame *f) {
+    if(f->id==canopen_heartbeat_id(NODE))
+        return f->dlc!=1 || (f->data[0]!=0x04 && f->data[0]!=0x7F);
+    for(unsigned i=0;i<4;i++)
+        if(f->id==0x180U+i*0x100U+NODE)return true;
+    return false;
+}
+static bool prep_drain(void) {
+    int64_t end=esp_timer_get_time()+10000;
+    for(;;){
+        CanFrame f={0}; CanBackendResult r=can_backend_receive(&prep_bus,&f);
+        if(r==CAN_BACKEND_WOULD_BLOCK)return true;
+        if(r!=CAN_BACKEND_OK || esp_timer_get_time()>=end)return false;
+        if(prep_is_sdo(&f)){prep_trace("ORPHAN_SDO",&f);return false;}
+        if(prep_forbidden_frame(&f)){prep_trace("UNEXPECTED_STATE",&f);return false;}
+    }
+}
+static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
+    if(!prep_drain())return false;
+    prep_trace("TX_REQUEST",tx);
+    if(can_backend_send(&prep_bus,tx)!=CAN_BACKEND_OK)return false;
+    prep_trace("TX_DONE_OBSERVED",tx);
+    int64_t end=esp_timer_get_time()+250000;
+    while(esp_timer_get_time()<end){
+        CanFrame rx={0}; CanopenSdoResponse p={0};
+        CanBackendResult r=can_backend_receive(&prep_bus,&rx);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK)return false;
+        if(prep_forbidden_frame(&rx)){prep_trace("UNEXPECTED_STATE",&rx);return false;}
+        if(!prep_is_sdo(&rx))continue;
+        prep_trace("RX_OBSERVED",&rx);
+        if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=sub)return false;
+        if(p.type==CANOPEN_SDO_RESPONSE_ABORT){printf("ABORT,0x%08" PRIX32 "\n",p.abort_code);return false;}
+        if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK;
+        if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)return false;
+        *value=p.value;
+        printf("READ,0x%04X,%u,%u,0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,(unsigned)width,*value);
+        return true;
+    }
+    printf("TIMEOUT,0x%04X,%u\n",(unsigned)idx,(unsigned)sub);
+    return false;
+}
+static bool prep_read_object(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value){
+    CanFrame f={0};
+    return canopen_sdo_build_read(NODE,idx,sub,&f)&&prep_exchange(&f,idx,sub,width,false,value);
+}
+static bool prep_observe_state(uint8_t expected){
+    int64_t end=esp_timer_get_time()+3500000;
+    unsigned consecutive=0,pdo_count=0;
+    while(esp_timer_get_time()<end){
+        CanFrame rx={0};CanopenHeartbeat h={0};
+        CanBackendResult r=can_backend_receive(&prep_bus,&rx);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK||prep_is_sdo(&rx))return false;
+        if(rx.id==canopen_heartbeat_id(NODE)){
+            prep_trace("HEARTBEAT",&rx);
+            if(!canopen_heartbeat_parse(&rx,&h)||h.node_id!=NODE||h.state==0)return false;
+            if(h.state==expected)++consecutive;else return false;
+        }
+        for(unsigned i=0;i<4;i++)if(rx.id==0x180U+i*0x100U+NODE)++pdo_count;
+    }
+    printf("STATE_EXPECTED,0x%02X,consecutive=%u,tpdo_seen=%u\n",(unsigned)expected,consecutive,pdo_count);
+    return consecutive>=3 && pdo_count==0;
+}
+static bool prep_read_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
+    uint32_t value=0;
+    return prep_read_object(idx,sub,width,&value)&&value==expected;
+}
+static bool prep_unchanged(void){
+    return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,2)&&
+        prep_read_eq(0x6041,0,2,0x0414)&&prep_read_eq(0x6060,0,1,7)&&
+        prep_read_eq(0x1016,1,4,0x007F07D0)&&prep_read_eq(0x1017,0,2,100)&&
+        prep_read_eq(0x1403,2,1,1);
+}
+static bool prep_monitor(int64_t end,bool *preop,bool *relatched,
+                    int64_t last_tx,unsigned *count){
+    while(esp_timer_get_time()<end){
+        CanFrame rx={0};
+        CanBackendResult r=can_backend_receive(&prep_bus,&rx);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK||prep_is_sdo(&rx)||prep_forbidden_frame(&rx)||
+           rx.id==canopen_heartbeat_id(127U))return false;
+        if(rx.id!=canopen_heartbeat_id(NODE))continue;
+        prep_trace("DRIVE_HEARTBEAT",&rx);
+        ++*count;
+        if(rx.data[0]==0x7FU)*preop=true;
+        else if(*preop){
+            if(!*relatched)
+                printf("ALARM_RETURN,elapsed_since_last_tx_us=%" PRId64 "\n",
+                       esp_timer_get_time()-last_tx);
+            *relatched=true;
+        }
+    }
+    return true;
+}
+
+#endif
