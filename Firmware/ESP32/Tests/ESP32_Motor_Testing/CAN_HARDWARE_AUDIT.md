@@ -151,3 +151,13 @@ M8025B J2 node 2, 1 Mbit/s, test source cbb4784cde753f5abb4ff11e8891a58385c63b15
 | 60FF:00 | 43FF600000000000 | 32 | 0 |
 
 606C expedited SDO is 16-bit whereas verified TPDO3 mapping is 606C0020 (32-bit). Example TPDO3 382#3B1E7A0800000000 and SDO velocity raw 1 are not simultaneous; signedness/scale and extension behavior at nonzero speed remain unqualified. 607A target zero while observed TPDO1 position 0x087A1E3B (142220859); do not assume zero is neutral or enable with stale target. Status 0414, alarm 0. Voltage raw 9966 is not an independent supply measurement and cannot clear the electrical safety gate. Acquisition PASS; engineering-unit scaling, writes to targets, PDO timers, 6061 and 2620 exceptions, malformed/abort handling and functional tests pending. No motion authorized. Next isolate read-only PDO communication timer probes, before NMT transitions or enable.
+
+## D03E — TPDO4 timer readback (2026-12-11)
+M8025B J2 node 2, 1 Mbit/s; test revision f66c70de2da893fe9f1c6e493c78ae898664fa02. Two independent read-only runs, each 3 valid uploads (status, alarm, timer), zero TEC/REC/bus errors/RX drops; status 0414, alarm 0. Exact DLC8 frames:
+
+| OD | Request 602 | Reply 582 | Width | Value |
+|---|---|---|---|---|
+| 1803:03 inhibit time | 4003180300000000 | 4B03180300000000 | 16 bits | 0 |
+| 1803:05 event timer | 4003180500000000 | 4B03180500000000 | 16 bits | 0 |
+
+Both timer objects readable. Zero event timer is consistent with no periodic idle TPDO4 in D04; exact response trigger remains unverified. No timer writes performed or recommended at this stage. TPDO1/3 observed approximately every 100 ms in both runs; no TPDO4 observed. No motion commands. Remaining read-only exceptions 6061 and 2620, malformed/abort handling, non-production PDO timers and functional qualification remain open. Next qualify NMT pre-operational and stop state transitions independently of motion, with explicit independent inhibition and no automatic restart.
