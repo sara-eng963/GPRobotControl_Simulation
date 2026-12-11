@@ -16,6 +16,7 @@ typedef struct {
     bool pending_feedback;
     bool fail_identity;
     bool fail_identity_transaction;
+    unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
     bool faulted_statusword;
     bool feedback_valid;
     unsigned poll_count;
@@ -153,6 +154,10 @@ static DriveOperationResult result(void *ctx)
         r.abort_code=0x06020000U;
         return r;
     }
+    if(f->operation==DRIVE_COMMISSION_READ_MODE_DISPLAY && f->operation_axis==1U && f->mode_display_case==1U){
+        r.status=DRIVE_OPERATION_TIMEOUT;
+        return r;
+    }
     r.status=DRIVE_OPERATION_COMPLETE;
     r.has_response=true;
     switch(f->operation) {
@@ -164,7 +169,8 @@ static DriveOperationResult result(void *ctx)
             r.is_read=true; r.data_size=4; r.value=0x007F07D0U;
             break;
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
-            r.is_read=true; r.data_size=1; r.value=7U;
+            r.is_read=true; r.data_size=(f->operation_axis==1U && f->mode_display_case==3U)?2U:1U;
+            r.value=(f->operation_axis==1U && f->mode_display_case==2U)?1U:7U;
             break;
         case DRIVE_COMMISSION_READ_STATUSWORD:
             r.is_read=true; r.data_size=2;
@@ -341,6 +347,23 @@ int main(void)
           boot.failed_axis==1 && fake.controlword_writes==0U && fake.commands==0U,
           "BOOT rejects a drive fault after authorization");
 
+    /* Hardware audit F11: node 2 mode-display failure must stop commissioning
+     * before any NMT Start, enable controlword or target cycle. */
+    const char *mode_cases[]={"6061 timeout","6061 wrong mode","6061 wrong width"};
+    for(unsigned c=1;c<=3;c++){
+        fake_init(&fake);
+        fake.mode_display_case=c;
+        state_boot_enter(&boot);
+        bool rejected=simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+            boot.error==BOOT_ERROR_MODE_VERIFICATION && boot.failed_axis==2 &&
+            !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U;
+        printf("MODE_AUDIT,%s,axis=%d,error=%d,controlwords=%u,targets=%u\n",
+               mode_cases[c-1],boot.failed_axis,(int)boot.error,fake.controlword_writes,fake.commands);
+        CHECK(rejected,mode_cases[c-1]);
+        CHECK(state_boot_step(&boot,&commissioning,&motion,1001U)==STATE_STEP_FAILED &&
+              fake.controlword_writes==0U && fake.commands==0U,
+              "Failed mode verification does not automatically restart BOOT");
+    }
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;
 }
