@@ -1,5 +1,5 @@
 # Select one test. D01-D06 continue to use their original sources only.
-set(TEST "D03")
+set(TEST "D01" CACHE STRING "ESP32 motor test (D01-D12)")
 if("${TEST}" MATCHES "^D(07|08|09|10|11|12)$")
     set(TEST_SRCS "${TEST}.c" "d2d_stream.c" "d2d_timed.c")
 elseif("${TEST}" MATCHES "^D0[1-6]$")
