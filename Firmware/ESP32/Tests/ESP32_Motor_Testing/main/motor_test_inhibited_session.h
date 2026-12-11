@@ -19,21 +19,45 @@ static bool prep_keepalive=false;
 static unsigned prep_keepalive_sent=0;
 static int64_t prep_next_hb=0,prep_last_drive=0,prep_session_end=0;
 static CanFrame prep_hb={0};
-static void prep_trace(const char *event,const CanFrame *f) {
-    printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",esp_timer_get_time(),event,(unsigned)f->id,(unsigned)f->dlc);
+static const char *prep_failure="none";
+static bool prep_fail(const char *reason){
+    if(prep_failure[0]=='n' && prep_failure[1]=='o' && prep_failure[2]=='n' && prep_failure[3]=='e')prep_failure=reason;
+    return false;
+}
+#define PREP_TRACE_CAP 1024U
+static struct { int64_t t; const char *event; CanFrame f; } prep_log[PREP_TRACE_CAP];
+static unsigned prep_log_n=0;
+static bool prep_log_overflow=false;
+static void prep_print_frame(int64_t t,const char *event,const CanFrame *f) {
+    printf("FRAME,%" PRId64 ",%s,0x%03X,%u,",t,event,(unsigned)f->id,(unsigned)f->dlc);
     for(unsigned i=0;i<f->dlc && i<8;++i) printf("%02X",(unsigned)f->data[i]);
     putchar('\n');
+}
+static void prep_trace(const char *event,const CanFrame *f){
+    int64_t t=esp_timer_get_time();
+    if(!prep_keepalive){prep_print_frame(t,event,f);return;}
+    if(prep_log_n>=PREP_TRACE_CAP){prep_log_overflow=true;return;}
+    prep_log[prep_log_n].t=t;
+    prep_log[prep_log_n].event=event;
+    prep_log[prep_log_n++].f=*f;
+}
+static inline void prep_flush(void){
+    for(unsigned i=0;i<prep_log_n;i++)
+        prep_print_frame(prep_log[i].t,prep_log[i].event,&prep_log[i].f);
+    printf("BUFFERED_TRACE,count=%u,overflow=%u\n",prep_log_n,(unsigned)prep_log_overflow);
 }
 /* Single-owner heartbeat service, active only for the bounded D05 session.
  * No retry, catch-up burst, or heartbeat restoration after a fault. */
 static inline bool prep_service(void){
     if(!prep_keepalive)return true;
     int64_t now=esp_timer_get_time();
-    if(now>=prep_session_end || !prep_last_drive ||
-       now-prep_last_drive>300000 || now-prep_next_hb>20000)return false;
+    if(prep_log_overflow)return prep_fail("TRACE_OVERFLOW");
+    if(now>=prep_session_end)return prep_fail("SESSION_DEADLINE");
+    if(!prep_last_drive||now-prep_last_drive>300000)return prep_fail("DRIVE_HEARTBEAT_STALE");
+    if(now-prep_next_hb>20000)return prep_fail("CONTROLLER_HEARTBEAT_LATE");
     if(now<prep_next_hb)return true;
     prep_trace("CONTROLLER_HB_TX_REQUEST",&prep_hb);
-    if(can_backend_send(&prep_bus,&prep_hb)!=CAN_BACKEND_OK)return false;
+    if(can_backend_send(&prep_bus,&prep_hb)!=CAN_BACKEND_OK)return prep_fail("HEARTBEAT_TX_FAILURE");
     prep_trace("CONTROLLER_HB_TX_DONE",&prep_hb);
     ++prep_keepalive_sent;
     prep_next_hb+=100000;
@@ -45,6 +69,7 @@ static bool prep_forbidden_frame(const CanFrame *f) {
     if(f->id==canopen_heartbeat_id(NODE)){
         if(f->dlc!=1 || (f->data[0]!=0x7F && (prep_require_preop || f->data[0]!=0x04)))return true;
         if(f->data[0]==0x7FU)prep_last_drive=esp_timer_get_time();
+        if(prep_keepalive)prep_trace("DRIVE_HEARTBEAT",f);
         return false;
     }
     if(prep_keepalive && f->id>=0x701U && f->id<=0x77FU)return true;
@@ -62,10 +87,25 @@ static bool prep_drain(void) {
         if(prep_forbidden_frame(&f)){prep_trace("UNEXPECTED_STATE",&f);return false;}
     }
 }
-static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
+/* Reserve time before the next heartbeat rather than starting a fresh SDO
+ * at the end of its period. Drain RX while waiting, no concurrent CAN sender.
+ * Existing 20 ms lateness, 300 ms freshness and 2 s drive watchdog unchanged. */
+static inline bool prep_before_sdo(void){
     if(!prep_drain()||!prep_service())return false;
+    if(!prep_keepalive)return true;
+    int64_t now=esp_timer_get_time();
+    if(prep_next_hb-now>35000)return true;
+    int64_t boundary=prep_next_hb;
+    while(esp_timer_get_time()<boundary){
+        if(!prep_drain()||!prep_service())return false;
+        vTaskDelay(1);
+    }
+    return prep_drain()&&prep_service();
+}
+static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
+    if(!prep_before_sdo())return false;
     prep_trace("TX_REQUEST",tx);
-    if(can_backend_send(&prep_bus,tx)!=CAN_BACKEND_OK)return false;
+    if(can_backend_send(&prep_bus,tx)!=CAN_BACKEND_OK)return prep_fail("SDO_TX_FAILURE");
     prep_trace("TX_DONE_OBSERVED",tx);
     int64_t end=esp_timer_get_time()+250000;
     while(esp_timer_get_time()<end){
@@ -81,11 +121,11 @@ static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t wi
         if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK;
         if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)return false;
         *value=p.value;
-        printf("READ,0x%04X,%u,%u,0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,(unsigned)width,*value);
+        if(!prep_keepalive)printf("READ,0x%04X,%u,%u,0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,(unsigned)width,*value);
         return true;
     }
     printf("TIMEOUT,0x%04X,%u\n",(unsigned)idx,(unsigned)sub);
-    return false;
+    return prep_fail("SDO_TIMEOUT");
 }
 static bool prep_read_object(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value){
     CanFrame f={0};
@@ -111,7 +151,12 @@ static bool prep_observe_state(uint8_t expected){
 }
 static bool prep_read_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     uint32_t value=0;
-    return prep_read_object(idx,sub,width,&value)&&value==expected;
+    if(!prep_read_object(idx,sub,width,&value))return false;
+    if(value!=expected){
+        printf("MISMATCH,0x%04X,%u,actual=0x%08" PRIX32 ",expected=0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,value,expected);
+        return prep_fail("READBACK_MISMATCH");
+    }
+    return true;
 }
 static inline bool prep_unchanged(void){
     return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,2)&&

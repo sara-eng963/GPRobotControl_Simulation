@@ -386,6 +386,8 @@ static void prepare_d05(void){
     printf("Final controlword 0000 read back. No physical torque-state claim. Maintain inhibition.\n");
 finish:
     prep_keepalive=false;
+    printf("D05_TERMINATION,stage=%u,reason=%s,last_drive_age_us=%" PRId64 ",hb_lateness_us=%" PRId64 "\n",stage,prep_failure,(int64_t)(prep_last_drive?esp_timer_get_time()-prep_last_drive:-1),(int64_t)(prep_next_hb?esp_timer_get_time()-prep_next_hb:0));
+    prep_flush();
     if(stage<1)prep_result("01_BASELINE","FAIL_OR_BLOCKED");
     if(stage<2)prep_result("02_RECOVERY","BLOCKED_OR_FAIL");
     if(stage<3)prep_result("03_REQUESTED_MODE_1",mode_attempted?"UNVERIFIED":"BLOCKED");
