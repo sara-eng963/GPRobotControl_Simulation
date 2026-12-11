@@ -409,8 +409,19 @@ finish:
     printf("D05 PREPARATION,%s,heartbeats_sent=%u; no enable authorized. Maintain independent inhibition.\n",stage==6?"INHIBITED_CHECKS_COMPLETE":"STOPPED",sent+prep_keepalive_sent);
 }
 
+/* The observed 0007 -> 0437 invalidates the inhibited transition
+ * assumption. Block both legacy paths until vendor behavior and independent
+ * physical safety are qualified. No heartbeat restoration on entry. */
+static const volatile bool d05_vendor_sequence_qualified=false;
+
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
+    if(!d05_vendor_sequence_qualified){
+        printf("D05 BLOCKED: unexpected 0007 -> 0437 observed on M8025B.\n");
+        printf("No CAN initialization, heartbeat or command transmission.\n");
+        printf("Maintain independent torque inhibition; verify physical safe state.\n");
+        return;
+    }
     p=lab_profile;
     printf("\n===== D05: ENABLE / STOP / DISABLE =====\n");
     if (!valid_profile() || !functional_sequence_qualified) {
