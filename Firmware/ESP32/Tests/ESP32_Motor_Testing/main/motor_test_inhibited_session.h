@@ -90,7 +90,7 @@ static bool prep_read_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expecte
     uint32_t value=0;
     return prep_read_object(idx,sub,width,&value)&&value==expected;
 }
-static bool prep_unchanged(void){
+static inline bool prep_unchanged(void){
     return prep_read_eq(0x2615,0,2,NODE)&&prep_read_eq(0x6040,0,2,2)&&
         prep_read_eq(0x6041,0,2,0x0414)&&prep_read_eq(0x6060,0,1,7)&&
         prep_read_eq(0x1016,1,4,0x007F07D0)&&prep_read_eq(0x1017,0,2,100)&&
