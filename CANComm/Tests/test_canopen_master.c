@@ -533,6 +533,49 @@ int main(void)
           fake.tx_count == tx_before_foreign,
           "Revoked permission blocks subsequent RPDO/SYNC traffic");
 
+    /* F06: replay observed silent stop and non-operational heartbeat values.
+     * Readiness and motion permission are separate contracts; explicit
+     * supervisor revocation is simulated here, not claimed to occur in poll. */
+    memset(&fake,0,sizeof fake);
+    config.heartbeat_timeout_ms=300U;
+    CHECK(canopen_master_init(&master,&config) &&
+          canopen_master_bind_runtime_owner(&master,fake_runtime_owner,&on_owner),
+          "F06 replay fixture initializes");
+    port=canopen_joint_drive_port_make(&master);
+    push_operational_nodes(&fake);
+    CHECK(canopen_master_poll(&master,1000U) && joint_drive_port_ready(&port,1000U),
+          "F06 initial operational readiness");
+    canopen_master_set_drive_permission(&master,true);
+    CHECK(!joint_drive_port_ready(&port,1301U),
+          "F06 silence beyond 300 ms denies readiness");
+    /* Model the supervisor revoking authorization, without assuming poll does it. */
+    canopen_master_set_drive_permission(&master,false);
+    const uint8_t replay[]={0x7FU,0x04U,0x00U,0x55U};
+    for(unsigned j=0;j<sizeof replay/sizeof replay[0];++j){
+        uint32_t now_ms=1400U+j*100U;
+        memset(&fake,0,sizeof fake);
+        push_operational_nodes(&fake);
+        CanFrame hb={.id=0x702U,.dlc=1U,.data={replay[j]}};
+        fake_push_rx(&fake,&hb);
+        bool polled=canopen_master_poll(&master,now_ms);
+        fake_clear_tx(&fake);
+        bool denied=!joint_drive_port_ready(&port,now_ms);
+        printf("NMT_AUDIT,0x%02X,ready=%u,permission=%u\n",
+               (unsigned)replay[j],(unsigned)!denied,(unsigned)master.drive_command_permission);
+        CHECK(polled && denied && !master.drive_command_permission &&
+              !canopen_master_send_target_cycle(&master,targets,6U) &&
+              !canopen_master_send_sync(&master) && fake.tx_count==0U,
+              "F06 non-operational or ambiguous heartbeat denies readiness; revoked output stays blocked");
+    }
+    memset(&fake,0,sizeof fake);
+    push_operational_nodes(&fake);
+    CHECK(canopen_master_poll(&master,1900U) && joint_drive_port_ready(&port,1900U),
+          "F06 fresh operational traffic restores readiness");
+    fake_clear_tx(&fake);
+    CHECK(!master.drive_command_permission &&
+          !canopen_master_send_target_cycle(&master,targets,6U) &&
+          !canopen_master_send_sync(&master) && fake.tx_count==0U,
+          "F06 restored communication does not re-grant revoked permission");
     printf(
         "\nTests failed: %d\n",
         failures
