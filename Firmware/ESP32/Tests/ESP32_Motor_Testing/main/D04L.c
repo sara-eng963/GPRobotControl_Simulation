@@ -139,13 +139,13 @@ void app_main(void){
     for(unsigned i=0;i<30U;i++){
         if(!monitor_until(next,false,last_tx,&received,&alarm))goto stop;
         int64_t now=esp_timer_get_time();
-        if(i && now-last_tx>130000){printf("HOST_SCHEDULE_OVERRUN\n");goto stop;}
+        if(now-next>20000 || (i && now-last_tx<75000)){printf("HOST_SCHEDULE_OVERRUN\n");goto stop;}
         trace("CONTROLLER_HB_TX_REQUEST",&tx);
         if(can_backend_send(&bus,&tx)!=CAN_BACKEND_OK)goto stop;
         last_tx=esp_timer_get_time();
         trace("CONTROLLER_HB_TX_DONE",&tx);
         ++sent;
-        next=last_tx+100000;
+        next+=100000;
     }
     printf("HEARTBEAT_TRAIN,tx=%u,drive_rx=%u\n",sent,received);
     if(received<20U)goto stop;
