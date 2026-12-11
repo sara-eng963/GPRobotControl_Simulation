@@ -2,6 +2,7 @@
 #include "../../ServoDrive/JointDrive/canopen_joint_drive_port.h"
 #include "../../ServoDrive/AvatarM/avatar_m_pdo.h"
 #include "../../ServoDrive/AvatarM/avatar_m_position.h"
+#include "../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <math.h>
@@ -532,6 +533,34 @@ int main(void)
           !canopen_master_send_sync(&master) &&
           fake.tx_count == tx_before_foreign,
           "Revoked permission blocks subsequent RPDO/SYNC traffic");
+
+    /* F01/F10 exact startup SDO frames; no writes while authorized. */
+    fake_clear_tx(&fake);
+    CHECK(canopen_master_begin_set_rpdo4_synchronous(&master,1U,500U) &&
+          fake.tx_count==1U && fake.tx[0].id==0x602U && fake.tx[0].dlc==8U &&
+          memcmp(fake.tx[0].data,(uint8_t[]){0x2F,0x03,0x14,0x02,0x01,0,0,0},8)==0,
+          "Startup RPDO4 type 1 exact SDO download");
+    canopen_master_sdo_clear(&master);
+    static const uint16_t startup_indices[]={0x1017,0x1005,0x1403,0x1403,0x1603,0x1603,0x1803,0x1803,0x1A03,0x1A03,0x1A03};
+    static const uint8_t startup_subs[]={0,0,1,2,0,1,1,2,0,1,2};
+    for(unsigned check=0;check<sizeof startup_subs;check++){
+        fake_clear_tx(&fake);
+        CHECK(canopen_master_begin_read_startup_check(&master,1U,check,501U+check) &&
+              fake.tx_count==1U && fake.tx[0].id==0x602U && fake.tx[0].dlc==8U &&
+              fake.tx[0].data[0]==0x40U &&
+              fake.tx[0].data[1]==(uint8_t)startup_indices[check] &&
+              fake.tx[0].data[2]==(uint8_t)(startup_indices[check]>>8) &&
+              fake.tx[0].data[3]==startup_subs[check],
+              "Startup allowlisted read request matches audited OD");
+        canopen_master_sdo_clear(&master);
+    }
+    fake_clear_tx(&fake);
+    CHECK(!canopen_master_begin_read_startup_check(&master,1U,AVATAR_M_STARTUP_CHECK_COUNT,520U) &&
+          fake.tx_count==0U,"Reject out-of-range startup check");
+    canopen_master_set_drive_permission(&master,true);
+    CHECK(!canopen_master_begin_set_rpdo4_synchronous(&master,1U,521U) &&
+          fake.tx_count==0U,"Reject RPDO4 configuration while motion permission granted");
+    canopen_master_set_drive_permission(&master,false);
 
     /* F06: replay observed silent stop and non-operational heartbeat values.
      * Readiness and motion permission are separate contracts; explicit

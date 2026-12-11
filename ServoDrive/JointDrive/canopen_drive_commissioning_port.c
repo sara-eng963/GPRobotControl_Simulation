@@ -1,6 +1,7 @@
 #include "canopen_drive_commissioning_port.h"
 
 #include "../AvatarM/avatar_m_registers.h"
+#include "../AvatarM/avatar_m_commissioning_profile.h"
 
 static bool initialized(void *context)
 {
@@ -98,11 +99,29 @@ static bool begin_operation(void *context, DriveCommissionOperation operation,
             if (argument > UINT16_MAX) return false;
             return canopen_master_begin_write_controlword(
                 master, axis, (uint16_t)argument, now_ms);
+        case DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS:
+            return canopen_master_begin_set_rpdo4_synchronous(master, axis, now_ms);
+        case DRIVE_COMMISSION_READ_STARTUP_CHECK:
+            return canopen_master_begin_read_startup_check(master, axis, argument, now_ms);
         case DRIVE_COMMISSION_READ_ACTUAL_POSITION:
             return canopen_master_begin_read_actual_position(master, axis, now_ms);
         default:
             return false;
     }
+}
+
+static bool startup_requirement(void *context, size_t axis, unsigned check,
+                                uint8_t *width, uint32_t *expected)
+{
+    const CanopenMaster *master = context;
+    if (!configured(context) || !width || !expected) return false;
+    const AvatarMDrive *drive = canopen_master_drive(master, axis);
+    AvatarMStartupRequirement requirement;
+    if (!drive || !avatar_m_startup_requirement(drive->node_id, check, &requirement))
+        return false;
+    *width = requirement.width;
+    *expected = requirement.expected;
+    return true;
 }
 
 static DriveOperationResult operation_result(void *context)
@@ -152,6 +171,9 @@ DriveCommissioningPort canopen_drive_commissioning_port_make(CanopenMaster *mast
         .expected_product_code = AVATAR_M_EXPECTED_PRODUCT_CODE,
         .expected_heartbeat_consumer = CANOPEN_DRIVE_CONSUMER_VALUE,
         .expected_mode_display = AVATAR_M_MODE_INTERPOLATION,
+        .required_heartbeat_period_ms = AVATAR_M_REQUIRED_HEARTBEAT_MS,
+        .startup_check_count = AVATAR_M_STARTUP_CHECK_COUNT,
+        .startup_requirement = startup_requirement,
     };
     return port;
 }

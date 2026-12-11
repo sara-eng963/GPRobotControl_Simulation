@@ -6,6 +6,7 @@
 #include "../../CiA402/cia402.h"
 #include "../avatar_m_pdo.h"
 #include "../avatar_m_registers.h"
+#include "../avatar_m_commissioning_profile.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -457,6 +458,17 @@ static AvatarMNodeResult handle_sdo_read(
         );
     }
 
+    /* Model the commissioned synchronous PDO contract, not unverified
+     * asynchronous actuator behavior. Heartbeat is read dynamically below. */
+    for(unsigned check=AVATAR_M_STARTUP_SYNC;check<AVATAR_M_STARTUP_CHECK_COUNT;check++){
+        AvatarMStartupRequirement entry;
+        if(avatar_m_startup_requirement(node->node_id,check,&entry) &&
+           index==entry.index && subindex==entry.subindex){
+            if(entry.width==1U)return sdo_read_u8(node,index,subindex,(uint8_t)entry.expected,response);
+            return sdo_read_u32(node,index,subindex,entry.expected,response);
+        }
+    }
+
     if (index == AVATAR_M_OD_HEARTBEAT_CONSUMER_TIME && subindex == 1U)
         return sdo_read_u32(node, index, subindex,
                             node->heartbeat_consumer_value, response);
@@ -560,6 +572,14 @@ static AvatarMNodeResult handle_sdo_write(
             subindex,
             response
         );
+    }
+
+    if(index==CANOPEN_OD_RPDO4_COMMUNICATION &&
+       subindex==CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE &&
+       input->data[0]==SDO_WRITE_U8){
+        if(input->data[4]!=AVATAR_M_REQUIRED_RPDO4_TYPE)
+            return sdo_abort(node,index,subindex,0x06090030UL,response);
+        return sdo_write_ok(node,index,subindex,response);
     }
 
     if (index == AVATAR_M_OD_HEARTBEAT_CONSUMER_TIME &&

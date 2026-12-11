@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define BOOT_HEARTBEAT_PRODUCER_MS          100U
 #define BOOT_HEARTBEAT_TIMEOUT_MS           300U
 #define BOOT_PHASE_TIMEOUT_MS               3000U
 #define BOOT_CYCLIC_RESPONSE_TIMEOUT_MS     100U
@@ -30,6 +29,7 @@ static void boot_advance(
     boot->phase = next_phase;
     boot->axis_index = 0U;
     boot->identity_subindex = 1U;
+    boot->startup_check_index = 0U;
     boot->transaction_started = false;
     boot->stable_cycles = 0U;
     boot->phase_started_ms = now_ms;
@@ -352,7 +352,7 @@ StateStepResult state_boot_step(
             if (!boot->transaction_started)
             {
                 if (!drive_commissioning_port_begin(commissioning,
-                        DRIVE_COMMISSION_SET_HEARTBEAT_PERIOD, boot->axis_index, BOOT_HEARTBEAT_PRODUCER_MS, now_ms))
+                        DRIVE_COMMISSION_SET_HEARTBEAT_PERIOD, boot->axis_index, commissioning->required_heartbeat_period_ms, now_ms))
                 {
                     return boot_fail(
                         boot,
@@ -400,7 +400,7 @@ StateStepResult state_boot_step(
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
                 boot_advance(boot,
-                    verify ? BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE
+                    verify ? BOOT_PHASE_CONFIGURE_RPDO4
                            : BOOT_PHASE_VERIFY_HEARTBEAT_CONSUMER,
                     now_ms);
                 return STATE_STEP_RUNNING;
@@ -432,6 +432,51 @@ StateStepResult state_boot_step(
                 return boot_fail(boot, BOOT_ERROR_HEARTBEAT_CONFIGURATION,
                                  (int)boot->axis_index + 1);
             boot->axis_index++;
+            return STATE_STEP_RUNNING;
+        }
+
+        /* Configure only the confirmed volatile RPDO4 type. Do not rewrite
+         * PDO maps or save parameters: mismatched maps fail commissioning. */
+        case BOOT_PHASE_CONFIGURE_RPDO4:
+        case BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION:
+        {
+            const bool verify = boot->phase == BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION;
+            if (boot->axis_index >= JOINT_DRIVE_AXES) {
+                boot_advance(boot, verify ? BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE
+                                         : BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION, now_ms);
+                return STATE_STEP_RUNNING;
+            }
+            uint8_t width = 0U;
+            uint32_t expected = 0U;
+            if (verify && !commissioning->startup_requirement(commissioning->context,
+                    boot->axis_index, boot->startup_check_index, &width, &expected))
+                return boot_fail(boot, BOOT_ERROR_STARTUP_CONFIGURATION,
+                                 (int)boot->axis_index + 1);
+            if (!boot->transaction_started) {
+                if (!drive_commissioning_port_begin(commissioning,
+                        verify ? DRIVE_COMMISSION_READ_STARTUP_CHECK
+                               : DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS,
+                        boot->axis_index, verify ? boot->startup_check_index : 0U, now_ms))
+                    return boot_fail(boot, BOOT_ERROR_STARTUP_CONFIGURATION,
+                                     (int)boot->axis_index + 1);
+                boot->transaction_started = true;
+                return STATE_STEP_RUNNING;
+            }
+            uint32_t actual = 0U;
+            const BootSdoPollResult sdo = collect_sdo(boot, commissioning,
+                                                    verify, width, &actual);
+            if (sdo == BOOT_SDO_WAITING) return STATE_STEP_RUNNING;
+            if (sdo != BOOT_SDO_DONE || (verify && actual != expected)) {
+                printf("BOOT: startup configuration node=%u check=%u expected=0x%08lX actual=0x%08lX\n",
+                       (unsigned)boot->axis_index + 1U, (unsigned)boot->startup_check_index,
+                       (unsigned long)expected, (unsigned long)actual);
+                return boot_fail(boot, BOOT_ERROR_STARTUP_CONFIGURATION,
+                                 (int)boot->axis_index + 1);
+            }
+            if (!verify || ++boot->startup_check_index == commissioning->startup_check_count) {
+                boot->startup_check_index = 0U;
+                ++boot->axis_index;
+            }
             return STATE_STEP_RUNNING;
         }
 

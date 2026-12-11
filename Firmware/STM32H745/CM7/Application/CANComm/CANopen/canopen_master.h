@@ -112,7 +112,7 @@ bool canopen_master_send_sync(
 /*
  * Send one RPDO4 target to each axis, then one SYNC.
  *
- * This matches the AVATAR default RPDO4 transport type = 1:
+ * Requires the commissioned AVATAR RPDO4 transport type = 1:
  * the position cache is updated by RPDO4 and released after the next SYNC.
  */
 bool canopen_master_send_target_cycle(
@@ -213,6 +213,12 @@ bool canopen_master_begin_set_heartbeat_period(
 );
 
 /* AVATAR 0x1016:01: configure and verify heartbeat consumer (UINT32). */
+/* Allowlisted startup configuration transactions, no arbitrary OD writes. */
+bool canopen_master_begin_set_rpdo4_synchronous(
+    CanopenMaster *master, size_t node_index, uint32_t now_ms);
+bool canopen_master_begin_read_startup_check(
+    CanopenMaster *master, size_t node_index, unsigned check, uint32_t now_ms);
+
 bool canopen_master_begin_set_heartbeat_consumer(
     CanopenMaster *master,
     size_t node_index,

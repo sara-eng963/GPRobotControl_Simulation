@@ -11,6 +11,7 @@
 #include "canopen_heartbeat.h"
 #include "canopen_ids.h"
 #include "canopen_objects.h"
+#include "../../../../../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <stddef.h>
@@ -1134,6 +1135,38 @@ bool canopen_master_begin_set_heartbeat_period(
             false,
             now_ms
         );
+}
+
+bool canopen_master_begin_set_rpdo4_synchronous(
+    CanopenMaster *master, size_t node_index, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || !master ||
+        !master->initialized || node_index >= master->node_count ||
+        master->drive_command_permission)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_write_u8(master->drives[node_index].node_id,
+            CANOPEN_OD_RPDO4_COMMUNICATION, CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE,
+            AVATAR_M_REQUIRED_RPDO4_TYPE, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, CANOPEN_OD_RPDO4_COMMUNICATION,
+                     CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE, false, now_ms);
+}
+
+bool canopen_master_begin_read_startup_check(
+    CanopenMaster *master, size_t node_index, unsigned check, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || !master ||
+        !master->initialized || node_index >= master->node_count)
+        return false;
+    const uint8_t node = master->drives[node_index].node_id;
+    AvatarMStartupRequirement requirement;
+    CanFrame frame;
+    if (!avatar_m_startup_requirement(node, check, &requirement) ||
+        !canopen_sdo_build_read(node, requirement.index, requirement.subindex, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, requirement.index,
+                     requirement.subindex, true, now_ms);
 }
 
 bool canopen_master_begin_set_heartbeat_consumer(

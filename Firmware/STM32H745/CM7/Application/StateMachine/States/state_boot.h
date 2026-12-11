@@ -28,7 +28,9 @@ typedef enum
     BOOT_PHASE_VERIFY_CYCLIC_COMMUNICATION,
     BOOT_PHASE_VERIFY_SAFETY,
     BOOT_PHASE_COMPLETE,
-    BOOT_PHASE_FAILED
+    BOOT_PHASE_FAILED,
+    BOOT_PHASE_CONFIGURE_RPDO4,
+    BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION
 } BootPhase;
 
 typedef enum
@@ -51,7 +53,8 @@ typedef enum
     BOOT_ERROR_DRIVE_ENABLE,
     BOOT_ERROR_POSITION_FEEDBACK,
     BOOT_ERROR_CYCLIC_COMMUNICATION,
-    BOOT_ERROR_SAFETY
+    BOOT_ERROR_SAFETY,
+    BOOT_ERROR_STARTUP_CONFIGURATION
 } BootError;
 
 typedef enum
@@ -68,6 +71,7 @@ typedef struct
 
     uint8_t axis_index;
     uint8_t identity_subindex;
+    uint8_t startup_check_index;
     bool transaction_started;
 
     BootEnableStage enable_stage;
