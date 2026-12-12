@@ -12,6 +12,7 @@ typedef struct {
     uint32_t targets;
     DriveCommissionOperation last_operation;
     uint16_t returned_status;
+    uint32_t neutral[JOINT_DRIVE_AXES],axis;
 } Mock;
 static bool yes(void *ctx) { return ctx != NULL; }
 static void reset_runtime(void *ctx, uint32_t ms) {(void)ctx; (void)ms;}
@@ -24,6 +25,8 @@ static bool start_sdo(void *ctx, DriveCommissionOperation op,
     Mock *m = (Mock*)ctx;
     (void)axis; (void)arg; (void)now;
     m->last_operation = op;
+    m->axis=(uint32_t)axis;
+    if(op==DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET)m->neutral[axis]=arg;
     if (op == DRIVE_COMMISSION_WRITE_CONTROLWORD) ++m->writes;
     if (op == DRIVE_COMMISSION_READ_STATUSWORD) ++m->reads;
     return true;
@@ -34,10 +37,13 @@ static DriveOperationResult sdo_result(void *ctx)
     DriveOperationResult r = {0};
     r.status = DRIVE_OPERATION_COMPLETE;
     r.has_response = true;
-    r.is_read = m->last_operation == DRIVE_COMMISSION_READ_STATUSWORD;
+    r.is_read = m->last_operation == DRIVE_COMMISSION_READ_STATUSWORD ||
+                m->last_operation == DRIVE_COMMISSION_READ_ACTUAL_POSITION ||
+                m->last_operation == DRIVE_COMMISSION_READ_TARGET_POSITION;
     r.is_write_ok = !r.is_read;
-    r.data_size = r.is_read ? 2U : 0U;
-    r.value = m->returned_status;
+    r.data_size = m->last_operation==DRIVE_COMMISSION_READ_STATUSWORD?2U:r.is_read?4U:0U;
+    r.value = m->last_operation==DRIVE_COMMISSION_READ_STATUSWORD?m->returned_status:
+              m->last_operation==DRIVE_COMMISSION_READ_TARGET_POSITION?m->neutral[m->axis]:142952049U;
     return r;
 }
 static void sdo_clear(void *ctx) {(void)ctx;}
@@ -90,13 +96,19 @@ int main(void)
     /* Only a fresh external gate decision may advance BOOT. */
     b.drive_enable_authorized=true;
     assert(state_boot_step(&b,&c,&d,300U)==STATE_STEP_RUNNING);
-    assert(b.phase==BOOT_PHASE_ENABLE_DRIVES);
-    assert(state_boot_step(&b,&c,&d,302U)==STATE_STEP_RUNNING); /* read begin */
-    assert(state_boot_step(&b,&c,&d,304U)==STATE_STEP_RUNNING); /* read complete */
-    assert(state_boot_step(&b,&c,&d,306U)==STATE_STEP_RUNNING); /* write begin */
+    assert(b.phase==BOOT_PHASE_PREPARE_NEUTRAL_TARGETS);
+    uint32_t now=302U;
+    while(b.phase==BOOT_PHASE_PREPARE_NEUTRAL_TARGETS && now<1000U){
+        assert(state_boot_step(&b,&c,&d,now)==STATE_STEP_RUNNING);now+=2U;
+        assert(m.writes==0U);
+    }
+    assert(b.phase==BOOT_PHASE_ENABLE_DRIVES && b.neutral_targets_verified);
+    while(m.writes==0U && now<1200U){
+        assert(state_boot_step(&b,&c,&d,now)==STATE_STEP_RUNNING);now+=2U;
+    }
     assert(m.writes==1U);
     b.drive_enable_authorized=false;
-    assert(state_boot_step(&b,&c,&d,308U)==STATE_STEP_FAILED);
+    assert(state_boot_step(&b,&c,&d,now)==STATE_STEP_FAILED);
     assert(m.writes==1U && m.targets==0U);
     /* Directly entering the ENABLE phase with no auth must fail closed. */
     state_boot_enter(&b); b.phase=BOOT_PHASE_ENABLE_DRIVES;

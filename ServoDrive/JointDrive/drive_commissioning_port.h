@@ -38,7 +38,9 @@ typedef enum {
     DRIVE_COMMISSION_WRITE_CONTROLWORD,    /* argument: 16-bit controlword */
     DRIVE_COMMISSION_READ_ACTUAL_POSITION,
     DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS,
-    DRIVE_COMMISSION_READ_STARTUP_CHECK /* argument: profile check index */
+    DRIVE_COMMISSION_READ_STARTUP_CHECK, /* argument: profile check index */
+    DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET, /* argument: raw 6064 snapshot */
+    DRIVE_COMMISSION_READ_TARGET_POSITION
 } DriveCommissionOperation;
 
 typedef enum {

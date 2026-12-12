@@ -230,7 +230,8 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
      * Prevent a late 6040h acknowledgement from being reported as a
      * successful in-flight enable after permission was withdrawn. */
     if (!permitted && master->sdo.state == CANOPEN_MASTER_SDO_PENDING &&
-        !master->sdo.expects_read && master->sdo.index == 0x6040U)
+        !master->sdo.expects_read &&
+        (master->sdo.index == 0x6040U || master->sdo.index == 0x607AU))
     {
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
@@ -1305,6 +1306,33 @@ bool canopen_master_begin_read_statusword(
             true,
             now_ms
         );
+}
+
+/* BOOT-only neutral target initialization. Do not introduce a permission
+ * bypass for 607A: even a nominal hold target is actuation-capable. */
+bool canopen_master_begin_write_neutral_target(CanopenMaster *master, size_t node_index,
+                                                uint32_t raw_position, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || master == NULL ||
+        master->owner_check == NULL || !master->drive_command_permission ||
+        node_index >= master->node_count)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_write_u32(master->drives[node_index].node_id,
+                                    0x607AU, 0U, raw_position, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, 0x607AU, 0U, false, now_ms);
+}
+
+bool canopen_master_begin_read_target_position(CanopenMaster *master, size_t node_index,
+                                               uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || master == NULL || node_index >= master->node_count)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_read(master->drives[node_index].node_id, 0x607AU, 0U, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, 0x607AU, 0U, true, now_ms);
 }
 
 bool canopen_master_begin_read_actual_position(

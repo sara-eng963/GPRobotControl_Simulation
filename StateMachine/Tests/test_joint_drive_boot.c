@@ -30,6 +30,8 @@ typedef struct {
     unsigned transactions;
     unsigned commands;
     unsigned controlword_writes;
+    unsigned neutral_writes,neutral_reads,neutral_failure;
+    uint32_t actual_raw[JOINT_DRIVE_AXES],target_raw[JOINT_DRIVE_AXES];
     uint16_t statusword[JOINT_DRIVE_AXES];
     unsigned clears;
     uint32_t feedback_sequence[JOINT_DRIVE_AXES];
@@ -144,7 +146,10 @@ static bool begin(void *ctx,DriveCommissionOperation operation,
     f->operation_arg=arg;
     f->active_operation=true;
     ++f->transactions;
-    if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD) ++f->controlword_writes;
+    if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD){
+        ++f->controlword_writes;
+        if(f->neutral_reads!=JOINT_DRIVE_AXES)return false;
+    }
     return true;
 }
 static DriveOperationResult result(void *ctx)
@@ -239,7 +244,21 @@ static DriveOperationResult result(void *ctx)
             break;
         }
         case DRIVE_COMMISSION_READ_ACTUAL_POSITION:
-            r.is_read=true; r.data_size=4; r.value=0U;
+            r.is_read=true; r.data_size=4; r.value=f->actual_raw[f->operation_axis];
+            if(f->neutral_failure==4U&&f->operation_axis==1U&&f->neutral_reads>1U)r.value+=3U;
+            break;
+        case DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET:
+            if(f->controlword_writes||f->operation_arg!=f->actual_raw[f->operation_axis]||
+               (f->neutral_failure==1U&&f->operation_axis==1U)){
+                r.status=DRIVE_OPERATION_ABORT;break;
+            }
+            f->target_raw[f->operation_axis]=f->operation_arg;
+            ++f->neutral_writes;r.is_write_ok=true;break;
+        case DRIVE_COMMISSION_READ_TARGET_POSITION:
+            r.is_read=true;r.data_size=4;r.value=f->target_raw[f->operation_axis];
+            ++f->neutral_reads;
+            if(f->operation_axis==1U&&f->neutral_failure==2U)r.value^=1U;
+            if(f->operation_axis==1U&&f->neutral_failure==3U)r.data_size=2U;
             break;
         default:
             r.is_write_ok=true;
@@ -294,6 +313,9 @@ static void fake_init(FakeSystem *f)
     f->feedback_valid=true;
     for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis){
         f->statusword[axis]=0x0040U;
+        f->actual_raw[axis]=142952049U+(uint32_t)axis;
+        if(axis==2U)f->actual_raw[axis]=0xFFFF1234U;
+        f->target_raw[axis]=0U;
         f->heartbeat_period[axis]=1000U;
         f->rpdo4_type[axis]=255U;
     }
@@ -337,6 +359,9 @@ int main(void)
         status=state_boot_step(&boot,&commissioning,&motion,now++);
     CHECK(status==STATE_STEP_COMPLETE && boot.phase==BOOT_PHASE_COMPLETE,
           "BOOT completes full nonblocking six-axis commissioning");
+    CHECK(fake.neutral_writes==JOINT_DRIVE_AXES && fake.neutral_reads==JOINT_DRIVE_AXES &&
+          memcmp(fake.target_raw,fake.actual_raw,sizeof fake.target_raw)==0,
+          "BOOT primes all nonzero signed raw targets before enable");
     CHECK(fake.controlword_writes==18U,
           "BOOT performs three ordered enable transitions per axis");
     CHECK(fake.commands>=20U && fake.clears>=6U,
@@ -449,6 +474,18 @@ int main(void)
         CHECK(state_boot_step(&boot,&commissioning,&motion,1001U)==STATE_STEP_FAILED &&
               fake.controlword_writes==0U && fake.commands==0U,
               "Failed mode verification does not automatically restart BOOT");
+    }
+    for(unsigned failure=1;failure<=4;failure++){
+        fake_init(&fake);fake.neutral_failure=failure;
+        state_boot_enter(&boot);now=0U;status=STATE_STEP_RUNNING;
+        while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        boot.drive_enable_authorized=true;
+        while(now<2000U && status==STATE_STEP_RUNNING)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_NEUTRAL_TARGET &&
+              boot.failed_axis==2 && fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT rejects neutral write/readback/width/drift failure before enable");
     }
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;

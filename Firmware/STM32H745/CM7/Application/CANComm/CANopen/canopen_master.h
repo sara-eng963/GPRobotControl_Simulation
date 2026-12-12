@@ -244,6 +244,11 @@ bool canopen_master_begin_read_statusword(
     uint32_t now_ms
 );
 
+bool canopen_master_begin_write_neutral_target(CanopenMaster *master, size_t node_index,
+                                                uint32_t raw_position, uint32_t now_ms);
+bool canopen_master_begin_read_target_position(CanopenMaster *master, size_t node_index,
+                                               uint32_t now_ms);
+
 bool canopen_master_begin_read_actual_position(
     CanopenMaster *master,
     size_t node_index,

@@ -103,6 +103,10 @@ static bool begin_operation(void *context, DriveCommissionOperation operation,
             return canopen_master_begin_set_rpdo4_synchronous(master, axis, now_ms);
         case DRIVE_COMMISSION_READ_STARTUP_CHECK:
             return canopen_master_begin_read_startup_check(master, axis, argument, now_ms);
+        case DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET:
+            return canopen_master_begin_write_neutral_target(master, axis, argument, now_ms);
+        case DRIVE_COMMISSION_READ_TARGET_POSITION:
+            return canopen_master_begin_read_target_position(master, axis, now_ms);
         case DRIVE_COMMISSION_READ_ACTUAL_POSITION:
             return canopen_master_begin_read_actual_position(master, axis, now_ms);
         default:

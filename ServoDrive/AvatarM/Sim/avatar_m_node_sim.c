@@ -505,6 +505,9 @@ static AvatarMNodeResult handle_sdo_read(
         );
     }
 
+    if(index==AVATAR_M_OD_TARGET_POSITION && subindex==AVATAR_M_SUBINDEX_0)
+        return sdo_read_u32(node,index,subindex,(uint32_t)node->cached_target_position,response);
+
     if (
         index ==
             AVATAR_M_OD_POSITION_ACTUAL_VALUE &&
@@ -620,6 +623,20 @@ static AvatarMNodeResult handle_sdo_write(
             subindex,
             response
         );
+    }
+
+    /* Model only the neutral disabled-state SDO cache preparation used
+     * by BOOT; no motion or implicit SYNC. */
+    if(index==AVATAR_M_OD_TARGET_POSITION && subindex==AVATAR_M_SUBINDEX_0 &&
+       input->data[0]==SDO_WRITE_U32){
+        const uint16_t state=cia402_get_state(node->statusword);
+        const uint32_t raw=read_u32_le(&input->data[4]);
+        if((state!=CIA402_STATE_SWITCH_ON_DISABLED && state!=CIA402_STATE_READY_TO_SWITCH_ON &&
+            state!=CIA402_STATE_SWITCHED_ON) || raw!=(uint32_t)node->actual_position)
+            return sdo_abort(node,index,subindex,0x06090030UL,response);
+        memcpy(&node->cached_target_position,&raw,sizeof(raw));
+        node->cached_target_valid=true;
+        return sdo_write_ok(node,index,subindex,response);
     }
 
     if (

@@ -12,6 +12,22 @@
 #define BOOT_CYCLIC_RESPONSE_TIMEOUT_MS     100U
 #define BOOT_DRIVE_ENABLE_MAX_ATTEMPTS      20U
 #define BOOT_STABILITY_REQUIRED_CYCLES      20U
+/* Conservative raw encoder stability guard, not a calibrated physical limit. */
+#define BOOT_NEUTRAL_DRIFT_COUNTS            2LL
+
+static bool boot_near_raw(uint32_t raw, int32_t reference)
+{
+    int32_t position;
+    memcpy(&position, &raw, sizeof(position));
+    int64_t delta=(int64_t)position-(int64_t)reference;
+    return delta>=-BOOT_NEUTRAL_DRIFT_COUNTS && delta<=BOOT_NEUTRAL_DRIFT_COUNTS;
+}
+
+static bool boot_disabled_state(uint16_t state)
+{
+    return state==CIA402_STATE_SWITCH_ON_DISABLED ||
+           state==CIA402_STATE_READY_TO_SWITCH_ON || state==CIA402_STATE_SWITCHED_ON;
+}
 
 typedef enum
 {
@@ -695,15 +711,71 @@ StateStepResult state_boot_step(
                 return boot_fail(boot, BOOT_ERROR_HEARTBEAT_TIMEOUT, 0);
             if (!boot->drive_enable_authorized)
                 return STATE_STEP_RUNNING;
-            boot_advance(boot, BOOT_PHASE_ENABLE_DRIVES, now_ms);
-            boot->enable_stage = BOOT_ENABLE_READ_STATUS;
-            boot->drive_enable_attempts = 0U;
+            boot_advance(boot, BOOT_PHASE_PREPARE_NEUTRAL_TARGETS, now_ms);
+            boot->neutral_stage = 0U;
+            boot->neutral_targets_verified = false;
+            return STATE_STEP_RUNNING;
+        }
+
+        /* All axes must have a verified fresh neutral cache before ANY
+         * enable controlword. Authorization is required even for this write. */
+        case BOOT_PHASE_PREPARE_NEUTRAL_TARGETS:
+        {
+            if (!boot->drive_enable_authorized || !boot->preenable_status_checked)
+                return boot_fail(boot, BOOT_ERROR_SAFETY, 0);
+            if (!drive_commissioning_port_all_heartbeat_state(commissioning, DRIVE_NODE_OPERATIONAL))
+                return boot_fail(boot, BOOT_ERROR_HEARTBEAT_TIMEOUT, 0);
+            if (phase_timed_out(boot, now_ms))
+                return boot_fail(boot, BOOT_ERROR_NEUTRAL_TARGET, (int)boot->axis_index+1);
+            if (boot->axis_index >= JOINT_DRIVE_AXES) {
+                boot->neutral_targets_verified = true;
+                boot_advance(boot, BOOT_PHASE_ENABLE_DRIVES, now_ms);
+                boot->enable_stage = BOOT_ENABLE_READ_STATUS;
+                boot->drive_enable_attempts = 0U;
+                return STATE_STEP_RUNNING;
+            }
+            static const DriveCommissionOperation operations[]={
+                DRIVE_COMMISSION_READ_STATUSWORD, DRIVE_COMMISSION_READ_ACTUAL_POSITION,
+                DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET, DRIVE_COMMISSION_READ_TARGET_POSITION,
+                DRIVE_COMMISSION_READ_ACTUAL_POSITION, DRIVE_COMMISSION_READ_STATUSWORD
+            };
+            if (boot->neutral_stage >= sizeof(operations)/sizeof(operations[0]))
+                return boot_fail(boot, BOOT_ERROR_NEUTRAL_TARGET, (int)boot->axis_index+1);
+            const unsigned stage=boot->neutral_stage;
+            const bool write=stage==2U;
+            const bool status=stage==0U||stage==5U;
+            uint32_t expected=0U;
+            memcpy(&expected,&boot->hold_position[boot->axis_index],sizeof(expected));
+            if (!boot->transaction_started) {
+                if (!drive_commissioning_port_begin(commissioning, operations[stage],
+                        boot->axis_index, write?expected:0U, now_ms))
+                    return boot_fail(boot, BOOT_ERROR_NEUTRAL_TARGET, (int)boot->axis_index+1);
+                boot->transaction_started=true;
+                return STATE_STEP_RUNNING;
+            }
+            uint32_t raw=0U;
+            const BootSdoPollResult result=collect_sdo(boot,commissioning,!write,status?2U:4U,&raw);
+            if(result==BOOT_SDO_WAITING)return STATE_STEP_RUNNING;
+            if(result!=BOOT_SDO_DONE)
+                return boot_fail(boot, BOOT_ERROR_NEUTRAL_TARGET, (int)boot->axis_index+1);
+            if(status){
+                const uint16_t state=cia402_get_state((uint16_t)raw);
+                if(cia402_is_fault(state))return boot_fail(boot,BOOT_ERROR_DRIVE_FAULT,(int)boot->axis_index+1);
+                if(cia402_is_quick_stop(state))return boot_fail(boot,BOOT_ERROR_DRIVE_QUICK_STOP,(int)boot->axis_index+1);
+                if(!boot_disabled_state(state))return boot_fail(boot,BOOT_ERROR_DRIVE_STATE,(int)boot->axis_index+1);
+            }else if(stage==1U){
+                memcpy(&boot->hold_position[boot->axis_index],&raw,sizeof(raw));
+            }else if((stage==3U&&raw!=expected)||
+                     (stage==4U&&!boot_near_raw(raw,boot->hold_position[boot->axis_index]))) {
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+            }
+            if(++boot->neutral_stage==6U){boot->neutral_stage=0U;++boot->axis_index;}
             return STATE_STEP_RUNNING;
         }
 
         case BOOT_PHASE_ENABLE_DRIVES:
         {
-            if (!boot->drive_enable_authorized)
+            if (!boot->drive_enable_authorized || !boot->neutral_targets_verified)
                 return boot_fail(boot, BOOT_ERROR_SAFETY, 0);
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
@@ -784,6 +856,8 @@ StateStepResult state_boot_step(
 
                 if (drive_state == CIA402_STATE_OPERATION_ENABLED)
                 {
+                    if (boot->drive_enable_attempts == 0U)
+                        return boot_fail(boot, BOOT_ERROR_DRIVE_STATE, (int)boot->axis_index+1);
                     boot->axis_index++;
                     boot->drive_enable_attempts = 0U;
                     return STATE_STEP_RUNNING;
@@ -800,9 +874,26 @@ StateStepResult state_boot_step(
                     );
                 }
 
-                boot->enable_stage =
-                    BOOT_ENABLE_WRITE_CONTROLWORD;
+                boot->enable_stage = boot->drive_enable_attempts==0U ?
+                    BOOT_ENABLE_VERIFY_NEUTRAL_POSITION : BOOT_ENABLE_WRITE_CONTROLWORD;
 
+                return STATE_STEP_RUNNING;
+            }
+
+            if (boot->enable_stage == BOOT_ENABLE_VERIFY_NEUTRAL_POSITION) {
+                if (!boot->transaction_started) {
+                    if (!drive_commissioning_port_begin(commissioning,DRIVE_COMMISSION_READ_ACTUAL_POSITION,
+                            boot->axis_index,0U,now_ms))
+                        return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+                    boot->transaction_started=true;
+                    return STATE_STEP_RUNNING;
+                }
+                uint32_t raw=0U;
+                const BootSdoPollResult result=collect_sdo(boot,commissioning,true,4U,&raw);
+                if(result==BOOT_SDO_WAITING)return STATE_STEP_RUNNING;
+                if(result!=BOOT_SDO_DONE||!boot_near_raw(raw,boot->hold_position[boot->axis_index]))
+                    return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+                boot->enable_stage=BOOT_ENABLE_WRITE_CONTROLWORD;
                 return STATE_STEP_RUNNING;
             }
 
@@ -922,11 +1013,10 @@ StateStepResult state_boot_step(
                 );
             }
 
-            memcpy(
-                &boot->hold_position[boot->axis_index],
-                &raw_position,
-                sizeof(raw_position)
-            );
+            /* Do not replace the pre-enable cache with a newly observed
+             * position after enable; movement/drift is a commissioning fault. */
+            if (!boot_near_raw(raw_position,boot->hold_position[boot->axis_index]))
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
 
             boot->axis_index++;
             return STATE_STEP_RUNNING;
