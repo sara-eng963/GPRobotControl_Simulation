@@ -6,6 +6,7 @@
 #include "motor_test_inhibited_session.h"
 #include "canopen_nmt.h"
 #include "avatar_m_pdo.h"
+#include <string.h>
 
 typedef struct {
     const char *phase;
@@ -606,6 +607,49 @@ finish:
         first_boot,first_state,prep_failure?prep_failure:"NONE");
     return ok;
 }
+/* Pure codec qualification on ESP32. Never initialize or send on CAN. */
+static void codec_check(const char *label,bool pass,unsigned *good,unsigned *bad){
+    if(pass)++*good;else ++*bad;
+    printf("D05_CODEC,%s,%s\n",label,pass?"PASS":"FAIL");
+}
+static void codec_probe(void){
+    unsigned good=0,bad=0;
+    const int32_t positions[]={0,1,-1,INT32_MIN,INT32_MAX,142220847};
+    const uint8_t bytes[][4]={{0,0,0,0},{1,0,0,0},{255,255,255,255},{0,0,0,128},{255,255,255,127},{0x2F,0x1E,0x7A,0x08}};
+    for(unsigned i=0;i<sizeof positions/sizeof positions[0];++i){
+        CanFrame f={0};int32_t decoded=0;AvatarMFeedback fb={0};
+        bool made=avatar_m_build_rpdo4(NODE,positions[i],&f);
+        printf("D05_CODEC_VECTOR,position=%" PRId32 "\n",positions[i]);
+        codec_check("RPDO4_EXACT",made&&f.id==0x500U+NODE&&f.dlc==4U&&memcmp(f.data,bytes[i],4)==0,&good,&bad);
+        codec_check("RPDO4_ROUNDTRIP",made&&avatar_m_parse_rpdo4(NODE,&f,&decoded)&&decoded==positions[i],&good,&bad);
+        made=avatar_m_build_tpdo4(NODE,positions[i],0x0437U,&f);
+        codec_check("TPDO4_EXACT",made&&f.id==0x480U+NODE&&f.dlc==6U&&memcmp(f.data,bytes[i],4)==0&&f.data[4]==0x37U&&f.data[5]==0x04U,&good,&bad);
+        codec_check("TPDO4_ROUNDTRIP",made&&avatar_m_parse_tpdo4(NODE,&f,&fb)&&fb.actual_position==positions[i]&&fb.statusword==0x0437U,&good,&bad);
+    }
+    CanFrame f={0};AvatarMFeedback fb={0};int32_t decoded=0;
+    if(!avatar_m_build_rpdo4(NODE,0,&f)){codec_check("RPDO4_SETUP",false,&good,&bad);goto finish;}
+    for(unsigned len=0;len<=8;++len){
+        if(len==4)continue;
+        f.dlc=len;
+        printf("D05_CODEC_LENGTH,RPDO4,dlc=%u\n",len);
+        codec_check("RPDO4_REJECT_WRONG_DLC",!avatar_m_parse_rpdo4(NODE,&f,&decoded),&good,&bad);
+    }
+    f.dlc=4;f.id^=1U;
+    codec_check("RPDO4_REJECT_WRONG_ID",!avatar_m_parse_rpdo4(NODE,&f,&decoded),&good,&bad);
+    if(!avatar_m_build_tpdo4(NODE,0,0x0414U,&f)){codec_check("TPDO4_SETUP",false,&good,&bad);goto finish;}
+    for(unsigned len=0;len<=8;++len){
+        if(len==6)continue;
+        f.dlc=len;
+        printf("D05_CODEC_LENGTH,TPDO4,dlc=%u\n",len);
+        codec_check("TPDO4_REJECT_WRONG_DLC",!avatar_m_parse_tpdo4(NODE,&f,&fb),&good,&bad);
+    }
+    f.dlc=6;f.id^=1U;
+    codec_check("TPDO4_REJECT_WRONG_ID",!avatar_m_parse_tpdo4(NODE,&f,&fb),&good,&bad);
+    avatar_m_build_sync(&f);
+    codec_check("SYNC_EXACT",f.id==0x80U&&f.dlc==0U,&good,&bad);
+finish:
+    printf("D05_CODEC_END,pass=%u,fail=%u,physical_can_tx=0\n",good,bad);
+}
 static int choose_test(void){
     unsigned count=0;int first=0;
     fflush(stdout);
@@ -614,7 +658,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -648,11 +692,12 @@ void app_main(void){
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
     printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
-    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback.\n");
+    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN).\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     int choice=choose_test();
     if(!choice)return;
+    if(choice=='x'){codec_probe();return;}
     if(choice=='k'||choice=='a'||choice=='o'||choice=='g'||choice=='s'||choice=='m'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D05_RESET_BLOCKED: J2/node2 only.\n");return;}
         printf("D05-%c: NMT may change state or activate retained demands. Option o refreshes neutral cache before Start; g transmits one distinguishable RPDO4 marker in PRE-OP after neutral staging; s stages neutral, sends Stop, checks silence, transmits one marker, then recovers PRE-OP only after silence. m refreshes neutral cache and requests modes1/3/7 in PRE-OP only. No SYNC. ONLY with independently verified continuous physical torque inhibition that remains effective across the commanded transition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller. Emergency cutoff alone is not continuous inhibition. If unavailable CANCEL. Enter %c then Enter to confirm; anything else cancels.\n",choice,choice=='k'?'K':(choice=='a'?'A':(choice=='o'?'O':(choice=='g'?'G':(choice=='s'?'S':'M')))));
