@@ -55,6 +55,29 @@ typedef enum { SIM_OK, SIM_MISSING, SIM_DUPLICATE, SIM_BAD_STATUS,
 static bool sim_active;
 static SimCase sim_case;
 static int64_t sim_us;
+/* D08-J real-clock synthetic transport. Never initializes TWAI. */
+static bool sim_wall,sim_wall_fault,sim_wall_timer_error;
+static esp_timer_handle_t sim_wall_timer;
+static TaskHandle_t sim_wall_owner;
+static void sim_wall_wake(void *arg){(void)arg;xTaskNotifyGive(sim_wall_owner);}
+static int64_t sim_clock(void){if(sim_wall)sim_us=esp_timer_get_time();return sim_us;}
+static bool sim_wall_until(int64_t target){
+    while(sim_clock()<target){
+        int64_t left=target-sim_us;
+        (void)esp_timer_stop(sim_wall_timer);
+        if(esp_timer_start_once(sim_wall_timer,(uint64_t)left)!=ESP_OK){sim_wall_timer_error=true;return false;}
+        (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS((uint32_t)(left/1000)+20U)+1U);
+        (void)esp_timer_stop(sim_wall_timer);
+    }
+    return true;
+}
+static bool sim_tx_delay(int64_t duration,int64_t deadline){
+    int64_t end=sim_clock()+duration;
+    if(end>=deadline)return false;
+    if(sim_wall){if(!sim_wall_until(end))return false;}
+    else sim_us=end;
+    return sim_clock()<deadline;
+}
 static unsigned sim_tx_mask,sim_rx_mask,sim_syncs,sim_bad_sync,sim_rpdo;
 static D2dBusInfo sim_bus;
 static D2dRx sim_queue[16];
@@ -88,6 +111,7 @@ static bool sim_enqueue(const CanFrame *f,int64_t t){
 }
 static bool scheduler_pop(D2dRx *r){
     if(!sim_active)return d2d_pop(r);
+    (void)sim_clock();
     unsigned h=sim_next_motor_hb();
     if(h<D2D_MAX_NODES&&sim_motor_hb_due[h]<=sim_us&&
        (!sim_n||sim_motor_hb_due[h]<=sim_queue[0].us)){
@@ -106,29 +130,32 @@ static bool scheduler_pop(D2dRx *r){
 }
 static bool scheduler_wait(int64_t deadline){
     if(!sim_active)return d2d_wait(deadline);
-    if(sim_us>=deadline)return false;
+    if(sim_clock()>=deadline)return false;
     int64_t next=sim_n&&sim_queue[0].us<deadline?sim_queue[0].us:deadline;
     unsigned h=sim_next_motor_hb();
     if(h<D2D_MAX_NODES&&sim_motor_hb_due[h]<next)next=sim_motor_hb_due[h];
     if(next<sim_us)next=sim_us;
-    sim_us=next;return sim_us<deadline;
+    if(sim_wall){if(!sim_wall_until(next))return false;}
+    else sim_us=next;
+    return sim_clock()<deadline;
 }
 static bool scheduler_info(D2dBusInfo *out){
     if(!sim_active)return d2d_info(out);
     *out=sim_bus;return true;
 }
 static bool scheduler_ok(void){
-    return sim_active?sim_bus.drops==0U:d2d_transport_ok();
+    return sim_active?(sim_bus.drops==0U&&!sim_wall_timer_error):d2d_transport_ok();
 }
 static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
     if(!sim_active)return d2d_send(f,deadline,done);
+    (void)sim_clock();
     if(f->id==0x77FU&&f->dlc==1U&&f->data[0]==5U){
         if(!controller_hb_active)return false;
         ++sim_hb_attempts;
         if(sim_case==SIM_HB_TX_FAIL&&sim_hb_attempts==2U)return false;
         if(sim_case==SIM_HB_SLOW&&sim_hb_attempts==2U){sim_us=deadline;return false;}
-        if(sim_us+60>=deadline)return false;
-        sim_us+=60;*done=sim_us;++sim_hb_completed;return true;
+        if(!sim_tx_delay(60,deadline))return false;
+        *done=sim_us;++sim_hb_completed;return true;
     }
     if(sim_us+120>=deadline)return false;
     if(f->id==0x80U&&f->dlc==0U){
@@ -141,8 +168,9 @@ static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
                 if(d>sim_move_peak[i])sim_move_peak[i]=d;
             }
         }
+        if(!sim_tx_delay(60,deadline))return false;
         ++sim_syncs;sim_tx_mask=sim_rx_mask=0;
-        sim_us+=60;*done=sim_us;return true;
+        *done=sim_us;return true;
     }
     if(f->id<0x501U||f->id>=0x501U+p.count||f->dlc!=4U)return false;
     unsigned id=f->id-0x500U;
@@ -153,9 +181,10 @@ static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
         if(target_pos<900||target_pos>1100)return false;
         sim_staged_pos[id-1U]=target_pos;
     }else if(target_pos!=1000)return false;
+    if(!sim_tx_delay(120,deadline))return false;
     ++sim_rpdo;sim_tx_mask|=1U<<(id-1U);
-    sim_us+=120;*done=sim_us;
-    if(sim_case==SIM_MISSING&&id==3U)return true;
+    *done=sim_us;
+    if((sim_case==SIM_MISSING&&id==3U)||(sim_wall&&sim_wall_fault&&cycle==125U))return true;
     CanFrame feedback={0};
     uint16_t status=(sim_case==SIM_BAD_STATUS&&id==3U)?0x043FU:0x0437U;
     if(!avatar_m_build_tpdo4((uint8_t)id,sim_move_case()?sim_applied_pos[id-1U]:1000,status,&feedback))return false;
@@ -171,7 +200,7 @@ static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
 }
 
 static bool error(const char *why){if(!failed)reason=why;failed=true;return false;}
-static int64_t now(void){return sim_active?sim_us:esp_timer_get_time();}
+static int64_t now(void){return sim_active?sim_clock():esp_timer_get_time();}
 static int64_t absdiff(int32_t a,int32_t b){return llabs((long long)a-b);}
 static void stat(Stat *s,int64_t v){if(v<0)v=0;if(!s->n||v<s->min)s->min=v;if(!s->n||v>s->max)s->max=v;s->n++;s->sum+=v;uint64_t b=(uint64_t)v/bin_width;if(b>=HIST)b=HIST-1;s->bin[b]++;}
 static void stats(const char *label,unsigned id,const Stat *s){if(!s->n)return;uint32_t n=0,q50=(s->n+1)/2,q99=(s->n*99+99)/100;unsigned b50=0,b99=0;bool found=false;for(unsigned b=0;b<HIST;b++){n+=s->bin[b];if(!found&&n>=q50){b50=b;found=true;}if(n>=q99){b99=b;break;}}printf("STAT,%s,%u,%u,%" PRId64 ",%.2f,%u,%u,%" PRId64 "\n",label,id,(unsigned)s->n,s->min,(double)s->sum/s->n,(unsigned)((b50+1)*bin_width),(unsigned)((b99+1)*bin_width),s->max);}
@@ -452,6 +481,63 @@ void d2d_simulate_trajectory(void){
         {"mid_trajectory_partial_stage",SIM_MOVE_PARTIAL,"tx_failure_or_deadline",28,7,0,0}
     };
     simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),false);
+}
+
+/* Real ESP32 timer/task execution of the existing scheduler, one synthetic
+ * stationary axis, no CAN init. Model 120us RPDO TX, 100us feedback delay,
+ * 60us SYNC/HB TX; these are injected costs, not measured bus latency. */
+void d2d_realtime_dryrun(void){
+    unsigned passed=0;
+    sim_wall_owner=xTaskGetCurrentTaskHandle();
+    esp_timer_create_args_t cfg={.callback=sim_wall_wake,.name="d08_dryrun"};
+    if(esp_timer_create(&cfg,&sim_wall_timer)!=ESP_OK){
+        printf("D08_J_END,FAIL,reason=timer_create,physical_can_tx=0\n");return;
+    }
+    for(unsigned test=0;test<2U;++test){
+        sim_active=true;sim_wall=true;sim_wall_fault=test!=0U;
+        sim_wall_timer_error=false;hil_active=false;sim_case=SIM_HB_OK;
+        sim_us=esp_timer_get_time();
+        sim_n=sim_syncs=sim_bad_sync=sim_rpdo=sim_tx_mask=sim_rx_mask=0;
+        sim_hb_attempts=sim_hb_completed=controller_hb_sent=0;
+        controller_hb_active=true;controller_hb_due=sim_us+2000;
+        controller_hb_last=controller_hb_max_gap=0;
+        memset(&sim_bus,0,sizeof sim_bus);memset(&before,0,sizeof before);
+        memset(&p,0,sizeof p);p.count=1;p.cycles=250;p.period_us=2000;
+        p.release_jitter_us=250;p.feedback_timeout_us=4000;
+        D2dMotor *m=&p.motor[0];m->id=1;
+        m->heartbeat_timeout_us=350000;m->run_mask=0xFFFFU;m->run_status=0x0437U;
+        m->neutral_cmd=m->reference_feedback=1000;
+        m->lower_cmd=m->lower_feedback=900;m->upper_cmd=m->upper_feedback=1100;
+        m->neutral_tolerance_raw=m->tracking_tolerance_raw=8;
+        hb[0]=sim_us;fb_us[0]=0;previous_expected[0]=1000;peak_error[0]=0;
+        sim_motor_hb_due[0]=sim_us+CONTROLLER_HB_PERIOD_US;
+        failed=streaming=trace_overflow=cleanup=false;
+        reason="none";cycle=complete=frames=other_frames=emcy=0;
+        last_release=0;trace=NULL;trace_n=trace_cap=0;bin_width=10;
+        memset(&release_stat,0,sizeof release_stat);memset(&period_stat,0,sizeof period_stat);
+        memset(&cycle_stat,0,sizeof cycle_stat);memset(age_stat,0,sizeof age_stat);
+        memset(feedback_stat,0,sizeof feedback_stat);
+        /* Align heartbeat phase to the actual cycle start after setup. */
+        sim_us=esp_timer_get_time();controller_hb_due=sim_us+2000;
+        hb[0]=sim_us;sim_motor_hb_due[0]=sim_us+CONTROLLER_HB_PERIOD_US;
+        bool ok=run_cycles();
+        unsigned expected=test?124U:250U;
+        bool pass=(test?(!ok&&failed&&!strcmp(reason,"missing_tpdo_before_sync")):(ok&&!failed))&&
+            complete==expected&&sim_syncs==expected&&!sim_bad_sync&&
+            sim_rpdo==expected+(test?1U:0U)&&
+            controller_hb_sent==(test?3U:5U)&&
+            sim_hb_completed==controller_hb_sent&&controller_hb_max_gap<=102000&&
+            !sim_wall_timer_error;
+        controller_hb_active=false;sim_active=false;sim_wall=false;streaming=false;
+        printf("D08_J_CASE,%s,%s,completed=%u,rpdo=%u,sync=%u,hb=%u,invalid_sync=%u,reason=%s\n",
+            test?"missing_feedback":"nominal",pass?"PASS":"FAIL",complete,sim_rpdo,sim_syncs,controller_hb_sent,sim_bad_sync,reason);
+        stats("release_lateness",0,&release_stat);stats("cycle_to_sync",0,&cycle_stat);
+        stats("feedback_latency",1,&feedback_stat[0]);
+        if(pass)++passed;
+    }
+    (void)esp_timer_stop(sim_wall_timer);(void)esp_timer_delete(sim_wall_timer);
+    printf("D08_J_END,%s,passed=%u,total=2,physical_can_tx=0\n",passed==2U?"PASS":"FAIL",passed);
+    printf("Actual ESP32 clock and task/timer scheduling, synthetic frame latency and feedback only. No actuator qualification.\n");
 }
 
 /* D08-L/F/E: isolated two-ESP32 transport experiment only.
