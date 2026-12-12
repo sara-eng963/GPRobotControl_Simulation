@@ -38,7 +38,8 @@ J2 uses joint=2 and node=2. Every new test uses the same command with the select
 | D05 p | Profile retention across watchdog transitions | All nodes with verified matching mode1/control/status/heartbeat baseline; independent physical torque inhibition required |
 | D05 r | Profile restoration/readiness | Same guard as p; independent physical torque inhibition required |
 | D05 t | Controlword and cache characterization | Reviewed J2/node2 only; logical enable requests require continuous independently verified physical torque inhibition; no movement trigger. Other joints report discovery and readiness evidence for review |
-| D06 | Bounded position calibration | Six distinct source-controlled joint profiles; all locked pending physical prerequisites |
+| D06 c | Stationary encoder reference capture | All assigned joints; read-only with independent physical inhibition; 16 samples, raw electronic gear settings and cache; record external output angle/uncertainty |
+| D06 m | Bounded position calibration | Six distinct source-controlled joint profiles; all locked pending physical prerequisites |
 | D07/D08 | Single-axis PDO/SYNC tests | Per-joint profiles; all locked |
 | D09/D10 | Two-/three-/six-axis group tests | Reviewed group profile, independent group fixture; locked |
 | D11/D12 | Single-axis timing/trajectory tests | Per-joint profiles; all locked |
@@ -49,3 +50,5 @@ D04B–N preserve the existing tested order and prerequisites; D04J requests mod
 For every run record physical joint, motor nameplate/model, actual CAN node, supply measurement, test/subtest, shared SHA, local SHA, full console log and relevant physical observations. PASS means the specific test scope was achieved. Record FAIL for an observed violated criterion, BLOCKED for missing prerequisites, NOT RUN otherwise. Register-only PASS never qualifies physical torque removal, motion scaling or safety. For mismatches, stop; send the complete log and request an owner-reviewed code/profile change. Preserve historical test evidence. Update only the assigned joint audit/tab.
 
 Independent physical torque inhibition and an independently verified stop, secure unloaded fixture, appropriate brake/travel protection and correct supply are mandatory for all applicable tests. Keep inhibition through register-only tests even when logical enable is requested. Separate controlled physical tests require qualified procedures and limits. No test software is a safety-rated controller.
+
+D06 reference capture: command c, no application writes or heartbeat transmission. A second externally measured stationary pose is useful only if independently established by an approved physical positioning procedure; the test does not authorize repositioning or brake release. A single capture does not establish scale. The existing powered D06 path assumes no controller heartbeat is required; this conflicts with observed J2 watchdog behavior and must be redesigned/reviewed before motion authorization, not unlocked merely by filling a profile.
