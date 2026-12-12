@@ -27,6 +27,16 @@ static uint32_t cache_raw,position_raw,sync_setting,initial_mode,initial_type;
 static int32_t cache_signed;
 static struct {int64_t tx,rx;int32_t pos;uint16_t sw;} obs[5];
 static unsigned completed,requests;
+/* Store every guard read in RAM, not the active heartbeat path. */
+static struct {uint16_t idx;uint8_t sub,width;uint32_t expected,actual;unsigned step;} checks[160];
+static unsigned check_n;
+static bool check_overflow;
+static uint16_t last_idx;static uint8_t last_sub;
+static const char *stage="ENTRY";
+static unsigned mismatch_step;
+static uint16_t mismatch_idx;static uint8_t mismatch_sub;
+static uint32_t mismatch_expected,mismatch_actual;
+static bool mismatch_seen;
 static bool fail(const char *s){if(!strcmp(reason,"NONE"))reason=s;return false;}
 static int64_t now(void){return esp_timer_get_time();}
 static bool send_frame(const CanFrame *f){return can_backend_send(&bus,f)==CAN_BACKEND_OK||fail("TX_FAILED");}
@@ -72,6 +82,7 @@ static bool wait_ms(unsigned ms){
 }
 static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write){
     CanFrame f={0};CanopenSdoResponse p={0};
+    last_idx=idx;last_sub=sub;
     if(!drain())return false;
     if(write){
         /* Only requested mode and RPDO4 transmission type; no controlword. */
@@ -93,7 +104,17 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool
     return fail("SDO_TIMEOUT");
 }
 static bool rd(uint16_t i,uint8_t s,uint8_t w,uint32_t *v){return exchange(i,s,w,v,false);}
-static bool eq(uint16_t i,uint8_t s,uint8_t w,uint32_t e){uint32_t v=0;return rd(i,s,w,&v)&&(v==e||fail("REGISTER_MISMATCH"));}
+static bool eq(uint16_t i,uint8_t s,uint8_t w,uint32_t e){
+    uint32_t v=0;
+    if(!rd(i,s,w,&v))return false;
+    if(check_n>=sizeof checks/sizeof checks[0]){check_overflow=true;return fail("GUARD_TRACE_OVERFLOW");}
+    checks[check_n].idx=i;checks[check_n].sub=s;checks[check_n].width=w;
+    checks[check_n].expected=e;checks[check_n].actual=v;checks[check_n++].step=requests;
+    if(v==e)return true;
+    mismatch_seen=true;mismatch_idx=i;mismatch_sub=s;mismatch_step=requests;
+    mismatch_expected=e;mismatch_actual=v;
+    return fail("REGISTER_MISMATCH");
+}
 static bool wr(uint16_t i,uint8_t s,uint32_t v){return exchange(i,s,1,&v,true)&&eq(i,s,1,v);}
 static bool baseline(uint32_t alarm){
     return eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,0U)&&eq(0x6041,0,2,0x0434U)&&
@@ -114,10 +135,11 @@ static bool probe(void){
     if(!rd(0x6060,0,1,&initial_mode)||(initial_mode!=1U&&initial_mode!=7U)||
        !rd(0x1403,2,1,&initial_type)||(initial_type!=1U&&initial_type!=255U)||
        !rd(0x261C,0,2,&sync_setting))return fail("ENTRY_CONFIG");
-    allowed_a=4U;allowed_b=0x7FU;
+    stage="RECOVERY";allowed_a=4U;allowed_b=0x7FU;
     hb_on=true;next_hb=now();session_end=now()+12000000;
     if(!wait_ms(500)||state!=0x7FU)return fail("RECOVERY_NOT_OBSERVED");
     allowed_a=allowed_b=0x7FU;
+    stage="PREOP_CONFIGURATION";
     if(!baseline(0U)||!eq(0x1403,1,4,0x500U+NODE)||!eq(0x1603,0,1,1U)||
        !eq(0x1603,1,4,0x607A0020U)||!eq(0x1803,1,4,0x480U+NODE)||
        !eq(0x1803,2,1,255U)||!eq(0x1A03,0,1,2U)||
@@ -130,16 +152,19 @@ static bool probe(void){
     memcpy(&cache_signed,&cache_raw,4);int32_t actual;memcpy(&actual,&position_raw,4);
     if(!near_cache(actual))return fail("EXISTING_CACHE_NOT_NEAR_ACTUAL");
     /* No new setpoint value. No SYNC under any circumstances in this probe. */
+    stage="OPERATIONAL_ENTRY";
     if(!switch_state(CANOPEN_NMT_START,5U)||!baseline(0U)||
        !eq(0x607A,0,4,cache_raw)||!wait_ms(300))return false;
     for(unsigned i=0;i<5U;i++){
         CanFrame f={0};AvatarMFeedback fb={0};
+        stage="BEFORE_RPDO";
         if(!drain()||!eq(0x6040,0,2,0U)||!eq(0x6041,0,2,0x0434U)||
            !eq(0x260E,0,2,0U)||!eq(0x6081,0,4,0U)||
            !eq(0x607A,0,4,cache_raw)||!rd(0x6064,0,4,&position_raw))return false;
         memcpy(&actual,&position_raw,4);
         if(!near_cache(actual))return fail("POSITION_CHANGED");
         if(!drain()||!avatar_m_build_rpdo4(NODE,cache_signed,&f))return false;
+        stage="AWAIT_TPDO4";
         reply_count=0;reply_window=true;obs[i].tx=now();++requests;
         if(!send_frame(&f)||!wait_ms(100))return false;
         reply_window=false;
@@ -148,7 +173,9 @@ static bool probe(void){
         if(fb.statusword!=0x0434U||!near_cache(fb.actual_position))return fail("TPDO4_STATE_OR_POSITION");
         ++completed;
     }
+    stage="PREOP_RETURN";
     if(!baseline(0U)||!switch_state(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||!baseline(0U))return false;
+    stage="WATCHDOG_RETURN";
     hb_on=false;allowed_a=0x7FU;allowed_b=4U;
     if(!wait_ms(3500)||state!=4U)return fail("WATCHDOG_RETURN_NOT_OBSERVED");
     allowed_a=allowed_b=4U;
@@ -168,6 +195,10 @@ void app_main(void){
     can_twai_init(&bus);
     bool ok=can_backend_valid(&bus)&&probe();hb_on=false;reply_window=false;
     if(can_backend_valid(&bus))can_twai_print_status();
+    printf("D07_GUARD_COLUMNS,requests_sent,index,sub,width,expected_hex,actual_hex\n");
+    for(unsigned i=0;i<check_n;i++)printf("D07_GUARD,%u,%04X,%u,%u,%08" PRIX32 ",%08" PRIX32 "\n",checks[i].step,(unsigned)checks[i].idx,(unsigned)checks[i].sub,(unsigned)checks[i].width,checks[i].expected,checks[i].actual);
+    if(mismatch_seen)printf("D07_MISMATCH,stage=%s,requests_sent=%u,index=%04X,sub=%u,expected=%08" PRIX32 ",actual=%08" PRIX32 "\n",stage,mismatch_step,(unsigned)mismatch_idx,(unsigned)mismatch_sub,mismatch_expected,mismatch_actual);
+    printf("D07_DIAGNOSTIC,stage=%s,last_sdo=%04X:%u,guard_count=%u,overflow=%u\n",stage,(unsigned)last_idx,(unsigned)last_sub,check_n,(unsigned)check_overflow);
     printf("D07_CONFIG,joint=%u,node=%u,initial_mode=%" PRIu32 ",initial_rpdo_type=%" PRIu32 ",sync_setting_raw=%" PRIu32 ",cache=%08" PRIX32 "\n",
         (unsigned)TEST_JOINT,(unsigned)NODE,initial_mode,initial_type,sync_setting,cache_raw);
     for(unsigned i=0;i<completed;i++)printf("PDO4,%u,reply_latency_from_request_us=%" PRId64 ",position=%" PRId32 ",sw=%04X\n",i+1,obs[i].rx-obs[i].tx,obs[i].pos,(unsigned)obs[i].sw);
