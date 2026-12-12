@@ -126,8 +126,20 @@ static void dump(void){
     printf("LAB_ACCEPTANCE,PENDING physical observations, independent stop, cache recovery and plan-specific evidence\n");
 }
 void d2d_run(unsigned test){
-    test_no=test;p=lab_profiles[test-7];setvbuf(stdin,NULL,_IONBF,0);
+    test_no=test;setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
+    if(test==9U||test==10U){
+        p=lab_group_profiles[test-9U];
+        printf("Reviewed multi-actuator profile required.\n");
+    }else{
+        unsigned joint=TEST_JOINT,slot;
+        if(test==7U)slot=0U;else if(test==8U)slot=1U;
+        else if(test==11U)slot=2U;else if(test==12U)slot=3U;
+        else return;
+        printf("Physical joint J%u, selected node %u\n",joint,(unsigned)TEST_NODE);
+        if(joint<1U||joint>6U){printf("BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
+        p=lab_single_profiles[joint-1U][slot];
+    }
     if(!profile_ok()){printf("BLOCKED: complete reviewed lab profile and match selected TEST_NODE for single-axis tests. No CAN initialized or motion commands sent.\n");return;}
     bin_width=(p.period_us+HIST-2)/(HIST-1);if(!bin_width)bin_width=1;
     if(p.full_trace){trace_cap=TRACE_BUDGET/sizeof(Trace);uint64_t need=(uint64_t)p.cycles*(2*p.count+3)+512U;if(need>trace_cap){printf("BLOCKED: full trace exceeds RAM budget (estimate=%llu records, capacity=%u). Use shorter capture or summary-only D08/D10.\n",(unsigned long long)need,(unsigned)trace_cap);return;}trace=calloc(trace_cap,sizeof *trace);if(!trace){printf("BLOCKED: trace allocation failed.\n");return;}}
