@@ -1,8 +1,8 @@
 # J4 CAN hardware verification
 
-Initialized 2026-12-12. Actuator: ATAR M6030G947, nameplate rating reported 24 V; exact catalogue, serial, node ID, bitrate, terminal voltage, COM port and bench safeguards pending confirmation. Do not reuse J2 or unassigned Unit A results.
+Initialized 2026-12-12. Actuator: ATAR M6030G947, nameplate rating reported 24 V; exact catalogue, serial, node ID, bitrate, terminal voltage, bench safeguards pending confirmation; ESP32 COM3 confirmed. Do not reuse J2 or unassigned Unit A results.
 
-Authoritative firmware: hardware/esp32-bringup. Initial inspected revision: 70a6a17c9b9dd9c6797c219684e6bc4b3427cc4d. No firmware has been flashed or tested for J4 yet. Build only from authoritative revision; this branch records results only.
+Authoritative firmware: hardware/esp32-bringup. Initial inspected revision: 70a6a17c9b9dd9c6797c219684e6bc4b3427cc4d. D01 controller firmware flashed and run 2026-12-12; actuator communication not yet tested. Build only from authoritative revision; this branch records results only.
 
 Tracker: https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit#gid=404
 
@@ -10,7 +10,7 @@ Tracker: https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEF
 
 | Test | Objective / scope | Status | Evidence |
 |---|---|---|---|
-| D01 | Controller bring-up, application TX disabled | NOT RUN | — |
+| D01 | Controller bring-up, application TX disabled | PASS (controller only) | [2026-12-12 console excerpt](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/409d1f6951a73f984b44197c1638c6758e093e96/Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01.md) |
 | D02 | Read-only SDO, 111 position and 111 status reads | NOT RUN | — |
 | D03 | Runtime-selected OD and PDO snapshot | NOT RUN | — |
 | D04 | Passive heartbeat / feedback | NOT RUN | — |
@@ -25,7 +25,10 @@ Tracker: https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEF
 - CMake TEST_NODE defaults to 2; explicitly select confirmed node for D02 and D04B–N; verify individual test gates. D03/D04 runtime selection.
 - D05 explicitly restricted to M8025B node 2. Request Sara provide reviewed J4-compatible diagnostic without changing acceptance criteria. D06–D12 approval remains locked; no local modification or bypass.
 - Manual v1.6 p16 SDO response table says 600+n, examples p17 use 580+n; verify actual J4 frames. p18 speed example label and hex payload differ; verify units before motion. Brake variant p10 and startup modes p14 require confirmation.
-- No physical evidence yet. All tracker command checks initialized NOT RUN, including system-level checks retained for traceability but not attributable to standalone J4.
+- D01 controller evidence acquired; no actuator CAN evidence yet. All tracker command checks initialized NOT RUN, including system-level checks retained for traceability but not attributable to standalone J4.
 
 ## Evidence policy
 Append dated runs with exact tested commit, hardware setup, expected/observed results, raw CAN frames and decoded values, disposition, discrepancies, and corrective actions. Preserve failed runs. No motion until approved supply, fixture, brake, independent stop, limits and all prerequisites are established.
+
+## D01 — 2026-12-12
+PASS controller only. Reported checkout 70a6a17c9b9dd9c6797c219684e6bc4b3427cc4d; ESP-IDF v6.1.1, ESP32-D0WD-V3 rev 3.1, COM3, ELF prefix a8a52212b. Expected and observed: backend ready, configured 1 Mbit/s, TX21 RX22, state 0, TEC/REC/bus errors/RX drops all 0, TX not blocked, application TX disabled. Flash hashes verified. BOYA generic driver and 4 MB physical/2 MB configured flash warnings did not prevent execution; no shared config changes made. No application CAN frames, motor communication, or full C01.01 acceptance established. [Evidence](https://github.com/sara-eng963/GPRobotControl_Simulation/blob/409d1f6951a73f984b44197c1638c6758e093e96/Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01.md). Next: confirm actual J4 node/bitrate, initial snapshot and bench prerequisites before D02.
