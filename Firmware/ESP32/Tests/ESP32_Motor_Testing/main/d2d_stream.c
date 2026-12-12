@@ -59,8 +59,8 @@ static unsigned sim_tx_mask,sim_rx_mask,sim_syncs,sim_bad_sync,sim_rpdo;
 static D2dBusInfo sim_bus;
 static D2dRx sim_queue[16];
 static unsigned sim_n;
-/* Prospective controller heartbeat service: only the virtual test may
- * activate it until real actuator startup/recovery has been qualified. */
+/* Controller heartbeat service: virtual or isolated synthetic-peer tests only.
+ * Real actuator startup/recovery remains unqualified. */
 #define CONTROLLER_HB_PERIOD_US 100000LL
 #define CONTROLLER_HB_BUDGET_US 2000LL
 static bool controller_hb_active;
@@ -537,16 +537,20 @@ void d2d_hil_controller(bool fault){
     /* Listen briefly so the peer can finish an already queued heartbeat.
      * Never issue any further commands after success or a fault. */
     int64_t tail=now()+15000LL;
+    bool tail_bad=false;
     while(now()<tail&&d2d_transport_ok()){
         D2dRx r;
         while(d2d_pop(&r)){
-            if(r.frame.id==0x80U)error("hil_tail_foreign_sync");
+            const CanFrame *f=&r.frame;
+            bool known_hb=f->id>=0x700U+HIL_FIRST&&f->id<0x700U+HIL_FIRST+HIL_COUNT&&
+                f->dlc==1U&&f->data[0]==5U;
+            if(!known_hb)tail_bad=true;
         }
         (void)d2d_wait(tail);
     }
     bool pass=fault?(!ok&&failed&&complete==HIL_FAULT_CYCLE-1U&&
         !strcmp(reason,"missing_tpdo_before_sync")):(ok&&!failed&&complete==HIL_CYCLES);
-    if(controller_hb_sent<2U||controller_hb_max_gap>102000LL)pass=false;
+    if(tail_bad||controller_hb_sent!=(fault?3U:5U)||controller_hb_max_gap>102000LL)pass=false;
     hil_summary_bus("controller",&pass);
     stats("release_lateness",0,&release_stat);
     stats("cycle_to_sync",0,&cycle_stat);
@@ -656,7 +660,7 @@ void d2d_hil_peer(void){
         if(!d2d_transport_ok()){ok=false;why="peer_transport";break;}
     }
     unsigned expected=fault?HIL_FAULT_CYCLE-1U:HIL_CYCLES;
-    bool pass=ok&&hello&&started&&syncs==expected&&!invalid&&hb_rx>=2U&&max_hb_gap<=102000LL;
+    bool pass=ok&&hello&&started&&syncs==expected&&!invalid&&hb_rx==(fault?3U:5U)&&max_hb_gap<=102000LL;
     if(fault){
         if(rpdos!=expected*HIL_COUNT+HIL_COUNT||replies!=rpdos-1U||
            suppressed!=1U||mask!=((1U<<HIL_COUNT)-1U))pass=false;
