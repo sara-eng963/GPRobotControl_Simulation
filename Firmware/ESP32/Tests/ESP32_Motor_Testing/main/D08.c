@@ -753,6 +753,24 @@ static D2dBusInfo u_bus;
 /* D08-W: separate low-speed mode3 bench experiment, not a production
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
+static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop;
+#define W_MANUAL_RPM 100
+#define W_MANUAL_MS 5000U
+static bool w_stop(void){return __atomic_load_n(&w_stop_requested,__ATOMIC_ACQUIRE);}
+static void w_console_stop(void *arg){
+    (void)arg;
+    while(!__atomic_load_n(&w_console_done,__ATOMIC_ACQUIRE)){
+        int c=getchar();
+        if(c=='0'){
+            __atomic_store_n(&w_stop_requested,true,__ATOMIC_RELEASE);
+            break;
+        }
+        if(c==EOF)clearerr(stdin);
+        vTaskDelay(1);
+    }
+    vTaskDelete(NULL);
+}
+static int32_t w_speed_limit(void){return w_manual?1500:500;}
 static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
 static uint32_t w_sync_entry,w_sync_final;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
@@ -767,7 +785,7 @@ static int32_t w_peak_pos,w_peak_neg;
 static struct {
     int64_t t,pdo_t;unsigned stage;int32_t target,speed;
     uint32_t position,pdo_position,pdo_speed,cw,sw,current,voltage,target_read,alarm;
-} w_log[320];
+} w_log[512];
 static int32_t w_signed16(uint32_t v){
     int32_t n=(int32_t)(v&0xFFFFU);return n>=32768?n-65536:n;
 }
@@ -840,9 +858,10 @@ static bool u_observe(const D2dRx *r){
         if(early)++u_early_pdo3;
         uint32_t v=u_le32(&f->data[4]);
         if(w_live){
-            int32_t speed=w_signed16(v);
-            if((v>>16)!=0U&&(v>>16)!=0xFFFFU)return reject(f,"W_TPDO3_EXTENSION");
-            if(speed>500||speed< -500)return reject(f,"W_TPDO3_SPEED_LIMIT");
+            /* J2 physical W result: signed32 whole RPM, not SDO tenths. */
+            int32_t speed=0;memcpy(&speed,&v,4);
+            int32_t limit=w_speed_limit()/10;
+            if(speed>limit||speed< -limit)return reject(f,"W_TPDO3_SPEED_LIMIT");
             w_pdo_pos=u_le32(f->data);w_pdo_speed=v;w_pdo_time=r->us;++w_pdo3;
             return true;
         }
@@ -1207,8 +1226,10 @@ static void u_test(void){
  * cutoff are mandatory; software monitors are not safety-rated limits.
  * No new nonzero command after any error. */
 static bool w_command(uint16_t cw,int32_t target){
-    bool allowed=(cw==0x000FU&&(target==0||target==30||target== -30))||
-                 ((cw==0x010FU||cw==2U)&&target==0);
+    bool allowed=(cw==0x000FU&&(target==0||
+         (w_manual?target==W_MANUAL_RPM:(target==30||target== -30))))||
+         ((cw==0x010FU||cw==2U)&&target==0);
+    if(w_manual&&target!=0&&w_stop())return fail("W_STOP_BEFORE_TX");
     if(!w_mode||!w_live||u_phase!=U_OP||!allowed||
        !u_drain()||!u_fresh()||!u_clean())return fail("W_COMMAND_GUARD");
     uint32_t raw=(uint32_t)target;
@@ -1228,7 +1249,7 @@ static bool w_sample(bool *zero,bool *reached){
     if(!u_read(0x606C,0,2,&speed))return false;
     int64_t sampled=now();
     int32_t rpm10=w_signed16(speed);
-    if(rpm10>500||rpm10< -500){bad_value=speed;return fail("W_SPEED_LIMIT");}
+    if(rpm10>w_speed_limit()||rpm10< -w_speed_limit()){bad_value=speed;return fail("W_SPEED_LIMIT");}
     if(!u_read(0x6041,0,2,&sw)||
        !u_read(0x6040,0,2,&cw)||!u_read(0x260E,0,2,&alarm)||
        !u_read(0x60FF,0,4,&target)||!u_read(0x6064,0,4,&position)||
@@ -1242,15 +1263,15 @@ static bool w_sample(bool *zero,bool *reached){
     if(rpm10>w_peak_pos)w_peak_pos=rpm10;
     if(rpm10<w_peak_neg)w_peak_neg=rpm10;
     if(alarm||cur>4000U||voltage*10U<324U*327U||voltage*10U>396U*327U||
-       rpm10>500||rpm10< -500||target!=(uint32_t)w_target||cw!=w_cw||
+       rpm10>w_speed_limit()||rpm10< -w_speed_limit()||target!=(uint32_t)w_target||cw!=w_cw||
        (w_cw==2U?!u_status_ok(sw):!w_sw_ok(sw)))
         return fail("W_REGISTER_GUARD");
     if((w_target>0&&rpm10< -10)||(w_target<0&&rpm10>10))
         return fail("W_DIRECTION");
     if(w_cw!=2U)w_enabled=true;
     *zero=rpm10>= -10&&rpm10<=10;
-    *reached=w_target>0?(rpm10>=270&&rpm10<=330):
-        w_target<0?(rpm10>= -330&&rpm10<= -270):*zero;
+    *reached=w_target>0?(rpm10>=w_target*9&&rpm10<=w_target*11):
+        w_target<0?(rpm10>=w_target*11&&rpm10<=w_target*9):*zero;
     return u_fresh()&&u_clean();
 }
 static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duration_ms){
@@ -1263,23 +1284,39 @@ static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duratio
      * in one absolute segment budget. No serial output while energized. */
     if(!u_wait(start+30000LL))return false;
     while(now()+85000LL<end){
+        if(w_manual&&target!=0&&w_stop())break;
         bool zero=false,reached=false;
         if(!w_sample(&zero,&reached))return false;
         if(target==0)consecutive=zero?consecutive+1U:0U;
         else if(reached)attained=true;
-        int64_t next=now()+10000LL;
+        if(w_manual&&target!=0&&w_stop())break;
+        int64_t next=now()+(w_manual?25000LL:10000LL);
         if(next<end&&!u_wait(next))return false;
     }
     if(target==0&&consecutive<3U)return fail("W_ZERO_NOT_CONFIRMED");
+    if(w_manual&&target!=0){
+        w_timeout_stop=!w_stop();
+        /* A user stop before reaching speed is a normal stop request,
+         * not evidence of achieved speed. Always continue to zero demand. */
+        return true;
+    }
     if(target!=0&&!attained)return fail("W_SPEED_NOT_REACHED");
     return true;
 }
 static bool w_run(void){
     if(!u_prepare())return false;
+    if(w_manual&&w_stop())return fail("W_STOP_BEFORE_ENABLE");
     w_live=true;w_end=now()+1000000LL;
     /* Enable at zero first. Positive/reverse demand allowed only after
      * verified CW, SW, alarm, measured zero speed and target readback. */
-    if(!w_segment(1U,0x000FU,0,500U)||
+    if(w_manual){
+        if(!w_segment(1U,0x000FU,0,500U))return false;
+        if(!w_stop()&&!w_segment(2U,0x000FU,W_MANUAL_RPM,W_MANUAL_MS))return false;
+        /* No disputed halt command. Verified zero-speed command first;
+         * allow 1.8 s for the nominal 100 rpm/s ramp and zero samples. */
+        if(!w_segment(3U,0x000FU,0,1800U)||!w_segment(7U,2U,0,600U))
+            return false;
+    }else if(!w_segment(1U,0x000FU,0,500U)||
        !w_segment(2U,0x000FU,30,800U)||
        !w_segment(3U,0x000FU,0,800U)||
        !w_segment(4U,0x000FU,-30,800U)||
@@ -1295,7 +1332,11 @@ static bool w_run(void){
 static void w_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_W_END,STOPPED,reason=INIT\n");return;}
-    bool ok=u_clean()&&w_run();
+    bool ok=true;
+    if(w_manual&&xTaskCreate(w_console_stop,"w_stop",3072,NULL,2,NULL)!=pdPASS)
+        ok=fail("W_CONSOLE_TASK");
+    if(ok)ok=u_clean()&&w_run();
+    __atomic_store_n(&w_console_done,true,__ATOMIC_RELEASE);
     if(!ok)fail("W_STOPPED");
     /* One best-effort non-enable zero-demand RPDO3 on a failed active
      * experiment, only if transport still healthy. No retry or recovery.
@@ -1317,6 +1358,8 @@ static void w_test(void){
     printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
         (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
     printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
+    printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u\n",
+        (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop);
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -1348,11 +1391,12 @@ void app_main(void){
     if(c=='m'){d2d_run(8);return;}
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W only with all safeguards, otherwise cancel. Warm start supported only from verified stationary known state; no forced reset.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 5 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count!=1U||first!='W'){printf("D08_W_CANCELLED\n");return;}
+        if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
+        w_manual=first=='s';
         w_test();return;
     }
     if(c=='u'){
