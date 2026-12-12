@@ -64,6 +64,7 @@ static unsigned sim_n;
 #define CONTROLLER_HB_PERIOD_US 100000LL
 #define CONTROLLER_HB_BUDGET_US 2000LL
 static bool controller_hb_active;
+static bool hil_active;
 static int64_t controller_hb_due,controller_hb_last,controller_hb_max_gap;
 static unsigned controller_hb_sent,sim_hb_attempts,sim_hb_completed;
 static int64_t sim_motor_hb_due[D2D_MAX_NODES];
@@ -213,7 +214,7 @@ static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!scheduler_se
  * heartbeat delivery is overdue or its completion is uncertain. */
 static bool controller_heartbeat_service(int64_t cycle_end){
     if(!controller_hb_active)return true;
-    if(!sim_active)return error("heartbeat_hardware_not_reviewed");
+    if(!sim_active&&!hil_active)return error("heartbeat_hardware_not_reviewed");
     int64_t t=now();
     if(t<controller_hb_due)return true;
     int64_t deadline=controller_hb_due+CONTROLLER_HB_BUDGET_US;
@@ -239,7 +240,7 @@ static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f
     if(f->id==canopen_heartbeat_id(m->id)){if(f->dlc!=1||f->data[0]!=5)return error("heartbeat_state");hb[i]=r->us;return true;}
     if(f->id==0x80U+m->id){emcy++;return error("emergency_frame");}
     if(f->id==canopen_tpdo4_id(m->id)){AvatarMFeedback v;if(f->dlc!=6||!avatar_m_parse_tpdo4(m->id,f,&v))return error("malformed_tpdo");if((v.statusword&FAULT)||!in_range(v.actual_position,m->lower_feedback,m->upper_feedback))return error("feedback_fault_or_limit");if(streaming){if((v.statusword&m->run_mask)!=m->run_status||!staged[i]||seen[i]||r->us<rpdo_done[i])return error("unmatched_tpdo");int64_t e=absdiff(v.actual_position,previous_expected[i]);if(e>peak_error[i])peak_error[i]=e;if(e>m->tracking_tolerance_raw||((!p.motion||cycle<=p.hold_cycles||cycle>p.hold_cycles+p.move_cycles+2)&&absdiff(v.actual_position,m->reference_feedback)>m->neutral_tolerance_raw))return error("tracking_limit");seen[i]=true;stat(&feedback_stat[i],r->us-rpdo_done[i]);}fb[i]=v;fb_us[i]=r->us;return true;}
-    }if(f->id==0x80)return error("foreign_sync");other_frames++;return true;}
+    }if(f->id==0x80)return error("foreign_sync");other_frames++;if(hil_active)return error("hil_foreign_frame");return true;}
 static bool fresh(int64_t t,bool check_fb){for(unsigned i=0;i<p.count;i++){if(!hb[i]||t-hb[i]>p.motor[i].heartbeat_timeout_us)return error("heartbeat_timeout");if(check_fb&&(!fb_us[i]||t-fb_us[i]>p.feedback_timeout_us))return error("feedback_timeout");}return true;}
 static bool drain(void){D2dRx r;unsigned n=0;while(scheduler_pop(&r)){if(++n>128)return error("rx_backlog");if(!observe(&r)&&!cleanup)return false;for(unsigned i=0;i<p.count;i++)if(r.frame.id==canopen_sdo_tx_id(p.motor[i].id))return error("orphan_sdo");}return transport();}
 static bool sdo_inner(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){CanFrame f;D2dRx r;CanopenSdoResponse q={0};uint8_t id=p.motor[i].id;int64_t t=0,deadline=now()+SDO_US;if(deadline>limit)deadline=limit;if(!drain()||now()>=deadline)return false;if(write){if(idx!=0x6040||width!=2||!canopen_sdo_build_write_u16(id,idx,sub,(uint16_t)*value,&f))return error("write_not_allowed");}else if(!canopen_sdo_build_read(id,idx,sub,&f))return false;if(!send(&f,deadline,&t))return false;do{while(scheduler_pop(&r)){bool observed=observe(&r);if(!observed&&!cleanup)return false;if(r.frame.id!=canopen_sdo_tx_id(id)){for(unsigned j=0;j<p.count;j++)if(r.frame.id==canopen_sdo_tx_id(p.motor[j].id))return error("unexpected_sdo");continue;}if(r.us<t||now()>=deadline||!canopen_sdo_parse_response(id,&r.frame,&q)||q.index!=idx||q.subindex!=sub)return error("sdo_mismatch");if(write)return q.type==CANOPEN_SDO_RESPONSE_WRITE_OK||error("sdo_write_abort");if(q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)return error("sdo_read_abort_or_width");*value=q.value;return true;}}while(scheduler_wait(deadline));return error("sdo_timeout");}
@@ -289,7 +290,7 @@ static void dump(void){
     printf("LAB_ACCEPTANCE,PENDING physical observations, independent stop, cache recovery and plan-specific evidence\n");
 }
 void d2d_run(unsigned test){
-    controller_hb_active=false;test_no=test;setvbuf(stdin,NULL,_IONBF,0);
+    hil_active=false;controller_hb_active=false;test_no=test;setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
     if(test==9U||test==10U){
         p=lab_group_profiles[test-9U];
@@ -451,4 +452,223 @@ void d2d_simulate_trajectory(void){
         {"mid_trajectory_partial_stage",SIM_MOVE_PARTIAL,"tx_failure_or_deadline",28,7,0,0}
     };
     simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),false);
+}
+
+/* D08-L/F/E: isolated two-ESP32 transport experiment only.
+ * No actuator profiles, SDO, NMT, controlwords or real motor nodes.
+ * Physical disconnection of all actuators is mandatory even with synthetic
+ * IDs, because SYNC is broadcast. No production path sets hil_active. */
+#define HIL_FIRST 101U
+#define HIL_COUNT 6U
+#define HIL_CYCLES 250U
+#define HIL_FAULT_CYCLE 125U
+#define HIL_HELLO 0x7E0U
+#define HIL_REPLY 0x7E1U
+static bool hil_confirm(void){
+    printf("ISOLATED TWO-ESP32 CAN BUS ONLY. Physically disconnect ALL actuator CAN cables and power. Two transceivers, 120 ohm at each end, common reference. SYNC broadcast present. Type r only after verifying isolation.\n");
+    return test_confirm_run();
+}
+static void hil_summary_bus(const char *role,bool *ok){
+    D2dBusInfo info={0};bool got=d2d_info(&info);
+    bool clean=got&&!info.tec&&!info.rec&&!info.errors&&!info.drops&&
+        d2d_transport_ok();
+    bool quiet=d2d_bus_quiet();
+    printf("D08_L_BUS,%s,info=%u,tec=%u,rec=%u,errors=%u,drops=%u,high_water=%u,state=%d,quiet=%u\n",
+        role,(unsigned)got,(unsigned)info.tec,(unsigned)info.rec,
+        (unsigned)info.errors,(unsigned)info.drops,(unsigned)info.high_water,
+        info.state,(unsigned)quiet);
+    if(!clean||!quiet)*ok=false;
+}
+static bool hil_valid_hello(const CanFrame *f){
+    return f->id==HIL_HELLO&&f->dlc==8U&&
+        f->data[0]==0x44U&&f->data[1]==0x38U&&f->data[2]==0x4CU&&
+        f->data[3]<=1U;
+}
+static bool hil_handshake(bool fault){
+    CanFrame tx={.id=HIL_HELLO,.dlc=8,.data={0x44,0x38,0x4C,0,0,0,0,0}};
+    uint32_t token=(uint32_t)now();
+    tx.data[3]=fault?1U:0U;
+    for(unsigned j=0;j<4;j++)tx.data[4+j]=(uint8_t)(token>>(8*j));
+    D2dRx r;int64_t done=0,end=now()+1000000LL;
+    if(d2d_pop(&r))return error("hil_bus_not_idle");
+    if(!d2d_send(&tx,end,&done))return error("hil_hello_tx");
+    do{
+        while(d2d_pop(&r)){
+            if(r.frame.id!=HIL_REPLY||r.frame.dlc!=8U||
+               memcmp(r.frame.data,tx.data,8)!=0||r.us<done)
+                return error("hil_handshake_mismatch");
+            return true;
+        }
+    }while(d2d_wait(end));
+    return error("hil_handshake_timeout");
+}
+void d2d_hil_controller(bool fault){
+    printf("\nD08-%c: isolated real transport, six synthetic nodes, 500Hz.\n",fault?'F':'L');
+    if(!hil_confirm()){printf("D08_L_CANCELLED\n");return;}
+    sim_active=false;hil_active=false;controller_hb_active=false;
+    memset(&p,0,sizeof p);p.count=HIL_COUNT;p.cycles=HIL_CYCLES;
+    p.period_us=2000;p.hold_cycles=20;p.move_cycles=200;p.motion=true;
+    p.release_jitter_us=250;p.feedback_timeout_us=4000;
+    bin_width=10;
+    for(unsigned i=0;i<p.count;i++){
+        D2dMotor *m=&p.motor[i];m->id=(uint8_t)(HIL_FIRST+i);
+        m->heartbeat_timeout_us=350000;m->run_mask=0xFFFFU;m->run_status=0x0437U;
+        m->neutral_cmd=m->reference_feedback=1000;
+        m->lower_cmd=m->lower_feedback=900;m->upper_cmd=m->upper_feedback=1100;
+        m->neutral_tolerance_raw=m->tracking_tolerance_raw=8;
+        m->command_counts_per_rad=m->feedback_counts_per_rad=1000;
+        m->amplitude_rad=(i%2U)?-0.1:0.1;
+        previous_expected[i]=1000;
+    }
+    if(!d2d_bus_init()){printf("D08_L_END,FAIL,reason=transport_init\n");return;}
+    bool ok=d2d_info(&before)&&!before.tec&&!before.rec&&!before.errors&&!before.drops;
+    if(!ok)error("hil_bus_baseline");
+    if(ok)ok=hil_handshake(fault);
+    if(ok){
+        hil_active=true;
+        ok=await_hb()&&bus_clean();
+    }
+    if(ok){
+        controller_hb_active=true;
+        controller_hb_due=now()+p.period_us;
+        ok=run_cycles();
+    }
+    controller_hb_active=false;hil_active=false;streaming=false;
+    /* Listen briefly so the peer can finish an already queued heartbeat.
+     * Never issue any further commands after success or a fault. */
+    int64_t tail=now()+15000LL;
+    while(now()<tail&&d2d_transport_ok()){
+        D2dRx r;
+        while(d2d_pop(&r)){
+            if(r.frame.id==0x80U)error("hil_tail_foreign_sync");
+        }
+        (void)d2d_wait(tail);
+    }
+    bool pass=fault?(!ok&&failed&&complete==HIL_FAULT_CYCLE-1U&&
+        !strcmp(reason,"missing_tpdo_before_sync")):(ok&&!failed&&complete==HIL_CYCLES);
+    if(controller_hb_sent<2U||controller_hb_max_gap>102000LL)pass=false;
+    hil_summary_bus("controller",&pass);
+    stats("release_lateness",0,&release_stat);
+    stats("cycle_to_sync",0,&cycle_stat);
+    for(unsigned i=0;i<p.count;i++)stats("feedback_latency",p.motor[i].id,&feedback_stat[i]);
+    printf("D08_L_END,%s,case=%s,completed=%u,expected=%u,hb_sent=%u,hb_max_gap_us=%" PRId64 ",reason=%s\n",
+        pass?"PASS":"FAIL",fault?"missing_feedback":"nominal",complete,
+        fault?HIL_FAULT_CYCLE-1U:HIL_CYCLES,controller_hb_sent,controller_hb_max_gap,reason);
+    printf("Controller result requires matching independent peer log. No motor qualification or automatic retry.\n");
+}
+static bool hil_peer_send(const CanFrame *f,int64_t deadline){
+    int64_t done=0;
+    return d2d_send(f,deadline,&done);
+}
+void d2d_hil_peer(void){
+    printf("\nD08-E: six synthetic actuator peers; wait for isolated controller handshake.\n");
+    if(!hil_confirm()){printf("D08_E_CANCELLED\n");return;}
+    if(!d2d_bus_init()){printf("D08_E_END,FAIL,reason=transport_init\n");return;}
+    bool ok=true,started=false,fault=false,hello=false;
+    const char *why="none";
+    unsigned syncs=0,rpdos=0,replies=0,invalid=0,mask=0,hb_rx=0,hb_tx=0,suppressed=0;
+    int32_t applied[HIL_COUNT],pending[HIL_COUNT];
+    unsigned peak[HIL_COUNT]={0};
+    int64_t due[HIL_COUNT],last_controller_hb=0,max_hb_gap=0,last_demand=0;
+    for(unsigned i=0;i<HIL_COUNT;i++)applied[i]=pending[i]=1000;
+    int64_t end=esp_timer_get_time()+60000000LL;
+    printf("D08_E_READY\n");fflush(stdout);
+    while(esp_timer_get_time()<end&&!hello){
+        D2dRx r;
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(!hil_valid_hello(&r.frame)){ok=false;why="foreign_before_hello";break;}
+        fault=r.frame.data[3]!=0U;
+        CanFrame ack=r.frame;ack.id=HIL_REPLY;
+        if(!hil_peer_send(&ack,esp_timer_get_time()+2000LL)){ok=false;why="hello_ack_tx";break;}
+        hello=true;
+    }
+    if(!hello){ok=false;if(!strcmp(why,"none"))why="hello_timeout";}
+    /* Emit initial state heartbeats, then stagger periodic heartbeat traffic
+     * across the six synthetic nodes. No printing during active traffic. */
+    if(ok){
+        int64_t phase=esp_timer_get_time();
+        for(unsigned i=0;i<HIL_COUNT;i++){
+            CanFrame f={0};
+            if(!canopen_heartbeat_build((uint8_t)(HIL_FIRST+i),CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+               !hil_peer_send(&f,esp_timer_get_time()+2000LL)){ok=false;why="initial_hb_tx";break;}
+            ++hb_tx;due[i]=phase+100000LL+(int64_t)i*16000LL;
+        }
+    }
+    end=esp_timer_get_time()+8000000LL;
+    while(ok&&esp_timer_get_time()<end){
+        int64_t t=esp_timer_get_time();
+        if(started&&t-last_demand>=8000LL)break;
+        D2dRx rx;
+        if(d2d_pop(&rx)){
+            CanFrame *f=&rx.frame;
+            if(f->id==0x77FU&&f->dlc==1U&&f->data[0]==5U){
+                if(last_controller_hb){
+                    int64_t gap=rx.us-last_controller_hb;
+                    if(gap>max_hb_gap)max_hb_gap=gap;
+                }
+                last_controller_hb=rx.us;++hb_rx;
+            }else if(f->id>=0x500U+HIL_FIRST&&f->id<0x500U+HIL_FIRST+HIL_COUNT){
+                unsigned i=f->id-0x500U-HIL_FIRST;
+                int32_t v=0;
+                if(!avatar_m_parse_rpdo4((uint8_t)(HIL_FIRST+i),f,&v)||
+                   v<900||v>1100||(mask&(1U<<i))||!hb_rx){
+                    ok=false;why="bad_rpdo";break;
+                }
+                started=true;last_demand=rx.us;mask|=1U<<i;
+                pending[i]=v;++rpdos;
+                if(fault&&syncs+1U==HIL_FAULT_CYCLE&&i==2U){
+                    ++suppressed;
+                }else{
+                    CanFrame reply={0};
+                    if(!avatar_m_build_tpdo4((uint8_t)(HIL_FIRST+i),applied[i],0x0437U,&reply)||
+                       !hil_peer_send(&reply,rx.us+1500LL)){ok=false;why="tpdo_tx_deadline";break;}
+                    ++replies;
+                }
+            }else if(f->id==0x80U&&f->dlc==0U){
+                if(mask!=((1U<<HIL_COUNT)-1U)||(fault&&syncs+1U==HIL_FAULT_CYCLE)){
+                    ++invalid;ok=false;why="invalid_sync";break;
+                }
+                last_demand=rx.us;
+                for(unsigned i=0;i<HIL_COUNT;i++){
+                    applied[i]=pending[i];unsigned d=(unsigned)abs(applied[i]-1000);
+                    if(d>peak[i])peak[i]=d;
+                }
+                mask=0;++syncs;
+                if(syncs>HIL_CYCLES){ok=false;why="extra_sync";break;}
+            }else{ok=false;why="foreign_frame";break;}
+        }else{
+            unsigned earliest=0;
+            for(unsigned i=1;i<HIL_COUNT;i++)if(due[i]<due[earliest])earliest=i;
+            t=esp_timer_get_time();
+            if(t>=due[earliest]){
+                CanFrame f={0};
+                if(t-due[earliest]>2000LL||
+                   !canopen_heartbeat_build((uint8_t)(HIL_FIRST+earliest),CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+                   !hil_peer_send(&f,due[earliest]+2000LL)){ok=false;why="peer_hb_deadline";break;}
+                ++hb_tx;due[earliest]+=100000LL;
+            }else{
+                int64_t wake=due[earliest];
+                if(started&&last_demand+8000LL<wake)wake=last_demand+8000LL;
+                if(wake>end)wake=end;
+                (void)d2d_wait(wake);
+            }
+        }
+        if(!d2d_transport_ok()){ok=false;why="peer_transport";break;}
+    }
+    unsigned expected=fault?HIL_FAULT_CYCLE-1U:HIL_CYCLES;
+    bool pass=ok&&hello&&started&&syncs==expected&&!invalid&&hb_rx>=2U&&max_hb_gap<=102000LL;
+    if(fault){
+        if(rpdos!=expected*HIL_COUNT+HIL_COUNT||replies!=rpdos-1U||
+           suppressed!=1U||mask!=((1U<<HIL_COUNT)-1U))pass=false;
+    }else{
+        if(rpdos!=expected*HIL_COUNT||replies!=rpdos||mask||suppressed)pass=false;
+        for(unsigned i=0;i<HIL_COUNT;i++)if(applied[i]!=1000||peak[i]!=100U)pass=false;
+    }
+    hil_summary_bus("peer",&pass);
+    for(unsigned i=0;i<HIL_COUNT;i++)
+        printf("D08_E_NODE,%u,applied=%" PRId32 ",staged=%" PRId32 ",peak=%u\n",
+            HIL_FIRST+i,applied[i],pending[i],peak[i]);
+    printf("D08_E_END,%s,case=%s,sync=%u,rpdo=%u,tpdo=%u,suppressed=%u,pending_mask=%02X,invalid_sync=%u,hb_rx=%u,hb_tx=%u,hb_max_gap_us=%" PRId64 ",reason=%s\n",
+        pass?"PASS":"FAIL",fault?"missing_feedback":"nominal",syncs,rpdos,replies,suppressed,mask,invalid,hb_rx,hb_tx,max_hb_gap,why);
+    printf("Synthetic peers only. Reset both ESP32s before a new case.\n");
 }
