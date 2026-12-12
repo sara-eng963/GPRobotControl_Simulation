@@ -34,6 +34,10 @@ static bool cold_frame(const CanFrame *f,uint8_t *state){
         if(f->dlc!=1||(f->data[0]!=5U&&f->data[0]!=0x7FU&&f->data[0]!=4U))
             return prep_fail("ENTRY_HEARTBEAT_INVALID");
         if(state)*state=f->data[0];
+        /* Preserve the actual observation time across receive-policy handoff.
+         * Do not seed freshness with a fabricated timestamp at phase entry. */
+        if(f->data[0]==0x7FU)prep_last_drive=esp_timer_get_time();
+        else prep_last_drive=0;
         prep_trace("ENTRY_HEARTBEAT",f);
         return true;
     }
@@ -340,13 +344,16 @@ static bool start_neutral_refresh(uint32_t *position,uint32_t *target,
                 return prep_fail("START_NEUTRAL_UNSTABLE");
     }
     int64_t sampled=esp_timer_get_time();
-    if(!prep_drain()||!prep_last_drive||esp_timer_get_time()-prep_last_drive>1350000LL||
-       !canopen_sdo_build_write_u32(NODE,0x607A,0,samples[2],&tx)||
+    if(!prep_drain())return false;
+    if(!prep_last_drive||esp_timer_get_time()-prep_last_drive>1350000LL)
+        return prep_fail("START_NEUTRAL_HEARTBEAT_STALE");
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,samples[2],&tx)||
        tx.id!=0x600U+NODE||tx.dlc!=8U||tx.data[0]!=0x23U||
        tx.data[1]!=0x7AU||tx.data[2]!=0x60U||tx.data[3]!=0U||
        tx.data[4]!=(uint8_t)samples[2]||tx.data[5]!=(uint8_t)(samples[2]>>8)||
-       tx.data[6]!=(uint8_t)(samples[2]>>16)||tx.data[7]!=(uint8_t)(samples[2]>>24)||
-       esp_timer_get_time()-sampled>20000LL)return prep_fail("START_NEUTRAL_PRECHECK");
+       tx.data[6]!=(uint8_t)(samples[2]>>16)||tx.data[7]!=(uint8_t)(samples[2]>>24))
+        return prep_fail("START_NEUTRAL_FRAME_MISMATCH");
+    if(esp_timer_get_time()-sampled>20000LL)return prep_fail("START_NEUTRAL_SAMPLE_STALE");
     ++*attempted;
     if(!prep_exchange(&tx,0x607A,0,0,true,NULL))return false;
     ++*acked;
