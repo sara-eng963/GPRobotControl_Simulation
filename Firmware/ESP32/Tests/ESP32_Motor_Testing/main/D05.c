@@ -16,6 +16,7 @@ typedef struct {
 static ProfileSample samples[24];
 static uint32_t expected_cw=0,expected_sw=0;
 static uint8_t entry_state=0;
+static bool velocity_operational_strict=false;
 static bool startup_ok=false;
 static bool readiness_mode=false, readiness_ok=false;
 static uint32_t readiness_target=0,readiness_actual=0,readiness_velocity=0;
@@ -34,6 +35,7 @@ static bool cold_frame(const CanFrame *f,uint8_t *state){
     if(f->id==canopen_heartbeat_id(NODE)){
         if(f->dlc!=1||(f->data[0]!=5U&&f->data[0]!=0x7FU&&f->data[0]!=4U))
             return prep_fail("ENTRY_HEARTBEAT_INVALID");
+        if(velocity_operational_strict&&f->data[0]!=5U)return prep_fail("VEL_SDO_HEARTBEAT_STATE");
         if(state)*state=f->data[0];
         /* Preserve the actual observation time across receive-policy handoff.
          * Do not seed freshness with a fabricated timestamp at phase entry. */
@@ -42,8 +44,13 @@ static bool cold_frame(const CanFrame *f,uint8_t *state){
         prep_trace("ENTRY_HEARTBEAT",f);
         return true;
     }
-    if((f->id==0x180U+NODE&&f->dlc==6U)||(f->id==0x380U+NODE&&f->dlc==8U))
+    if((f->id==0x180U+NODE&&f->dlc==6U)||(f->id==0x380U+NODE&&f->dlc==8U)){
+        if(velocity_operational_strict&&f->id==0x180U+NODE&&
+           ((uint16_t)f->data[4]|((uint16_t)f->data[5]<<8))!=0x0414U)
+            return prep_fail("VEL_SDO_TPDO1_STATUS");
+        if(velocity_operational_strict)prep_trace("VEL_SDO_INTERLEAVED",f);
         return true;
+    }
     return prep_fail("ENTRY_UNEXPECTED_FRAME");
 }
 static bool cold_read(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){
@@ -862,7 +869,7 @@ static void velocity_zero_probe(void){
        !canopen_nmt_build(CANOPEN_NMT_START,NODE,&tx)){prep_fail("VEL_START_GUARD");goto done;}
     prep_trace("VEL_NMT_START",&tx);
     if(can_backend_send(&prep_bus,&tx)!=CAN_BACKEND_OK){prep_fail("VEL_START_TX");goto done;}
-    start_tx=1;
+    start_tx=1;velocity_operational_strict=true;
     /* The first queued PRE-OP heartbeat would be a mismatch; stop rather
      * than infer an operational transition. */
     if(!velocity_observe(esp_timer_get_time()+200000,5U,&pre_hb,&pre_tpdo3)||
@@ -881,13 +888,13 @@ static void velocity_zero_probe(void){
     if(!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL,NODE,&tx)){prep_fail("VEL_PREOP_BUILD");goto done;}
     prep_trace("VEL_NMT_PREOP",&tx);
     if(can_backend_send(&prep_bus,&tx)!=CAN_BACKEND_OK){prep_fail("VEL_PREOP_TX");goto done;}
-    preop_tx=1;
+    preop_tx=1;velocity_operational_strict=false;
     if(!velocity_observe(esp_timer_get_time()+200000,0x7FU,&clean_hb,&clean_pdo)||!clean_hb){
         prep_fail("VEL_PREOP_OBSERVE");goto done;
     }
     ok=true;
 done:
-    prep_keepalive=false;prep_require_preop=false;
+    prep_keepalive=false;prep_require_preop=false;velocity_operational_strict=false;
     can_twai_print_status();prep_flush();
     printf("D05_VELOCITY_ZERO_END,%s,start=%u,rpdo=%u,preop=%u,pre_tpdo3=%u,post_tpdo3=%u,neutral=%08" PRIX32 ",reason=%s\n",
         ok?"ZERO_DEMAND_REGISTER_ONLY":"STOPPED",start_tx,rpdo_tx,preop_tx,pre_tpdo3,post_tpdo3,neutral,prep_failure?prep_failure:"NONE");
