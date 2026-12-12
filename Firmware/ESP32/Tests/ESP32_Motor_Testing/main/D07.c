@@ -39,7 +39,9 @@ static uint32_t mismatch_expected,mismatch_actual;
 static bool mismatch_seen;
 static bool entry_observation;
 static bool disable_only,disable_attempted,disable_acked;
-static bool isolate_only;
+static bool isolate_only,y_pulse_transition;
+static uint8_t y_recovered_state;
+static int64_t y_pulse_time,y_recovery_time,y_alarm_time;
 static unsigned isolate_samples;
 static struct {const char *stage;int64_t t;uint8_t state;uint32_t cw,sw,alarm,mode,type,target,pos;} isolate_trace[32];
 static unsigned isolate_pdo[3];
@@ -66,8 +68,7 @@ static bool send_frame(const CanFrame *f){
     if(isolate_only){
         bool read=f->id==canopen_sdo_rx_id(NODE)&&f->dlc==8U&&f->data[0]==0x40U;
         bool heartbeat=f->id==canopen_heartbeat_id(127U)&&f->dlc==1U&&f->data[0]==5U;
-        bool nmt=f->id==0U&&f->dlc==2U&&f->data[1]==NODE&&(f->data[0]==1U||f->data[0]==0x80U);
-        if(!read&&!heartbeat&&!nmt)return fail("Y_TX_ALLOWLIST");
+        if(!read&&(!heartbeat||hb_sent!=0U))return fail("Y_TX_ALLOWLIST");
     }
     return can_backend_send(&bus,f)==CAN_BACKEND_OK||fail("TX_FAILED");
 }
@@ -83,7 +84,12 @@ static bool heartbeat_service(void){
 }
 static bool observe(const CanFrame *f){
     if(f->id==canopen_heartbeat_id(NODE)){
+        if(y_pulse_transition&&f->dlc==1U&&(f->data[0]==5U||f->data[0]==0x7FU)){
+            y_recovered_state=f->data[0];y_recovery_time=now();
+            allowed_a=allowed_b=y_recovered_state;y_pulse_transition=false;
+        }
         if(f->dlc!=1U||(f->data[0]!=allowed_a&&f->data[0]!=allowed_b))return reject(f,"UNEXPECTED_HEARTBEAT");
+        if(isolate_only&&y_recovered_state&&f->data[0]==4U&&!y_alarm_time)y_alarm_time=now();
         if(state==allowed_b&&allowed_a!=allowed_b&&f->data[0]==allowed_a)return fail("HEARTBEAT_REVERSION");
         state=f->data[0];last_hb=now();if(entry_observation)++entry_hb_count;return true;
     }
@@ -346,26 +352,29 @@ static bool isolate_characterize(void){
     for(unsigned i=0;i<3U;i++){
         if(!isolate_sample("ALARM_BASELINE",4U,0x20U)||!wait_ms(100))return false;
     }
-    stage="Y_HEARTBEAT_RECOVERY";
-    allowed_a=4U;allowed_b=0x7FU;
-    hb_on=true;next_hb=now();session_end=now()+12000000;
-    if(!wait_ms(500)||state!=0x7FU)return fail("Y_RECOVERY_NOT_OBSERVED");
-    allowed_a=allowed_b=0x7FU;
-    for(unsigned i=0;i<4U;i++){
-        if(!isolate_sample("HEARTBEAT_ONLY",0x7FU,0U)||!wait_ms(150))return false;
+    stage="Y_SINGLE_HEARTBEAT";
+    /* One pulse, no scheduler, no sustained heartbeat recovery, no NMT.
+     * The first observed healthy NMT state is evidence, not authorization. */
+    CanFrame pulse={0};
+    if(!drain()||state!=4U||!last_hb||now()-last_hb>350000||
+       !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&pulse))return fail("Y_PULSE_PRECHECK");
+    y_pulse_transition=true;
+    if(!send_frame(&pulse))return false;
+    ++hb_sent;y_pulse_time=now();
+    int64_t until=y_pulse_time+500000;
+    while(!y_recovered_state&&now()<until){
+        if(!drain())return false;
+        vTaskDelay(1);
     }
-    stage="Y_OPERATIONAL";
-    if(!switch_state(CANOPEN_NMT_START,5U))return false;
-    for(unsigned i=0;i<8U;i++){
-        if(!isolate_sample("OPERATIONAL_NO_RPDO",5U,0U)||!wait_ms(150))return false;
+    if(!y_recovered_state)return fail("Y_NO_RECOVERY_OBSERVED");
+    stage="Y_RECOVERY_READ_ONLY";
+    for(unsigned i=0;i<5U;i++){
+        if(now()-y_pulse_time>1300000)return fail("Y_SAMPLE_BUDGET");
+        if(!isolate_sample("SINGLE_HEARTBEAT_RECOVERY",y_recovered_state,0U)||!wait_ms(100))return false;
     }
-    stage="Y_PREOP_RETURN";
-    if(!switch_state(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU))return false;
-    for(unsigned i=0;i<3U;i++){
-        if(!isolate_sample("PREOP_RETURN",0x7FU,0U)||!wait_ms(100))return false;
-    }
-    hb_on=false;allowed_a=0x7FU;allowed_b=4U;stage="Y_WATCHDOG_RETURN";
-    if(!wait_ms(3500)||state!=4U)return fail("Y_WATCHDOG_NOT_OBSERVED");
+    stage="Y_WATCHDOG_RETURN";
+    allowed_a=y_recovered_state;allowed_b=4U;
+    if(!wait_ms(3500)||state!=4U||!y_alarm_time)return fail("Y_WATCHDOG_NOT_OBSERVED");
     allowed_a=allowed_b=4U;
     for(unsigned i=0;i<3U;i++){
         if(!isolate_sample("FINAL_ALARM",4U,0x20U)||!wait_ms(100))return false;
@@ -386,7 +395,7 @@ void app_main(void){
     if(c!='r'&&c!='x'&&c!='y')return;
     disable_only=c=='x';isolate_only=c=='y';
     if(isolate_only&&(TEST_JOINT!=2U||NODE!=2U)){printf("D07_Y_BLOCKED: reviewed J2/node2 only. No CAN initialized.\n");return;}
-    if(isolate_only)printf("D07-Y: heartbeat and targeted NMT only after verified 04/0020 + 0000/0434, requested mode7/type1, near-cache baseline. No SDO downloads, RPDO, SYNC, target or enable writes. Independently verified physical torque inhibition mandatory throughout.\n");
+    if(isolate_only)printf("D07-Y: one controller heartbeat only, after verified 04/0020 + 0000/0434, requested mode7/type1, near-cache baseline. Observe 05 or 7F recovery and watchdog return. No NMT, SDO downloads, RPDO, SYNC, target or enable writes. Independently verified physical torque inhibition mandatory throughout.\n");
     if(disable_only&&(TEST_JOINT!=2U||NODE!=2U)){printf("D07_X_BLOCKED: reviewed J2/node2 only. No CAN initialized.\n");return;}
     if(disable_only)printf("D07-X: at most one 6040=0000 write in existing 04/0020 + 002F/0437 baseline; no heartbeat restoration, NMT, RPDO, SYNC, target, mode or enable write. Keep independently verified physical torque inhibition through shutdown.\n");
     can_twai_init(&bus);
@@ -422,6 +431,7 @@ void app_main(void){
     }
     if(isolate_only){
         for(unsigned i=0;i<isolate_samples;i++)printf("D07_Y_SAMPLE,%u,%s,%" PRId64 ",state=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",type=%" PRIu32 ",target=%08" PRIX32 ",pos=%08" PRIX32 "\n",i+1,isolate_trace[i].stage,isolate_trace[i].t,(unsigned)isolate_trace[i].state,isolate_trace[i].cw,isolate_trace[i].sw,isolate_trace[i].alarm,isolate_trace[i].mode,isolate_trace[i].type,isolate_trace[i].target,isolate_trace[i].pos);
+        printf("D07_Y_TIMING,recovered_state=%02X,pulse_us=%" PRId64 ",recovery_us=%" PRId64 ",alarm_us=%" PRId64 "\n",(unsigned)y_recovered_state,y_pulse_time,y_recovery_time,y_alarm_time);
         printf("D07_Y_END,%s,samples=%u,hb_tx=%u,rpdo=%u,pdo_alarm=%u,pdo_preop=%u,pdo_operational=%u,state=%02X,reason=%s\n",ok?"COMPLETE_REGISTER_ONLY":"STOPPED",isolate_samples,hb_sent,requests,isolate_pdo[0],isolate_pdo[1],isolate_pdo[2],(unsigned)state,reason);
         printf("No automatic advance. Maintain independent inhibition; no physical safe-state inference.\n");
         return;
