@@ -82,6 +82,33 @@ int main(void)
     );
 
 
+    /* Exact six-byte mapping: reject every other classic CAN DLC,
+     * preserving the caller's output on rejection. */
+    for (uint8_t dlc = 0U; dlc <= 8U; ++dlc)
+    {
+        if (dlc == 6U)
+            continue;
+
+        feedback_frame.dlc = dlc;
+        feedback.actual_position = -123;
+        feedback.statusword = 0xABCDU;
+        CHECK(
+            !avatar_m_parse_tpdo4(1U, &feedback_frame, &feedback) &&
+            feedback.actual_position == -123 &&
+            feedback.statusword == 0xABCDU,
+            "Reject non-six-byte TPDO4 without modifying feedback"
+        );
+    }
+
+    feedback_frame.dlc = 6U;
+    CHECK(
+        avatar_m_parse_tpdo4(1U, &feedback_frame, &feedback) &&
+        feedback.actual_position == 3448 &&
+        feedback.statusword == 0x0437U,
+        "Valid TPDO4 still decodes after malformed frames"
+    );
+
+
     avatar_m_build_sync(&frame);
 
     CHECK(

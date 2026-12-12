@@ -171,7 +171,7 @@ bool avatar_m_parse_tpdo4(
 
     if (
         frame->id != canopen_tpdo4_id(node_id) ||
-        frame->dlc < 6U
+        frame->dlc != 6U
     )
     {
         return false;
