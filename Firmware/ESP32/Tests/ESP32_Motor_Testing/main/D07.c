@@ -40,6 +40,10 @@ static bool mismatch_seen;
 static bool entry_observation;
 static bool disable_only,disable_attempted,disable_acked;
 static bool isolate_only,y_pulse_transition;
+static bool z_only,z_authorized,z_post,z_changed,z_overflow;
+static unsigned z_n;
+static int64_t z_tx_time;
+static struct {int64_t t;const char *event;CanFrame f;} z_trace[768];
 static uint8_t y_recovered_state;
 static int64_t y_pulse_time,y_recovery_time,y_alarm_time;
 static unsigned isolate_samples;
@@ -64,13 +68,26 @@ static bool reject(const CanFrame *f,const char *why){
     if(!rejected_valid){rejected_frame=*f;rejected_state=state;rejected_valid=true;}
     return fail(why);
 }
+static bool z_record(const char *event,const CanFrame *f){
+    if(!z_only)return true;
+    if(z_n>=sizeof z_trace/sizeof z_trace[0]){z_overflow=true;return fail("Z_TRACE_FULL");}
+    z_trace[z_n].t=now();z_trace[z_n].event=event;z_trace[z_n++].f=*f;
+    return true;
+}
 static bool send_frame(const CanFrame *f){
     if(isolate_only){
         bool read=f->id==canopen_sdo_rx_id(NODE)&&f->dlc==8U&&f->data[0]==0x40U;
         bool heartbeat=f->id==canopen_heartbeat_id(127U)&&f->dlc==1U&&f->data[0]==5U;
-        if(!read&&(!heartbeat||hb_sent!=0U))return fail("Y_TX_ALLOWLIST");
+        bool rpdo=z_only&&z_authorized&&requests==0U&&hb_sent==1U&&
+            state==5U&&f->id==canopen_rpdo4_id(NODE)&&f->dlc==4U&&
+            f->data[0]==(uint8_t)cache_raw&&f->data[1]==(uint8_t)(cache_raw>>8)&&
+            f->data[2]==(uint8_t)(cache_raw>>16)&&f->data[3]==(uint8_t)(cache_raw>>24);
+        if(!read&&(!heartbeat||hb_sent!=0U)&&!rpdo)return fail("Y_Z_TX_ALLOWLIST");
+        if(rpdo){z_authorized=false;++requests;z_tx_time=now();}
     }
-    return can_backend_send(&bus,f)==CAN_BACKEND_OK||fail("TX_FAILED");
+    if(!z_record("TX_REQUEST",f))return false;
+    if(can_backend_send(&bus,f)!=CAN_BACKEND_OK)return fail("TX_FAILED");
+    return z_record("TX_DONE_OBSERVED",f);
 }
 static bool heartbeat_service(void){
     if(!hb_on)return true;
@@ -108,7 +125,10 @@ static bool observe(const CanFrame *f){
             ++isolate_pdo[k];
             if(f->id==0x180U+NODE){
                 uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
-                if(sw!=0x0434U)return reject(f,"Y_UNEXPECTED_PDO_STATUS");
+                if(sw!=0x0434U){
+                    if(z_only&&z_post&&sw==0x0437U)z_changed=true;
+                    else return reject(f,"Y_UNEXPECTED_PDO_STATUS");
+                }
             }
             return true;
         }
@@ -127,7 +147,7 @@ static bool drain(void){
         CanFrame f={0};CanBackendResult r=can_backend_receive(&bus,&f);
         if(r==CAN_BACKEND_WOULD_BLOCK)return heartbeat_service();
         if(r!=CAN_BACKEND_OK||now()>=end)return fail("RX_BACKEND_OR_BACKLOG");
-        if(!observe(&f)||!heartbeat_service())return false;
+        if(!z_record("RX_OBSERVED",&f)||!observe(&f)||!heartbeat_service())return false;
     }
 }
 static bool wait_ms(unsigned ms){
@@ -159,6 +179,7 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool
         CanBackendResult r=can_backend_receive(&bus,&f);
         if(r==CAN_BACKEND_WOULD_BLOCK){if(!heartbeat_service())return false;vTaskDelay(1);continue;}
         if(r!=CAN_BACKEND_OK)return fail("SDO_RX");
+        if(!z_record("RX_OBSERVED",&f))return false;
         if(f.id!=canopen_sdo_tx_id(NODE)){if(!observe(&f)||!heartbeat_service())return false;continue;}
         if(!canopen_sdo_parse_response(NODE,&f,&p)||p.index!=idx||p.subindex!=sub)return fail("SDO_MISMATCH");
         if(write){
@@ -335,8 +356,13 @@ static bool isolate_sample(const char *label,uint8_t expected_state,uint32_t exp
        !rd(0x6064,0,4,&isolate_trace[i].pos))return false;
     isolate_trace[i].state=state;isolate_trace[i].t=now();++isolate_samples;
     int32_t actual;memcpy(&actual,&isolate_trace[i].pos,4);
-    if(state!=expected_state||isolate_trace[i].cw!=0U||
-       isolate_trace[i].sw!=0x0434U||isolate_trace[i].alarm!=expected_alarm||
+    bool control_ok=isolate_trace[i].cw==0U&&isolate_trace[i].sw==0x0434U;
+    /* After the only RPDO, recognize the previously observed anomaly for
+     * read-only evidence collection only; never authorize another command. */
+    if(z_only&&z_post&&isolate_trace[i].cw==0x2FU&&isolate_trace[i].sw==0x0437U){
+        z_changed=true;control_ok=true;
+    }
+    if(state!=expected_state||!control_ok||isolate_trace[i].alarm!=expected_alarm||
        isolate_trace[i].mode!=7U||isolate_trace[i].type!=1U||
        isolate_trace[i].target!=cache_raw||!near_cache(actual))return fail("Y_STATE_CHANGED");
     return true;
@@ -349,6 +375,11 @@ static bool isolate_characterize(void){
        !rd(0x607A,0,4,&cache_raw)||!rd(0x6064,0,4,&position_raw))return false;
     memcpy(&cache_signed,&cache_raw,4);int32_t actual;memcpy(&actual,&position_raw,4);
     if(!near_cache(actual))return fail("Y_CACHE_NOT_NEAR_ACTUAL");
+    if(z_only&&(!eq(0x1403,1,4,0x500U+NODE)||!eq(0x1603,0,1,1U)||
+       !eq(0x1603,1,4,0x607A0020U)||!eq(0x1803,1,4,0x480U+NODE)||
+       !eq(0x1803,2,1,255U)||!eq(0x1A03,0,1,2U)||
+       !eq(0x1A03,1,4,0x60640020U)||!eq(0x1A03,2,4,0x60410010U)||
+       !eq(0x1005,0,4,0x80U)))return false;
     for(unsigned i=0;i<3U;i++){
         if(!isolate_sample("ALARM_BASELINE",4U,0x20U)||!wait_ms(100))return false;
     }
@@ -368,9 +399,38 @@ static bool isolate_characterize(void){
     }
     if(!y_recovered_state)return fail("Y_NO_RECOVERY_OBSERVED");
     stage="Y_RECOVERY_READ_ONLY";
-    for(unsigned i=0;i<5U;i++){
+    for(unsigned i=0;i<(z_only?2U:5U);i++){
         if(now()-y_pulse_time>1300000)return fail("Y_SAMPLE_BUDGET");
         if(!isolate_sample("SINGLE_HEARTBEAT_RECOVERY",y_recovered_state,0U)||!wait_ms(100))return false;
+    }
+    if(z_only){
+        stage="Z_BEFORE_SINGLE_RPDO";
+        if(y_recovered_state!=5U||!baseline(0U)||
+           !isolate_sample("IMMEDIATELY_BEFORE_RPDO",5U,0U)||
+           !drain()||state!=5U||!last_hb||now()-last_hb>350000||
+           now()-y_pulse_time>1000000)return fail("Z_PRECHECK");
+        CanFrame target={0};
+        if(!avatar_m_build_rpdo4(NODE,cache_signed,&target))return fail("Z_BUILD");
+        stage="Z_SINGLE_RPDO";reply_window=true;z_authorized=true;z_post=true;
+        if(!send_frame(&target))return false;
+        /* Read controlword first, immediately after TX completion.
+         * No second RPDO, heartbeat, NMT, write, or SYNC can follow. */
+        stage="Z_POST_RPDO_READ_ONLY";
+        if(!isolate_sample("AFTER_SINGLE_RPDO",5U,0U)||!wait_ms(100))return false;
+        reply_window=false;
+        if(reply_count==1U){
+            AvatarMFeedback fb={0};
+            if(!avatar_m_parse_tpdo4(NODE,&reply,&fb))return fail("Z_TPDO_PARSE");
+            obs[0].tx=z_tx_time;obs[0].rx=reply_time;obs[0].pos=fb.actual_position;obs[0].sw=fb.statusword;
+            completed=1U;
+            if(!near_cache(fb.actual_position)||(fb.statusword!=0x0434U&&fb.statusword!=0x0437U))
+                return fail("Z_UNEXPECTED_TPDO4");
+            if(fb.statusword==0x0437U)z_changed=true;
+        }
+        for(unsigned i=0;i<2U;i++){
+            if(now()-y_pulse_time>1500000)return fail("Z_SAMPLE_BUDGET");
+            if(!isolate_sample("POST_RPDO_OBSERVATION",5U,0U)||!wait_ms(50))return false;
+        }
     }
     stage="Y_WATCHDOG_RETURN";
     allowed_a=y_recovered_state;allowed_b=4U;
@@ -379,23 +439,30 @@ static bool isolate_characterize(void){
     for(unsigned i=0;i<3U;i++){
         if(!isolate_sample("FINAL_ALARM",4U,0x20U)||!wait_ms(100))return false;
     }
+    if(z_only){
+        /* Final samples have already recorded the raw alarm and control
+         * state. Report a reproduced transition separately from normal Y. */
+        if(!reply_count)return fail("Z_NO_TPDO4");
+        return !z_overflow;
+    }
     return baseline(0x20U);
 }
 
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D07: INHIBITED PDO4 PRE-SYNC PROBE =====\n");
-    printf("Physical J%u; confirmed CAN node %u. r = inhibited protocol probe; x = J2 alarm-state disable-only characterization; y = J2 no-RPDO isolation; m = existing reviewed streaming test.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("Physical J%u; confirmed CAN node %u. r = inhibited protocol probe; x = J2 alarm-state disable-only characterization; y = J2 no-RPDO isolation; z = J2 single-RPDO causal probe; m = existing reviewed streaming test.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Probe requires independent physical torque inhibition continuously, secured unloaded fixture, approved supply, independent stop/brake, no other controller. Do not run if any prerequisite is unverified.\n");
     printf("Requires known alarm04, cw0000/sw0434, zero speed, heartbeat100ms, existing cache near actual. Configures volatile requested mode7 and RPDO4 type1 if needed, enters NMT operational, repeats existing cache only. No controlword/enable, SYNC or new target value. NMT is not a safety stop.\n");
     int c=0;unsigned n=0;fflush(stdout);
     for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)c=ch;if(n<2U)++n;}
     if(n!=1U)return;
     if(c=='m'){d2d_run(7);return;}
-    if(c!='r'&&c!='x'&&c!='y')return;
-    disable_only=c=='x';isolate_only=c=='y';
+    if(c!='r'&&c!='x'&&c!='y'&&c!='z')return;
+    disable_only=c=='x';z_only=c=='z';isolate_only=c=='y'||z_only;
     if(isolate_only&&(TEST_JOINT!=2U||NODE!=2U)){printf("D07_Y_BLOCKED: reviewed J2/node2 only. No CAN initialized.\n");return;}
-    if(isolate_only)printf("D07-Y: one controller heartbeat only, after verified 04/0020 + 0000/0434, requested mode7/type1, near-cache baseline. Observe 05 or 7F recovery and watchdog return. No NMT, SDO downloads, RPDO, SYNC, target or enable writes. Independently verified physical torque inhibition mandatory throughout.\n");
+    if(z_only)printf("D07-Z: one controller heartbeat and at most one RPDO4 repeating existing cache, after exact inhibited J2 baseline. No NMT, SDO downloads, SYNC, new target or explicit enable. RPDO may cause an internal enable-like transition. Do not run unless independent physical torque inhibition is verified and maintained.\n");
+    else if(isolate_only)printf("D07-Y: one controller heartbeat only, after verified 04/0020 + 0000/0434, requested mode7/type1, near-cache baseline. Observe 05 or 7F recovery and watchdog return. No NMT, SDO downloads, RPDO, SYNC, target or enable writes. Independently verified physical torque inhibition mandatory throughout.\n");
     if(disable_only&&(TEST_JOINT!=2U||NODE!=2U)){printf("D07_X_BLOCKED: reviewed J2/node2 only. No CAN initialized.\n");return;}
     if(disable_only)printf("D07-X: at most one 6040=0000 write in existing 04/0020 + 002F/0437 baseline; no heartbeat restoration, NMT, RPDO, SYNC, target, mode or enable write. Keep independently verified physical torque inhibition through shutdown.\n");
     can_twai_init(&bus);
@@ -430,6 +497,16 @@ void app_main(void){
         return;
     }
     if(isolate_only){
+        if(z_only){
+            for(unsigned i=0;i<z_n;i++){
+                const CanFrame *f=&z_trace[i].f;
+                printf("D07_Z_FRAME,%" PRId64 ",%s,%03X,%u,",z_trace[i].t,z_trace[i].event,(unsigned)f->id,(unsigned)f->dlc);
+                for(unsigned j=0;j<f->dlc&&j<8U;j++)printf("%02X",(unsigned)f->data[j]);
+                putchar('\n');
+            }
+            printf("D07_Z_END,%s,control_change_seen=%u,heartbeat_tx=%u,rpdo=%u,tpdo4=%u,samples=%u,trace=%u,overflow=%u,state=%02X,reason=%s\n",
+                ok?(z_changed?"TRANSITION_OBSERVED_REVIEW_REQUIRED":"NO_TRANSITION_OBSERVED"):"STOPPED",(unsigned)z_changed,hb_sent,requests,reply_count,isolate_samples,z_n,(unsigned)z_overflow,(unsigned)state,reason);
+        }
         for(unsigned i=0;i<isolate_samples;i++)printf("D07_Y_SAMPLE,%u,%s,%" PRId64 ",state=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",type=%" PRIu32 ",target=%08" PRIX32 ",pos=%08" PRIX32 "\n",i+1,isolate_trace[i].stage,isolate_trace[i].t,(unsigned)isolate_trace[i].state,isolate_trace[i].cw,isolate_trace[i].sw,isolate_trace[i].alarm,isolate_trace[i].mode,isolate_trace[i].type,isolate_trace[i].target,isolate_trace[i].pos);
         printf("D07_Y_TIMING,recovered_state=%02X,pulse_us=%" PRId64 ",recovery_us=%" PRId64 ",alarm_us=%" PRId64 "\n",(unsigned)y_recovered_state,y_pulse_time,y_recovery_time,y_alarm_time);
         printf("D07_Y_END,%s,samples=%u,hb_tx=%u,rpdo=%u,pdo_alarm=%u,pdo_preop=%u,pdo_operational=%u,state=%02X,reason=%s\n",ok?"COMPLETE_REGISTER_ONLY":"STOPPED",isolate_samples,hb_sent,requests,isolate_pdo[0],isolate_pdo[1],isolate_pdo[2],(unsigned)state,reason);
