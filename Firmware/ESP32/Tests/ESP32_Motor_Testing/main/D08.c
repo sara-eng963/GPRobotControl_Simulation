@@ -750,6 +750,26 @@ static bool u_transition,u_neutral_valid,u_pending,u_reply;
 static uint32_t u_neutral,u_last_current,u_last_voltage,u_last_velocity;
 static unsigned u_latency_n,u_target_clear_tpdo1,u_target_clear_tpdo4,u_target_clear_sdo;
 static D2dBusInfo u_bus;
+/* D08-W: separate low-speed mode3 bench experiment, not a production
+ * enable profile. All U stationary guards remain unchanged in U. */
+static bool w_mode,w_live,w_enabled;
+static unsigned w_stage,w_commands,w_samples,w_pdo3;
+static int64_t w_end;
+static int32_t w_target;
+static uint16_t w_cw;
+static uint32_t w_pdo_pos,w_pdo_speed;
+static int64_t w_pdo_time;
+static int32_t w_peak_pos,w_peak_neg;
+static struct {
+    int64_t t,pdo_t;unsigned stage;int32_t target,speed;
+    uint32_t position,pdo_position,pdo_speed,cw,sw,current,voltage;
+} w_log[320];
+static int32_t w_signed16(uint32_t v){
+    int32_t n=(int32_t)(v&0xFFFFU);return n>=32768?n-65536:n;
+}
+static bool w_sw_ok(uint32_t sw){
+    return sw==0x0037U||sw==0x0437U;
+}
 /* Manual p15: bit10 is goal achievement, not a fault/enable bit.
  * Only allow it to clear after our first completed same-cache SYNC.
  * Every other bit and every existing position/state guard stays exact. */
@@ -795,6 +815,11 @@ static bool u_observe(const D2dRx *r){
     if(op&&f->id==0x180U+NODE&&f->dlc==6U){
         if(early)++u_early_pdo1;
         u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+        if(w_live){
+            if(w_sw_ok(u_last_sw)||
+               ((!w_enabled||w_cw==2U)&&u_status_ok(u_last_sw)))return true;
+            return reject(f,"W_TPDO1_STATUS");
+        }
         if(!u_status_ok(u_last_sw)||
            (u_neutral_valid&&raw_diff(u_le32(f->data),u_neutral)>8))
             return reject(f,"U_TPDO1_GUARD");
@@ -804,6 +829,13 @@ static bool u_observe(const D2dRx *r){
     if(op&&f->id==0x380U+NODE&&f->dlc==8U){
         if(early)++u_early_pdo3;
         uint32_t v=u_le32(&f->data[4]);
+        if(w_live){
+            int32_t speed=w_signed16(v);
+            if((v>>16)!=0U&&(v>>16)!=0xFFFFU)return reject(f,"W_TPDO3_EXTENSION");
+            if(speed>500||speed< -500)return reject(f,"W_TPDO3_SPEED_LIMIT");
+            w_pdo_pos=u_le32(f->data);w_pdo_speed=v;w_pdo_time=r->us;++w_pdo3;
+            return true;
+        }
         return ((!u_neutral_valid||raw_diff(u_le32(f->data),u_neutral)<=8)&&
             (v==0U||v==1U||v==UINT32_MAX||v==65535U))||reject(f,"U_TPDO3_GUARD");
     }
@@ -856,7 +888,10 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
     CanFrame f={0};CanopenSdoResponse p={0};int64_t done=0;
     failed_index=idx;
     if(!u_drain()||!u_fresh()||!u_clean())return false;
-    if(u_hb_due&&u_hb_due-now()<55000LL){
+    int64_t sdo_budget=w_live?8000LL:50000LL;
+    if(w_live&&now()+sdo_budget>=w_end)return fail("W_STAGE_DEADLINE");
+    if(u_hb_due&&u_hb_due-now()<sdo_budget+5000LL){
+        if(w_live&&u_hb_due+sdo_budget>=w_end)return fail("W_STAGE_DEADLINE");
         if(!u_wait(u_hb_due)||!u_service(now()+2000LL))return false;
     }
     if(write){
@@ -864,7 +899,7 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         bool built=false;
         if(u_config==0U&&idx==0x6081U&&sub==0U&&width==4U&&*value==0U)
             built=canopen_sdo_build_write_u32(NODE,idx,sub,*value,&f);
-        else if(u_config==1U&&idx==0x6060U&&sub==0U&&width==1U&&*value==7U)
+        else if(u_config==1U&&idx==0x6060U&&sub==0U&&width==1U&&*value==(w_mode?3U:7U))
             built=canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f);
         else if(u_config==2U&&idx==0x1017U&&sub==0U&&width==2U&&*value==100U)
             built=canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)*value,&f);
@@ -876,7 +911,8 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         if(!built)return fail("U_WRITE_ALLOWLIST");
         ++u_config;
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("U_SDO_BUILD");
-    int64_t end=now()+50000LL;
+    int64_t end=now()+sdo_budget;
+    if(w_live&&end>w_end)end=w_end;
     if(!d2d_send(&f,end,&done))return fail("U_SDO_TX");
     while(now()<end){
         D2dRx r;
@@ -956,7 +992,8 @@ static bool u_rpdo_once(int64_t deadline){
     u_pending=false;
     return true;
 }
-static bool u_run(void){
+static bool u_prepare(void){
+    uint32_t mode=w_mode?3U:7U;
     static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} mappings[]={
         {0x2615,0,2,NODE},{0x1005,0,4,0x80U},{0x1403,1,4,0x500U+NODE},
         {0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
@@ -976,12 +1013,12 @@ static bool u_run(void){
         if(!u_eq(mappings[i].idx,mappings[i].sub,mappings[i].width,mappings[i].value))return false;
     if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP)||
        !u_state(1U,0U,1500U)||
-       !u_write(0x6081,0,4,0U)||!u_write(0x6060,0,1,7U)||
+       !u_write(0x6081,0,4,0U)||!u_write(0x6060,0,1,mode)||
        !u_write(0x1017,0,2,100U))return false;
     /* Allow producer rephase while measuring the real new cadence. */
     if(!u_wait(now()+1200000LL))return false;
     u_fresh_limit=350000LL;
-    if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(7U,0U,0U))return false;
+    if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(mode,0U,0U))return false;
     uint32_t pos[3]={0},speed=0;
     for(unsigned i=0;i<3U;++i){
         if(!u_read(0x606C,0,2,&speed)||(speed!=0U&&speed!=1U&&speed!=65535U)||
@@ -989,11 +1026,26 @@ static bool u_run(void){
         for(unsigned j=0;j<i;++j)if(raw_diff(pos[i],pos[j])>2)return fail("U_NOT_STATIONARY");
     }
     u_neutral=pos[2];u_neutral_valid=true;
-    if(!u_write(0x607A,0,4,u_neutral)||!u_state(7U,u_neutral,0U)||
+    if(!u_write(0x607A,0,4,u_neutral)||!u_state(mode,u_neutral,0U)||
        !u_eq(0x1017,0,2,100U)||!u_eq(0x1403,2,1,1U))return false;
+    if(w_mode){
+        static const struct {uint16_t idx;uint8_t sub,width;uint32_t val;} velocity_maps[]={
+            {0x1402,1,4,0x400U+NODE},{0x1402,2,1,255U},
+            {0x1602,0,1,3U},{0x1602,1,4,0x60400010U},
+            {0x1602,2,4,0x60600008U},{0x1602,3,4,0x60FF0020U},
+            {0x1802,1,4,0x380U+NODE},{0x1802,2,1,255U},
+            {0x1A02,0,1,2U},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
+        };
+        for(unsigned i=0;i<sizeof velocity_maps/sizeof velocity_maps[0];++i)
+            if(!u_eq(velocity_maps[i].idx,velocity_maps[i].sub,
+                velocity_maps[i].width,velocity_maps[i].val))return false;
+    }
     u_hb_due=now();
-    if(!u_service(now()+2000LL)||!u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)||
-       !u_state(7U,u_neutral,0U))return false;
+    return u_service(now()+2000LL)&&u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)&&
+       u_state(mode,u_neutral,0U);
+}
+static bool u_run(void){
+    if(!u_prepare())return false;
     /* The first same-cache RPDO is isolated. No SYNC until an independent
      * post-RPDO register snapshot proves the original CW/SW is unchanged. */
     if(!u_rpdo_once(now()+2000LL))return false;
@@ -1057,10 +1109,120 @@ static void u_test(void){
     printf("No further CAN commands. Switch motor power off using the local independent cutoff; on a fault or unexpected motion act immediately, not after the log. Verify safe state before another run. No automatic restart.\n");
 }
 
+
+/* W: actual velocity readback. Fixed ±30 motor rpm only, no SYNC or
+ * changed position demand. Supervised free unloaded motor and independent
+ * cutoff are mandatory; software monitors are not safety-rated limits.
+ * No new nonzero command after any error. */
+static bool w_command(uint16_t cw,int32_t target){
+    bool allowed=(cw==0x000FU&&(target==0||target==30||target== -30))||
+                 ((cw==0x010FU||cw==2U)&&target==0);
+    if(!w_mode||!w_live||u_phase!=U_OP||!allowed||
+       !u_drain()||!u_fresh()||!u_clean())return fail("W_COMMAND_GUARD");
+    uint32_t raw=(uint32_t)target;
+    CanFrame f={.id=0x400U+NODE,.dlc=7U};
+    f.data[0]=(uint8_t)cw;f.data[1]=(uint8_t)(cw>>8);f.data[2]=3U;
+    for(unsigned i=0;i<4U;++i)f.data[3U+i]=(uint8_t)(raw>>(8U*i));
+    int64_t t=0;
+    w_cw=cw;w_target=target;
+    if(!u_service(now()+2000LL)||!d2d_send(&f,now()+5000LL,&t))
+        return fail("W_COMMAND_TX");
+    ++w_commands;return true;
+}
+static bool w_sample(bool *zero,bool *reached){
+    if(w_samples>=sizeof w_log/sizeof w_log[0])return fail("W_TRACE_FULL");
+    uint32_t speed=0,position=0,sw=0,cw=0,cur=0,voltage=0,alarm=0,target=0;
+    if(!u_read(0x606C,0,2,&speed)||!u_read(0x6041,0,2,&sw)||
+       !u_read(0x6040,0,2,&cw)||!u_read(0x260E,0,2,&alarm)||
+       !u_read(0x60FF,0,4,&target)||!u_read(0x6064,0,4,&position)||
+       !u_read(0x6078,0,2,&cur)||!u_read(0x6079,0,2,&voltage))return false;
+    int32_t rpm10=w_signed16(speed);
+    unsigned i=w_samples++;
+    w_log[i].t=now();w_log[i].stage=w_stage;w_log[i].target=w_target;
+    w_log[i].speed=rpm10;w_log[i].position=position;w_log[i].cw=cw;w_log[i].sw=sw;
+    w_log[i].current=cur;w_log[i].voltage=voltage;
+    w_log[i].pdo_t=w_pdo_time;w_log[i].pdo_position=w_pdo_pos;w_log[i].pdo_speed=w_pdo_speed;
+    if(rpm10>w_peak_pos)w_peak_pos=rpm10;
+    if(rpm10<w_peak_neg)w_peak_neg=rpm10;
+    if(alarm||cur>4000U||voltage*10U<324U*327U||voltage*10U>396U*327U||
+       rpm10>500||rpm10< -500||target!=(uint32_t)w_target||cw!=w_cw||
+       (w_cw==2U?!u_status_ok(sw):!w_sw_ok(sw)))
+        return fail("W_REGISTER_GUARD");
+    if((w_target>0&&rpm10< -10)||(w_target<0&&rpm10>10))
+        return fail("W_DIRECTION");
+    if(w_cw!=2U)w_enabled=true;
+    *zero=rpm10>= -10&&rpm10<=10;
+    *reached=w_target>0?(rpm10>=270&&rpm10<=330):
+        w_target<0?(rpm10>= -330&&rpm10<= -270):*zero;
+    return u_fresh()&&u_clean();
+}
+static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duration_ms){
+    w_stage=stage;
+    w_end=now()+(int64_t)duration_ms*1000LL+120000LL;
+    if(!w_command(cw,target))return false;
+    int64_t start=now(),end=start+(int64_t)duration_ms*1000LL;
+    unsigned consecutive=0;bool attained=false;
+    /* Initial settle is bounded; command and all subsequent samples remain
+     * in one absolute segment budget. No serial output while energized. */
+    if(!u_wait(start+30000LL))return false;
+    while(now()+85000LL<end){
+        bool zero=false,reached=false;
+        if(!w_sample(&zero,&reached))return false;
+        if(target==0)consecutive=zero?consecutive+1U:0U;
+        else if(reached)attained=true;
+        int64_t next=now()+10000LL;
+        if(next<end&&!u_wait(next))return false;
+    }
+    if(target==0&&consecutive<3U)return fail("W_ZERO_NOT_CONFIRMED");
+    if(target!=0&&!attained)return fail("W_SPEED_NOT_REACHED");
+    return true;
+}
+static bool w_run(void){
+    if(!u_prepare())return false;
+    w_live=true;w_end=now()+1000000LL;
+    /* Enable at zero first. Positive/reverse demand allowed only after
+     * verified CW, SW, alarm, measured zero speed and target readback. */
+    if(!w_segment(1U,0x000FU,0,500U)||
+       !w_segment(2U,0x000FU,30,800U)||
+       !w_segment(3U,0x000FU,0,800U)||
+       !w_segment(4U,0x000FU,-30,800U)||
+       !w_segment(5U,0x000FU,0,800U)||
+       !w_segment(6U,0x010FU,0,500U)||
+       !w_segment(7U,2U,0,500U))return false;
+    /* Do not compare post-motion encoder to the pre-motion cache.
+     * Power-off follows this verified disabled/zero register snapshot. */
+    w_enabled=false;w_live=false;u_neutral_valid=false;
+    if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL))return false;
+    return u_state(3U,u_neutral,0U)&&u_clean();
+}
+static void w_test(void){
+    w_mode=true;
+    if(!d2d_bus_init()){printf("D08_W_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&w_run();
+    if(!ok)fail("W_STOPPED");
+    /* Local independent cutoff is the primary fault stop. No speculative
+     * recovery/enable/halt write after ambiguous feedback or transport. */
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_W_END,%s,stage=%u,commands=%u,samples=%u,tpdo3=%u,hb=%u,hb_max_gap_us=%" PRId64 ",peak_pos_raw=%" PRId32 ",peak_neg_raw=%" PRId32 ",reason=%s\n",
+        ok?"COMPLETE":"STOPPED",w_stage,w_commands,w_samples,w_pdo3,u_hb_tx,u_hb_gap,w_peak_pos,w_peak_neg,reason);
+    printf("Switch off motor power NOW using independent cutoff; no further CAN commands. On unexpected motion/fault use cutoff immediately, not after logging.\n");
+    printf("D08_W_DETAIL,index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,sw=%04X,config=%u,phase=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
+        (unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)u_last_sw,u_config,u_phase,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
+    printf("W_SAMPLE,t_us,stage,target_rpm,sdo_velocity_raw,position_raw,cw,sw,current_raw,voltage_raw,tpdo3_t_us,tpdo3_position_raw,tpdo3_speed_hex\n");
+    for(unsigned i=0;i<w_samples;++i){
+        printf("W_SAMPLE,%" PRId64 ",%u,%" PRId32 ",%" PRId32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%" PRIu32 ",%" PRIu32 ",%" PRId64 ",%" PRIu32 ",%08" PRIX32 "\n",
+            w_log[i].t,w_log[i].stage,w_log[i].target,w_log[i].speed,w_log[i].position,w_log[i].cw,w_log[i].sw,
+            w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed);
+    }
+}
+
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -1074,6 +1236,15 @@ void app_main(void){
     if(c=='l'){d2d_hil_controller(false);return;}
     if(c=='f'){d2d_hil_controller(true);return;}
     if(c=='m'){d2d_run(8);return;}
+    if(c=='w'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W only with all safeguards, otherwise cancel. Cold power cycle required.\n");
+        fflush(stdout);
+        unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count!=1U||first!='W'){printf("D08_W_CANCELLED\n");return;}
+        w_test();return;
+    }
     if(c=='u'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_U_BLOCKED_JOINT\n");return;}
         printf("D08-U: powered unloaded actuator test; RPDO4 may energize the drive. Secure motor, no attached arm/load, clear free-rotation exclusion area, rated supply, sole CAN controller and verified independent motor-power cutoff within operator reach. No intentional movement; cutoff immediately on unexpected torque/motion, abnormal sound or fault. Start only after cold power cycle. No explicit enable or changed target. Enter U only if all bench safeguards verified, otherwise cancel.\n");
