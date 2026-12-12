@@ -1,32 +1,144 @@
 /* D05 profile retention diagnosis. Independent physical torque inhibition
- * throughout. No controlword, target, mode, NMT, SYNC or persistent save.
+ * throughout. No controlword, target, mode, NMT START, SYNC or save.
  * 10/100 are raw test settings, not safety-rated limits. */
 #include "test_console.h"
 #include "motor_test_inhibited_session.h"
+#include "canopen_nmt.h"
 
 typedef struct {
     const char *phase;
     int64_t t;
     uint32_t speed,accel,velocity_target,cw,sw,alarm,position;
 } ProfileSample;
-static ProfileSample samples[16];
+static ProfileSample samples[24];
+static uint32_t expected_cw=0,expected_sw=0;
+static uint8_t entry_state=0;
+static bool startup_ok=false;
 static unsigned sample_count=0;
 static bool alarm_written=false,recovered=false,healthy_written=false,alarm_return=false;
 
 static bool baseline(uint32_t alarm){
     return prep_read_eq(0x2615,0,2,NODE)&&
-        prep_read_eq(0x6040,0,2,0U)&&prep_read_eq(0x6041,0,2,0x0434U)&&
+        prep_read_eq(0x6040,0,2,expected_cw)&&prep_read_eq(0x6041,0,2,expected_sw)&&
         prep_read_eq(0x260E,0,2,alarm)&&prep_read_eq(0x6060,0,1,1U)&&
         prep_read_eq(0x1017,0,2,100U)&&prep_read_eq(0x1016,1,4,0x007F07D0U);
 }
+/* Cold entry is a separate bounded receive policy. Only the known node's
+ * heartbeat and its unsolicited TPDO1/3 are allowed. No arbitrary sends. */
+static bool cold_frame(const CanFrame *f,uint8_t *state){
+    if(f->id==canopen_heartbeat_id(NODE)){
+        if(f->dlc!=1||(f->data[0]!=5U&&f->data[0]!=0x7FU&&f->data[0]!=4U))
+            return prep_fail("ENTRY_HEARTBEAT_INVALID");
+        if(state)*state=f->data[0];
+        prep_trace("ENTRY_HEARTBEAT",f);
+        return true;
+    }
+    if((f->id==0x180U+NODE&&f->dlc==6U)||(f->id==0x380U+NODE&&f->dlc==8U))
+        return true;
+    return prep_fail("ENTRY_UNEXPECTED_FRAME");
+}
+static bool cold_read(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){
+    CanFrame f={0};int64_t end=esp_timer_get_time()+10000;
+    for(;;){
+        CanBackendResult r=can_backend_receive(&prep_bus,&f);
+        if(r==CAN_BACKEND_WOULD_BLOCK)break;
+        if(r!=CAN_BACKEND_OK||esp_timer_get_time()>=end||!cold_frame(&f,NULL))return false;
+    }
+    if(!canopen_sdo_build_read(NODE,idx,sub,&f))return false;
+    prep_trace("ENTRY_READ_REQUEST",&f);
+    if(can_backend_send(&prep_bus,&f)!=CAN_BACKEND_OK)return prep_fail("ENTRY_READ_TX");
+    end=esp_timer_get_time()+250000;
+    while(esp_timer_get_time()<end){
+        CanopenSdoResponse p={0};
+        CanBackendResult r=can_backend_receive(&prep_bus,&f);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK)return prep_fail("ENTRY_READ_RX");
+        if(!prep_is_sdo(&f)){if(!cold_frame(&f,NULL))return false;continue;}
+        prep_trace("ENTRY_READ_RESPONSE",&f);
+        if(f.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&f,&p)||
+           p.index!=idx||p.subindex!=sub||p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)
+            return prep_fail("ENTRY_SDO_RESPONSE");
+        *v=p.value;return true;
+    }
+    return prep_fail("ENTRY_READ_TIMEOUT");
+}
+static bool cold_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
+    uint32_t v=0;
+    return cold_read(idx,sub,width,&v)&&(v==expected||prep_fail("ENTRY_READBACK"));
+}
+static bool entry_observe(void){
+    int64_t end=esp_timer_get_time()+3500000;
+    unsigned count=0;
+    while(esp_timer_get_time()<end){
+        CanFrame f={0};uint8_t state=0;
+        CanBackendResult r=can_backend_receive(&prep_bus,&f);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK||!cold_frame(&f,&state))return false;
+        if(state){
+            if(entry_state&&entry_state!=state)return prep_fail("ENTRY_STATE_CHANGED");
+            entry_state=state;++count;
+        }
+    }
+    return count>=3U||prep_fail("ENTRY_HEARTBEAT_MISSING");
+}
+static bool cold_preop(void){
+    CanFrame f={0};
+    if(!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL,NODE,&f))return false;
+    prep_trace("NMT_PREOP_REQUEST",&f);
+    if(can_backend_send(&prep_bus,&f)!=CAN_BACKEND_OK)return prep_fail("NMT_PREOP_TX");
+    int64_t end=esp_timer_get_time()+4500000,last_pdo=esp_timer_get_time();
+    unsigned count=0;
+    while(esp_timer_get_time()<end){
+        uint8_t state=0;
+        CanBackendResult r=can_backend_receive(&prep_bus,&f);
+        if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(r!=CAN_BACKEND_OK||!cold_frame(&f,&state))return false;
+        if(state==0x7FU)++count;
+        else if(state){if(state!=5U||count)return prep_fail("PREOP_STATE_CHANGED");}
+        else {last_pdo=esp_timer_get_time();if(count)return prep_fail("PREOP_PDO_CONTINUED");}
+        if(count>=3U&&esp_timer_get_time()-last_pdo>=1000000)return true;
+    }
+    return prep_fail("PREOP_NOT_OBSERVED");
+}
+static bool setup_entry(void){
+    uint32_t producer=0;
+    if(!entry_observe()||
+       !cold_eq(0x2615,0,2,NODE)||!cold_read(0x6040,0,2,&expected_cw)||
+       !cold_read(0x6041,0,2,&expected_sw)||
+       !cold_eq(0x260E,0,2,entry_state==4U?0x20U:0U)||
+       !cold_eq(0x6060,0,1,1U)||!cold_eq(0x1016,1,4,0x007F07D0U)||
+       !cold_read(0x1017,0,2,&producer))return false;
+    if(!((expected_cw==2U&&expected_sw==0x0414U)||
+         (expected_cw==0U&&expected_sw==0x0434U)))
+        return prep_fail("ENTRY_CONTROL_STATUS");
+    if(producer!=1000U&&producer!=100U)return prep_fail("ENTRY_PRODUCER");
+    if(entry_state==5U&&!cold_preop())return false;
+    if(entry_state!=4U&&entry_state!=5U&&entry_state!=0x7FU)return false;
+    if(!prep_read_eq(0x6040,0,2,expected_cw)||
+       !prep_read_eq(0x6041,0,2,expected_sw)||
+       !prep_read_eq(0x260E,0,2,entry_state==4U?0x20U:0U))return false;
+    if(producer==1000U){
+        CanFrame tx={0};
+        if(!canopen_sdo_build_write_u16(NODE,0x1017,0,100U,&tx)||
+           !prep_exchange(&tx,0x1017,0,0,true,NULL))return false;
+    }
+    if(!prep_read_eq(0x1017,0,2,100U)||
+       !prep_observe_state(entry_state==4U?4U:0x7FU))return false;
+    return baseline(entry_state==4U?0x20U:0U);
+}
+
 static bool profile_write(uint16_t idx,uint32_t value){
     CanFrame f={0};
     if(idx!=0x6081U&&idx!=0x6083U)return prep_fail("PROFILE_WRITE_ALLOWLIST");
-    return canopen_sdo_build_write_u32(NODE,idx,0,value,&f)&&
-        prep_exchange(&f,idx,0,0,true,NULL)&&prep_read_eq(idx,0,4,value);
+    uint32_t actual=0;
+    if(!canopen_sdo_build_write_u32(NODE,idx,0,value,&f)||
+       !prep_exchange(&f,idx,0,0,true,NULL)||!prep_read_object(idx,0,4,&actual))return false;
+    /* A mismatched profile readback is evidence, not an enable permission. */
+    printf("PROFILE_WRITE,0x%04X,requested=%" PRIu32 ",actual=%" PRIu32 "\n",(unsigned)idx,value,actual);
+    return true;
 }
 static bool sample(const char *phase,uint32_t expected_alarm){
-    if(sample_count>=16U)return prep_fail("SAMPLE_CAPACITY");
+    if(sample_count>=24U)return prep_fail("SAMPLE_CAPACITY");
     ProfileSample *s=&samples[sample_count];
     s->phase=phase;s->t=esp_timer_get_time();
     if(!prep_read_object(0x6040,0,2,&s->cw)||
@@ -37,7 +149,7 @@ static bool sample(const char *phase,uint32_t expected_alarm){
        !prep_read_object(0x60FF,0,4,&s->velocity_target)||
        !prep_read_object(0x6064,0,4,&s->position))return false;
     ++sample_count;
-    if(s->cw!=0||s->sw!=0x0434U||s->alarm!=expected_alarm||s->velocity_target!=0)
+    if(s->cw!=expected_cw||s->sw!=expected_sw||s->alarm!=expected_alarm||s->velocity_target!=0)
         return prep_fail("DISABLED_BASELINE_CHANGED");
     return true;
 }
@@ -99,12 +211,25 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D05: PROFILE RETENTION DIAGNOSTIC =====\n");
     printf("M8025B node2 only. Maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n");
-    printf("Compare profile retention with watchdog alarm, then with heartbeat recovery while inhibited, then after withdrawal. Recovery may clear alarm. No controlword, target, mode, NMT, SYNC, enable or save.\n");
+    printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited profile diagnostics across watchdog states. No controlword, target, mode, NMT START, SYNC, enable or save.\n");
     printf("Type r then Enter only with prerequisites established.\n");
     if(NODE!=2U||!test_confirm_run())return;
     can_twai_init(&prep_bus);
-    if(!can_backend_valid(&prep_bus)||!prep_observe_state(4U)||!baseline(0x20U)||
-       !sample("ALARM_BASELINE",0x20U))goto done;
+    if(!can_backend_valid(&prep_bus)||!setup_entry())goto done;
+    startup_ok=true;
+    printf("STARTUP_PASS,entry=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",(unsigned)entry_state,expected_cw,expected_sw);
+    /* Cold entry: establish a heartbeat train in pre-op, then deliberately
+     * withdraw it before comparing alarm and recovered profiles.
+     * No re-enable or target writes at any stage. */
+    if(entry_state!=4U){
+        if(!recover_inhibited()||!sample("COLD_HEALTHY_BASELINE",0U))goto done;
+        if(!profile_write(0x6081,10U)||!profile_write(0x6083,100U))goto done;
+        if(!series("COLD_HEALTHY_PROFILE",0U)||!baseline(0U))goto done;
+        if(!observe_alarm_return())goto done;
+        /* Allow a distinct recovery only within this explicitly inhibited
+         * diagnostic. No automatic operational restart is implemented. */
+    }
+    if(!sample("ALARM_BASELINE",0x20U))goto done;
     if(!profile_write(0x6081,10U)||!profile_write(0x6083,100U))goto done;
     alarm_written=true;
     if(!series("ALARM_PROFILE",0x20U)||!baseline(0x20U))goto done;
@@ -124,6 +249,7 @@ done:
         printf("PROFILE,%s,%" PRId64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%08" PRIX32 "\n",
             s->phase,s->t,s->speed,s->accel,s->velocity_target,s->cw,s->sw,s->alarm,s->position);
     }
+    printf("D05_STARTUP,%s\n",startup_ok?"PASS":"FAIL_OR_BLOCKED");
     printf("D05_PROFILE_END,alarm_write=%u,recovery=%u,healthy_write=%u,alarm_return=%u,samples=%u,reason=%s\n",
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
