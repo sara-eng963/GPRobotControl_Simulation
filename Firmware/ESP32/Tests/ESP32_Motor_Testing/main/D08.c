@@ -30,6 +30,9 @@ static uint8_t bad_dlc,bad_data[8];
 static uint16_t failed_index;
 static uint32_t bad_value;
 static bool neutral_only,neutral_attempted,neutral_ack;
+static bool verify_only;
+static unsigned verify_velocity_excursions;
+static int32_t verify_vel_min,verify_vel_max;
 static uint32_t neutral_old,neutral_value;
 static int64_t neutral_tx_us,neutral_ack_us;
 static unsigned neutral_n;
@@ -142,17 +145,27 @@ static bool neutral_sample(const char *stage){
        !read_slow(0x6064,0,4,&neutral_trace[i].pos))return false;
     neutral_trace[i].t=now();++neutral_n;
     if(neutral_trace[i].cw!=0U||neutral_trace[i].sw!=0x0434U||
-       neutral_trace[i].alarm!=0x20U||
-       (neutral_trace[i].vel!=0U&&neutral_trace[i].vel!=1U&&neutral_trace[i].vel!=0xFFFFU))
+       neutral_trace[i].alarm!=0x20U)
         return fail("N_REGISTER_STATE_CHANGED");
-    uint32_t expect=neutral_attempted?neutral_value:neutral_old;
+    bool velocity_excursion=neutral_trace[i].vel!=0U&&neutral_trace[i].vel!=1U&&neutral_trace[i].vel!=0xFFFFU;
+    /* Original N write-test velocity guard remains unchanged. V is a
+     * separate read-only observation, never a motion-readiness decision. */
+    if(!verify_only&&velocity_excursion)return fail("N_VELOCITY_GUARD");
+    if(verify_only){
+        int32_t v=(int32_t)neutral_trace[i].vel;
+        if(v>=32768)v-=65536;
+        if(i==0U||v<verify_vel_min)verify_vel_min=v;
+        if(i==0U||v>verify_vel_max)verify_vel_max=v;
+        if(velocity_excursion)++verify_velocity_excursions;
+    }
+    uint32_t expect=(neutral_attempted||verify_only)?neutral_value:neutral_old;
     if(neutral_trace[i].target!=expect)return fail("N_CACHE_MISMATCH");
-    if(neutral_attempted&&raw_diff(neutral_trace[i].pos,neutral_value)>8)
+    if((neutral_attempted||verify_only)&&raw_diff(neutral_trace[i].pos,neutral_value)>8)
         return fail("N_POSITION_DIAGNOSTIC_LIMIT");
     return fresh();
 }
 static bool neutral_write_once(void){
-    if(!neutral_only||TEST_JOINT!=2U||NODE!=2U||neutral_attempted||
+    if(!neutral_only||verify_only||TEST_JOINT!=2U||NODE!=2U||neutral_attempted||
        neutral_n!=5U||!drain()||!fresh())return fail("N_WRITE_PRECHECK");
     /* Last sample included current cw/sw/alarm, old cache, velocity and
      * actual position. No operator-selected demand; no rounding or scaling. */
@@ -209,6 +222,22 @@ static bool neutral_initialize(void){
         return fail("N_FINAL_BASELINE");
     return true;
 }
+/* D08-V: finish evidence collection after the acknowledged N write.
+ * No download path is called. Retain the original eight-count limit.
+ * Nonzero velocity excursions remain explicitly unresolved evidence. */
+static bool neutral_verify(void){
+    if(!verify_only||neutral_only||!wait_idle(1200)||hb<3U||!fresh()||!baseline())
+        return fail("V_ENTRY");
+    neutral_value=0x087A1E26U;
+    if(cache!=neutral_value)return fail("V_CACHE_NOT_RETAINED");
+    if(raw_diff(actual,neutral_value)>8)return fail("V_ENTRY_POSITION_LIMIT");
+    for(unsigned i=0;i<13U;i++){
+        if(!neutral_sample("VERIFY_READ_ONLY")||!wait_idle(250))return false;
+    }
+    if(!baseline()||cache!=neutral_value||raw_diff(actual,neutral_value)>8)
+        return fail("V_FINAL_BASELINE");
+    return true;
+}
 static void neutral_report(bool ok){
     if(neutral_attempted){
         printf("D08_N_TX,%" PRId64 ",%03X,%u,",neutral_tx_us,(unsigned)neutral_tx.id,(unsigned)neutral_tx.dlc);
@@ -223,6 +252,22 @@ static void neutral_report(bool ok){
     for(unsigned i=0;i<neutral_n;i++)printf("D08_N_SAMPLE,%u,%s,%" PRId64 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",target=%08" PRIX32 ",pos=%08" PRIX32 ",vel=%04" PRIX32 "\n",
         i+1U,neutral_trace[i].stage,neutral_trace[i].t,neutral_trace[i].cw,neutral_trace[i].sw,
         neutral_trace[i].alarm,neutral_trace[i].target,neutral_trace[i].pos,neutral_trace[i].vel);
+    if(verify_only){
+        int64_t span=0,max_delta=0;
+        for(unsigned i=0;i<neutral_n;i++){
+            int64_t d=raw_diff(neutral_trace[i].pos,neutral_value);
+            if(d>max_delta)max_delta=d;
+            for(unsigned j=0;j<i;j++){
+                d=raw_diff(neutral_trace[i].pos,neutral_trace[j].pos);
+                if(d>span)span=d;
+            }
+        }
+        printf("D08_V_END,%s,samples=%u,cache=%08" PRIX32 ",actual=%08" PRIX32 ",span_counts=%" PRId64 ",max_delta=%" PRId64 ",velocity_min=%" PRId32 ",velocity_max=%" PRId32 ",velocity_excursions=%u,writes=0,reason=%s\n",
+            ok?"COMPLETE_READ_ONLY":"STOPPED",neutral_n,cache,actual,span,max_delta,
+            verify_vel_min,verify_vel_max,verify_velocity_excursions,reason);
+        printf("Velocity excursions are observations, not a relaxed motion-readiness gate. No physical safety or streaming authorization inferred.\n");
+        return;
+    }
     printf("D08_N_END,%s,attempted=%u,ack=%u,samples=%u,old_cache=%08" PRIX32 ",initialized_cache=%08" PRIX32 ",last_cache=%08" PRIX32 ",last_actual=%08" PRIX32 ",reason=%s\n",
         ok?"COMPLETE_REGISTER_ONLY":"STOPPED",(unsigned)neutral_attempted,(unsigned)neutral_ack,
         neutral_n,neutral_old,neutral_value,cache,actual,reason);
@@ -266,7 +311,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); n = inhibited one-shot cache initialization; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -274,9 +319,16 @@ void app_main(void){
     if(n!=1U)return;
     if(c=='s'){d2d_simulate();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t'&&c!='n')return;
+    if(c!='t'&&c!='n'&&c!='v')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
-    neutral_only=c=='n';
+    neutral_only=c=='n';verify_only=c=='v';
+    if(verify_only){
+        printf("D08-V: read-only verification of previously acknowledged cache write. Maintain independent physical torque inhibition and all bench safeguards. No SDO downloads, heartbeat, NMT, RPDO or SYNC. Not a motion-readiness test.\n");
+        can_twai_init(&bus);
+        bool ok=can_backend_valid(&bus)&&neutral_verify();
+        can_twai_print_status();neutral_report(ok);
+        return;
+    }
     if(neutral_only){
         printf("D08-N: one 607A download of freshly read actual position under exact disabled alarm baseline. A register write may have internal effects. Do not proceed without independently verified continuous physical torque inhibition, secured unloaded fixture, rated supply, independent stop/brake and no other controller. No heartbeat, NMT, RPDO, SYNC, enable or mode writes.\n");
         printf("Enter N only if all physical prerequisites are independently verified; any other non-newline key cancels.\n");
