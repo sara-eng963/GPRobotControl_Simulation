@@ -113,7 +113,7 @@ static bool valid_steps(const Step *s,unsigned n,bool trigger) {
     return true;
 }
 static bool valid_profile(void) {
-    return p.approved && canopen_node_id_valid(p.node) && p.mode==1 &&
+    return p.approved && p.node==TEST_NODE && canopen_node_id_valid(p.node) && p.mode==1 &&
         p.neutral_index==0x607AU && p.neutral_sub==0 &&
         p.initial_mask && (p.initial_mask & ALARM_BIT) && !(p.initial_status & ALARM_BIT) &&
         !(p.initial_status & (uint16_t)~p.initial_mask) &&
@@ -298,7 +298,7 @@ void app_main(void) {
     p=lab_profile;
     printf("\n===== D06: BOUNDED POSITION MOVES =====\n");
     if (!valid_profile() || !calculate_targets()) {
-        printf("D06 BLOCKED: review 2A profile; no CAN initialized or commands sent.\n"); return;
+        printf("D06 BLOCKED: review 2A profile and selected TEST_NODE; no CAN initialized or commands sent.\n"); return;
     }
     printf("One secured unloaded actuator, verified 1 Mbit/s, D01-D05 physical tests passed.\n");
     printf("Confirm independent stop, safe travel, brake, neutralized cached targets,\n");
