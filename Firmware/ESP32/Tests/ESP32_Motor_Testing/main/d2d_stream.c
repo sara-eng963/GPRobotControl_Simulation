@@ -8,6 +8,7 @@
 #include "d2d_profile.h"
 #include "canopen_ids.h"
 #include "canopen_sdo.h"
+#include "canopen_heartbeat.h"
 #include "avatar_m_pdo.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -48,7 +49,8 @@ static bool stop_sent,disable_verified,sdo_ambiguous;
  * The actual run_cycles() logic below is exercised; virtual times are
  * inputs, not measured latency. All production lab profiles stay locked. */
 typedef enum { SIM_OK, SIM_MISSING, SIM_DUPLICATE, SIM_BAD_STATUS,
-    SIM_TX_FAIL, SIM_LATE, SIM_FOREIGN_SYNC, SIM_BUS_ERROR, SIM_STALE_HB } SimCase;
+    SIM_TX_FAIL, SIM_LATE, SIM_FOREIGN_SYNC, SIM_BUS_ERROR, SIM_STALE_HB,
+    SIM_HB_OK, SIM_HB_TX_FAIL, SIM_HB_LATE, SIM_HB_NODE_LOSS, SIM_HB_SLOW } SimCase;
 static bool sim_active;
 static SimCase sim_case;
 static int64_t sim_us;
@@ -56,6 +58,22 @@ static unsigned sim_tx_mask,sim_rx_mask,sim_syncs,sim_bad_sync,sim_rpdo;
 static D2dBusInfo sim_bus;
 static D2dRx sim_queue[16];
 static unsigned sim_n;
+/* Prospective controller heartbeat service: only the virtual test may
+ * activate it until real actuator startup/recovery has been qualified. */
+#define CONTROLLER_HB_PERIOD_US 100000LL
+#define CONTROLLER_HB_BUDGET_US 2000LL
+static bool controller_hb_active;
+static int64_t controller_hb_due,controller_hb_last,controller_hb_max_gap;
+static unsigned controller_hb_sent,sim_hb_attempts,sim_hb_completed;
+static int64_t sim_motor_hb_due[D2D_MAX_NODES];
+static bool sim_hb_case(void){return sim_case>=SIM_HB_OK;}
+static unsigned sim_next_motor_hb(void){
+    unsigned best=D2D_MAX_NODES;
+    if(sim_hb_case())for(unsigned i=0;i<p.count;i++)
+        if(sim_motor_hb_due[i]!=INT64_MAX&&(best==D2D_MAX_NODES||
+           sim_motor_hb_due[i]<sim_motor_hb_due[best]))best=i;
+    return best;
+}
 static bool sim_enqueue(const CanFrame *f,int64_t t){
     if(sim_n>=sizeof sim_queue/sizeof sim_queue[0])return false;
     unsigned j=sim_n++;
@@ -65,6 +83,15 @@ static bool sim_enqueue(const CanFrame *f,int64_t t){
 }
 static bool scheduler_pop(D2dRx *r){
     if(!sim_active)return d2d_pop(r);
+    unsigned h=sim_next_motor_hb();
+    if(h<D2D_MAX_NODES&&sim_motor_hb_due[h]<=sim_us&&
+       (!sim_n||sim_motor_hb_due[h]<=sim_queue[0].us)){
+        *r=(D2dRx){.us=sim_motor_hb_due[h]};
+        if(!canopen_heartbeat_build(p.motor[h].id,CANOPEN_HEARTBEAT_OPERATIONAL,&r->frame))
+            return false;
+        sim_motor_hb_due[h]+=CONTROLLER_HB_PERIOD_US;
+        return true;
+    }
     if(!sim_n||sim_queue[0].us>sim_us)return false;
     *r=sim_queue[0];--sim_n;
     memmove(sim_queue,sim_queue+1,sim_n*sizeof sim_queue[0]);
@@ -75,8 +102,11 @@ static bool scheduler_pop(D2dRx *r){
 static bool scheduler_wait(int64_t deadline){
     if(!sim_active)return d2d_wait(deadline);
     if(sim_us>=deadline)return false;
-    sim_us=sim_n&&sim_queue[0].us<deadline?sim_queue[0].us:deadline;
-    return sim_us<deadline;
+    int64_t next=sim_n&&sim_queue[0].us<deadline?sim_queue[0].us:deadline;
+    unsigned h=sim_next_motor_hb();
+    if(h<D2D_MAX_NODES&&sim_motor_hb_due[h]<next)next=sim_motor_hb_due[h];
+    if(next<sim_us)next=sim_us;
+    sim_us=next;return sim_us<deadline;
 }
 static bool scheduler_info(D2dBusInfo *out){
     if(!sim_active)return d2d_info(out);
@@ -87,6 +117,14 @@ static bool scheduler_ok(void){
 }
 static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
     if(!sim_active)return d2d_send(f,deadline,done);
+    if(f->id==0x77FU&&f->dlc==1U&&f->data[0]==5U){
+        if(!controller_hb_active)return false;
+        ++sim_hb_attempts;
+        if(sim_case==SIM_HB_TX_FAIL&&sim_hb_attempts==2U)return false;
+        if(sim_case==SIM_HB_SLOW&&sim_hb_attempts==2U){sim_us=deadline;return false;}
+        if(sim_us+60>=deadline)return false;
+        sim_us+=60;*done=sim_us;++sim_hb_completed;return true;
+    }
     if(sim_us+120>=deadline)return false;
     if(f->id==0x80U&&f->dlc==0U){
         unsigned mask=(1U<<p.count)-1U;
@@ -155,6 +193,32 @@ static bool arm(void){
 }
 static bool transport(void){return scheduler_ok()||error("transport_failure");}
 static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!scheduler_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
+/* Service only at a cycle boundary, never between staging and SYNC.
+ * Absolute phase, no catch-up burst or retry; fail before new RPDOs if
+ * heartbeat delivery is overdue or its completion is uncertain. */
+static bool controller_heartbeat_service(int64_t cycle_end){
+    if(!controller_hb_active)return true;
+    if(!sim_active)return error("heartbeat_hardware_not_reviewed");
+    int64_t t=now();
+    if(t<controller_hb_due)return true;
+    int64_t deadline=controller_hb_due+CONTROLLER_HB_BUDGET_US;
+    if(deadline>cycle_end)deadline=cycle_end;
+    if(t>=deadline)return error("controller_heartbeat_overdue");
+    CanFrame f={0};int64_t done=0;
+    if(!canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&f))
+        return error("controller_heartbeat_build");
+    if(!send(&f,deadline,&done))return false;
+    if(done>=deadline||now()>=deadline)return error("controller_heartbeat_deadline");
+    if(controller_hb_last){
+        int64_t gap=done-controller_hb_last;
+        if(gap>controller_hb_max_gap)controller_hb_max_gap=gap;
+        if(gap>CONTROLLER_HB_PERIOD_US+CONTROLLER_HB_BUDGET_US)
+            return error("controller_heartbeat_gap");
+    }
+    controller_hb_last=done;++controller_hb_sent;
+    controller_hb_due+=CONTROLLER_HB_PERIOD_US;
+    return true;
+}
 static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f,r->us);if(trace_overflow&&!cleanup)return false;for(unsigned i=0;i<p.count;i++){
     const D2dMotor *m=&p.motor[i];if(f->id==canopen_rpdo4_id(m->id)||f->id==canopen_sdo_rx_id(m->id))return error("foreign_controller_command");
     if(f->id==canopen_heartbeat_id(m->id)){if(f->dlc!=1||f->data[0]!=5)return error("heartbeat_state");hb[i]=r->us;return true;}
@@ -183,6 +247,7 @@ static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,boo
 static bool target(unsigned i,unsigned k,int32_t *cmd,int32_t *expected){D2dMotor *m=&p.motor[i];double a=0;if(p.motion&&k>=p.hold_cycles&&k<=p.hold_cycles+p.move_cycles){double x=(double)(k-p.hold_cycles)/p.move_cycles;a=m->amplitude_rad*0.5*(1-cos(2*PI*x));}double c=m->neutral_cmd+m->command_counts_per_rad*a,e=m->reference_feedback+m->feedback_counts_per_rad*a;if(!isfinite(c)||!isfinite(e)||c<INT32_MIN||c>INT32_MAX||e<INT32_MIN||e>INT32_MAX)return false;*cmd=(int32_t)llround(c);*expected=(int32_t)llround(e);return in_range(*cmd,m->lower_cmd,m->upper_cmd)&&in_range(*expected,m->lower_feedback,m->upper_feedback);}
 static bool bus_clean(void){D2dBusInfo b;if(!scheduler_info(&b)||b.drops||b.tec||b.rec||b.errors!=before.errors||b.state!=before.state)return error("can_error_counters");return true;}
 static bool run_cycles(void){int64_t release=now()+p.period_us;streaming=true;for(cycle=1;cycle<=p.cycles;cycle++,release+=p.period_us){while(now()<release){if(!drain()||!fresh(now(),cycle>1))return false;if(now()<release)(void)scheduler_wait(release);if(!transport())return false;}int64_t actual=now(),end=release+p.period_us;CanFrame marker={0};record(3,&marker,release);record(4,&marker,actual);if(trace_overflow)return false;stat(&release_stat,actual-release);if(last_release)stat(&period_stat,actual-last_release);last_release=actual;if(actual-release>p.release_jitter_us||actual>=end||!fresh(actual,cycle>1)||!bus_clean())return error("release_or_bus_deadline");
+        if(!controller_heartbeat_service(end)||!drain()||!fresh(now(),cycle>1)||!bus_clean())return false;
         memset(staged,0,sizeof staged);memset(seen,0,sizeof seen);int32_t next[D2D_MAX_NODES];
         for(unsigned i=0;i<p.count;i++){CanFrame f;int32_t cmd;if(!target(i,cycle-1,&cmd,&next[i])||!avatar_m_build_rpdo4(p.motor[i].id,cmd,&f))return error("target_limit");if(!send(&f,end,&rpdo_done[i]))return false;staged[i]=true;if(!drain())return false;}
         for(;;){if(!drain()||!fresh(now(),false))return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!seen[i])all=false;if(all)break;if(!scheduler_wait(end))return error("missing_tpdo_before_sync");}
@@ -209,7 +274,7 @@ static void dump(void){
     printf("LAB_ACCEPTANCE,PENDING physical observations, independent stop, cache recovery and plan-specific evidence\n");
 }
 void d2d_run(unsigned test){
-    test_no=test;setvbuf(stdin,NULL,_IONBF,0);
+    controller_hb_active=false;test_no=test;setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
     if(test==9U||test==10U){
         p=lab_group_profiles[test-9U];
@@ -261,26 +326,25 @@ void d2d_run(unsigned test){
 }
 
 
-/* Only called from D08 s. Never initializes real CAN or calls d2d_run().
- * Synthetic profile is private to this run and is not motion authorization. */
-void d2d_simulate(void){
-    static const struct {const char *name;SimCase kind;const char *expected;} cases[]={
-        {"six_joint_nominal",SIM_OK,"none"},
-        {"missing_tpdo",SIM_MISSING,"missing_tpdo_before_sync"},
-        {"duplicate_tpdo",SIM_DUPLICATE,"unmatched_tpdo"},
-        {"feedback_fault",SIM_BAD_STATUS,"feedback_fault_or_limit"},
-        {"partial_tx_failure",SIM_TX_FAIL,"tx_failure_or_deadline"},
-        {"late_tpdo",SIM_LATE,"missing_tpdo_before_sync"},
-        {"foreign_sync",SIM_FOREIGN_SYNC,"foreign_sync"},
-        {"bus_error",SIM_BUS_ERROR,"can_error_counters"},
-        {"stale_heartbeat",SIM_STALE_HB,"heartbeat_timeout"}
-    };
+/* D08 s/h exercise the shared scheduler without a physical CAN interface.
+ * No hardware profile is approved or changed by these tests. */
+typedef struct {
+    const char *name;SimCase kind;const char *expected;
+    unsigned cycles,completed,hb_ok,hb_attempts;
+} SimSpec;
+static void simulate_cases(const SimSpec *cases,unsigned count,bool heartbeat){
     unsigned passed=0;
-    for(unsigned j=0;j<sizeof cases/sizeof cases[0];j++){
-        sim_active=true;sim_case=cases[j].kind;sim_us=1000000;
+    for(unsigned j=0;j<count;j++){
+        const SimSpec *c=&cases[j];
+        sim_active=true;sim_case=c->kind;sim_us=1000000;
         sim_n=sim_syncs=sim_bad_sync=sim_rpdo=sim_tx_mask=sim_rx_mask=0;
+        sim_hb_attempts=sim_hb_completed=controller_hb_sent=0;
+        controller_hb_active=heartbeat;
+        controller_hb_due=sim_us+2000;
+        controller_hb_last=controller_hb_max_gap=0;
+        if(sim_case==SIM_HB_LATE)controller_hb_due-=3000;
         memset(&sim_bus,0,sizeof sim_bus);memset(&before,0,sizeof before);
-        memset(&p,0,sizeof p);p.count=6;p.cycles=20;p.period_us=2000;
+        memset(&p,0,sizeof p);p.count=6;p.cycles=c->cycles;p.period_us=2000;
         p.release_jitter_us=100;p.feedback_timeout_us=4000;
         for(unsigned i=0;i<p.count;i++){
             D2dMotor *m=&p.motor[i];m->id=(uint8_t)(i+1);
@@ -289,8 +353,10 @@ void d2d_simulate(void){
             m->lower_cmd=m->lower_feedback=900;m->upper_cmd=m->upper_feedback=1100;
             m->neutral_tolerance_raw=m->tracking_tolerance_raw=8;
             hb[i]=sim_us;fb_us[i]=0;previous_expected[i]=1000;peak_error[i]=0;
+            sim_motor_hb_due[i]=sim_us+CONTROLLER_HB_PERIOD_US;
         }
         if(sim_case==SIM_STALE_HB)hb[2]=sim_us-350001;
+        if(sim_case==SIM_HB_NODE_LOSS)sim_motor_hb_due[2]=INT64_MAX;
         failed=streaming=trace_overflow=cleanup=false;
         reason="none";cycle=complete=frames=other_frames=emcy=0;
         last_release=0;trace=NULL;trace_n=trace_cap=0;bin_width=10;
@@ -298,15 +364,49 @@ void d2d_simulate(void){
         memset(&cycle_stat,0,sizeof cycle_stat);memset(age_stat,0,sizeof age_stat);
         memset(feedback_stat,0,sizeof feedback_stat);
         bool ok=run_cycles();
-        bool nominal=sim_case==SIM_OK;
-        bool pass=nominal?(ok&&!failed&&complete==20U&&sim_syncs==20U&&sim_rpdo==120U&&!sim_bad_sync):
-            (!ok&&failed&&!complete&&!sim_syncs&&!sim_bad_sync&&!strcmp(reason,cases[j].expected));
-        printf("D08_S_CASE,%s,%s,cycles=%u,sync=%u,rpdo=%u,invalid_sync=%u,reason=%s\n",
-               cases[j].name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_bad_sync,reason);
+        bool nominal=!strcmp(c->expected,"none");
+        bool pass=(nominal?(ok&&!failed):(!ok&&failed))&&
+            complete==c->completed&&sim_syncs==c->completed&&!sim_bad_sync&&
+            !strcmp(reason,c->expected)&&controller_hb_sent==c->hb_ok&&
+            sim_hb_completed==c->hb_ok&&sim_hb_attempts==c->hb_attempts;
+        if(nominal&&sim_rpdo!=c->completed*6U)pass=false;
+        if(heartbeat&&(sim_case==SIM_HB_TX_FAIL||sim_case==SIM_HB_SLOW||
+           sim_case==SIM_HB_LATE)&&sim_rpdo!=c->completed*6U)pass=false;
+        if(heartbeat&&controller_hb_sent>1U&&controller_hb_max_gap!=CONTROLLER_HB_PERIOD_US)pass=false;
+        if(heartbeat)
+            printf("D08_H_CASE,%s,%s,cycles=%u,sync=%u,rpdo=%u,hb_attempts=%u,hb_completed=%u,max_gap_us=%" PRId64 ",invalid_sync=%u,reason=%s\n",
+                c->name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_hb_attempts,controller_hb_sent,controller_hb_max_gap,sim_bad_sync,reason);
+        else
+            printf("D08_S_CASE,%s,%s,cycles=%u,sync=%u,rpdo=%u,invalid_sync=%u,reason=%s\n",
+                c->name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_bad_sync,reason);
         if(pass)++passed;
-        sim_active=false;
+        controller_hb_active=false;sim_active=false;
     }
-    printf("D08_S_END,%s,passed=%u,total=%u,physical_can_tx=0\n",
-        passed==sizeof cases/sizeof cases[0]?"PASS":"FAIL",passed,(unsigned)(sizeof cases/sizeof cases[0]));
+    printf("D08_%c_END,%s,passed=%u,total=%u,physical_can_tx=0\n",heartbeat?'H':'S',
+        passed==count?"PASS":"FAIL",passed,count);
     printf("Deterministic virtual-time scheduler evidence only; not physical timing or actuator qualification.\n");
+}
+void d2d_simulate(void){
+    static const SimSpec cases[]={
+        {"six_joint_nominal",SIM_OK,"none",20,20,0,0},
+        {"missing_tpdo",SIM_MISSING,"missing_tpdo_before_sync",20,0,0,0},
+        {"duplicate_tpdo",SIM_DUPLICATE,"unmatched_tpdo",20,0,0,0},
+        {"feedback_fault",SIM_BAD_STATUS,"feedback_fault_or_limit",20,0,0,0},
+        {"partial_tx_failure",SIM_TX_FAIL,"tx_failure_or_deadline",20,0,0,0},
+        {"late_tpdo",SIM_LATE,"missing_tpdo_before_sync",20,0,0,0},
+        {"foreign_sync",SIM_FOREIGN_SYNC,"foreign_sync",20,0,0,0},
+        {"bus_error",SIM_BUS_ERROR,"can_error_counters",20,0,0,0},
+        {"stale_heartbeat",SIM_STALE_HB,"heartbeat_timeout",20,0,0,0}
+    };
+    simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),false);
+}
+void d2d_simulate_heartbeat(void){
+    static const SimSpec cases[]={
+        {"nominal_heartbeat",SIM_HB_OK,"none",200,200,4,4},
+        {"heartbeat_tx_failure",SIM_HB_TX_FAIL,"tx_failure_or_deadline",200,50,1,2},
+        {"overdue_heartbeat",SIM_HB_LATE,"controller_heartbeat_overdue",200,0,0,0},
+        {"heartbeat_completion_deadline",SIM_HB_SLOW,"tx_failure_or_deadline",200,50,1,2},
+        {"midstream_node_heartbeat_loss",SIM_HB_NODE_LOSS,"heartbeat_timeout",200,174,4,4}
+    };
+    simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),true);
 }
