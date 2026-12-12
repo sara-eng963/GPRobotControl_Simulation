@@ -10,6 +10,7 @@
 #include "canopen_ids.h"
 #include "canopen_heartbeat.h"
 #include "canopen_nmt.h"
+#include "avatar_m_pdo.h"
 #include "esp_timer.h"
 #include <inttypes.h>
 #include <stdint.h>
@@ -728,10 +729,297 @@ static void stats(const char *label,const int64_t *a,unsigned n){
            ",p99=%" PRId64 ",max=%" PRId64 "\n",label,n,ordered[0],
            ordered[n/2],ordered[(99U*n+99U)/100U-1U],ordered[n-1]);
 }
+
+/* D08-U: bounded powered, unloaded single-actuator bench test.
+ * No intentional movement, changed position demand or enable command.
+ * An RPDO can energize the drive implicitly. Local independent power cutoff
+ * and supervised, secured free-rotation bench are required. Neither this
+ * protocol nor a zero demand is a safety-rated torque inhibition/stop.
+ * Legacy motion profiles remain locked. */
+#define U_CYCLES 250U
+enum {U_COLD,U_TO_PREOP,U_PREOP,U_TO_OP,U_OP,U_TO_FINAL,U_FINAL};
+static unsigned u_phase,u_hb_count,u_hb_tx,u_rpdo,u_tpdo,u_sync,u_completed;
+static unsigned u_config,u_prime;
+static int64_t u_hb_last,u_hb_due,u_hb_tx_last,u_hb_gap,u_fresh_limit=1350000LL;
+static int64_t u_rpdo_done,u_reply_time,u_release_max,u_cycle_max,u_latency_max,u_latency_sum;
+static uint8_t u_cold_state;
+static uint16_t u_last_sw;
+static bool u_transition,u_neutral_valid,u_pending,u_reply;
+static uint32_t u_neutral;
+static D2dBusInfo u_bus;
+static bool u_clean(void){
+    return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&!u_bus.errors&&!u_bus.drops&&
+            d2d_transport_ok())||fail("U_BUS");
+}
+static uint32_t u_le32(const uint8_t *p){
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static bool u_observe(const D2dRx *r){
+    const CanFrame *f=&r->frame;
+    if(f->id==0x700U+NODE&&f->dlc==1U){
+        uint8_t state=f->data[0];
+        if(u_phase==U_COLD){
+            if((state!=5U&&state!=0x7FU)||(u_cold_state&&state!=u_cold_state))
+                return reject(f,"U_COLD_STATE");
+            u_cold_state=state;
+        }else{
+            uint8_t expected=(u_phase==U_OP||u_phase==U_TO_OP)?5U:0x7FU;
+            uint8_t previous=u_phase==U_TO_OP?0x7FU:5U;
+            bool changing=u_phase==U_TO_OP||u_phase==U_TO_PREOP||u_phase==U_TO_FINAL;
+            if(state==expected)u_transition=true;
+            else if(!changing||u_transition||state!=previous)
+                return reject(f,"U_HEARTBEAT_STATE");
+        }
+        u_hb_last=r->us;++u_hb_count;return true;
+    }
+    bool op=u_phase==U_OP||(u_phase==U_TO_OP&&u_transition)||
+        ((u_phase==U_TO_PREOP||u_phase==U_TO_FINAL)&&!u_transition)||
+        (u_phase==U_COLD&&u_cold_state==5U);
+    if(op&&f->id==0x180U+NODE&&f->dlc==6U){
+        u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+        return (u_last_sw==0x0414U&&(!u_neutral_valid||
+            raw_diff(u_le32(f->data),u_neutral)<=8))||reject(f,"U_TPDO1_GUARD");
+    }
+    if(op&&f->id==0x380U+NODE&&f->dlc==8U)return true;
+    if(u_phase==U_OP&&f->id==0x480U+NODE){
+        AvatarMFeedback fb={0};
+        if(!u_pending||u_reply||r->us<u_rpdo_done||
+           !avatar_m_parse_tpdo4(NODE,f,&fb))return reject(f,"U_TPDO4_MATCH");
+        u_last_sw=fb.statusword;
+        uint32_t raw=0;memcpy(&raw,&fb.actual_position,4);
+        if(fb.statusword!=0x0414U||raw_diff(raw,u_neutral)>8)
+            return reject(f,"U_TPDO4_GUARD");
+        u_reply=true;u_reply_time=r->us;++u_tpdo;return true;
+    }
+    return reject(f,"U_UNEXPECTED_RX");
+}
+static bool u_drain(void){
+    D2dRx r;unsigned n=0;
+    while(d2d_pop(&r)){
+        if(++n>64U)return fail("U_BACKLOG");
+        if(!u_observe(&r))return false;
+    }
+    return d2d_transport_ok()||fail("U_TRANSPORT");
+}
+static bool u_fresh(void){
+    return (u_hb_last&&now()-u_hb_last<=u_fresh_limit)||fail("U_HB_STALE");
+}
+static bool u_service(int64_t deadline){
+    if(!u_hb_due||now()<u_hb_due)return true;
+    int64_t end=u_hb_due+2000LL;if(deadline<end)end=deadline;
+    CanFrame f={0};int64_t done=0;
+    if(now()>=end||!canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+       !d2d_send(&f,end,&done))return fail("U_CONTROLLER_HB");
+    if(u_hb_tx_last){
+        int64_t gap=done-u_hb_tx_last;
+        if(gap>u_hb_gap)u_hb_gap=gap;
+        if(gap>102000LL)return fail("U_HB_GAP");
+    }
+    u_hb_tx_last=done;u_hb_due+=100000LL;++u_hb_tx;return true;
+}
+static bool u_wait(int64_t end){
+    while(now()<end){
+        if(!u_drain()||!u_fresh()||!u_service(end+2000LL))return false;
+        int64_t wake=end;if(u_hb_due&&u_hb_due<wake)wake=u_hb_due;
+        if(now()<wake)(void)d2d_wait(wake);
+    }
+    return u_drain()&&u_fresh()&&u_clean();
+}
+static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write){
+    CanFrame f={0};CanopenSdoResponse p={0};int64_t done=0;
+    failed_index=idx;
+    if(!u_drain()||!u_fresh()||!u_clean())return false;
+    if(u_hb_due&&u_hb_due-now()<55000LL){
+        if(!u_wait(u_hb_due)||!u_service(now()+2000LL))return false;
+    }
+    if(write){
+        if(u_phase!=U_PREOP)return fail("U_WRITE_STATE");
+        bool built=false;
+        if(u_config==0U&&idx==0x6081U&&sub==0U&&width==4U&&*value==0U)
+            built=canopen_sdo_build_write_u32(NODE,idx,sub,*value,&f);
+        else if(u_config==1U&&idx==0x6060U&&sub==0U&&width==1U&&*value==7U)
+            built=canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f);
+        else if(u_config==2U&&idx==0x1017U&&sub==0U&&width==2U&&*value==100U)
+            built=canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)*value,&f);
+        else if(u_config==3U&&idx==0x1403U&&sub==2U&&width==1U&&*value==1U)
+            built=canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f);
+        else if(u_config==4U&&idx==0x607AU&&sub==0U&&width==4U&&
+                u_neutral_valid&&*value==u_neutral)
+            built=canopen_sdo_build_write_u32(NODE,idx,sub,*value,&f);
+        if(!built)return fail("U_WRITE_ALLOWLIST");
+        ++u_config;
+    }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("U_SDO_BUILD");
+    int64_t end=now()+50000LL;
+    if(!d2d_send(&f,end,&done))return fail("U_SDO_TX");
+    while(now()<end){
+        D2dRx r;
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id!=canopen_sdo_tx_id(NODE)){
+            if(!u_observe(&r))return false;
+            continue;
+        }
+        if(r.us<done||r.us>=end||now()>=end||
+           !canopen_sdo_parse_response(NODE,&r.frame,&p)||p.index!=idx||p.subindex!=sub)
+            return reject(&r.frame,"U_SDO_MISMATCH");
+        if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK||fail("U_SDO_ACK");
+        if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)
+            return reject(&r.frame,"U_SDO_TYPE_WIDTH");
+        *value=p.value;return true;
+    }
+    return fail("U_SDO_TIMEOUT");
+}
+static bool u_read(uint16_t idx,uint8_t sub,uint8_t w,uint32_t *value){
+    return u_sdo(idx,sub,w,value,false);
+}
+static bool u_eq(uint16_t idx,uint8_t sub,uint8_t w,uint32_t expected){
+    uint32_t v=0;
+    if(!u_read(idx,sub,w,&v))return false;
+    if(v!=expected){bad_value=v;return fail("U_REGISTER_MISMATCH");}
+    return true;
+}
+static bool u_write(uint16_t idx,uint8_t sub,uint8_t w,uint32_t value){
+    return u_sdo(idx,sub,w,&value,true)&&u_eq(idx,sub,w,value);
+}
+static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
+    uint32_t pos=0,vel=0,voltage=0;
+    if(!u_eq(0x6040,0,2,2U)||!u_eq(0x6041,0,2,0x0414U)||
+       !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,mode)||
+       !u_eq(0x607A,0,4,target)||!u_eq(0x60FF,0,4,0U)||
+       !u_eq(0x6081,0,4,profile)||!u_eq(0x6083,0,4,100U)||
+       !u_eq(0x261D,0,2,7003U)||!u_read(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U||
+       !u_read(0x606C,0,2,&vel)||(vel!=0U&&vel!=1U&&vel!=65535U)||
+       !u_read(0x6064,0,4,&pos)||(u_neutral_valid&&raw_diff(pos,u_neutral)>8))
+        return fail("U_STATE_OR_LIMIT");
+    return true;
+}
+static bool u_nmt(CanopenNmtCommand cmd,unsigned phase,unsigned next){
+    CanFrame f={0};int64_t done=0;
+    if(!u_drain()||!u_fresh()||!u_clean()||!canopen_nmt_build(cmd,NODE,&f))
+        return fail("U_NMT_GUARD");
+    u_phase=phase;u_transition=false;
+    if(!d2d_send(&f,now()+20000LL,&done))return fail("U_NMT_TX");
+    int64_t end=now()+u_fresh_limit;
+    while(now()<end&&!u_transition){
+        if(!u_drain()||!u_service(end)||!u_fresh())return false;
+        int64_t wake=end;if(u_hb_due&&u_hb_due<wake)wake=u_hb_due;
+        if(!u_transition&&now()<wake)(void)d2d_wait(wake);
+    }
+    if(!u_transition||!u_drain())return fail("U_NMT_STATE");
+    u_phase=next;return true;
+}
+static bool u_rpdo_once(int64_t deadline){
+    CanFrame f={0};int32_t pos=0;memcpy(&pos,&u_neutral,4);
+    if(!u_drain()||!u_fresh()||!u_clean()||!u_neutral_valid||
+       !avatar_m_build_rpdo4(NODE,pos,&f))return fail("U_RPDO_GUARD");
+    u_pending=true;u_reply=false;
+    if(!d2d_send(&f,deadline,&u_rpdo_done))return fail("U_RPDO_TX");
+    ++u_rpdo;
+    while(now()<deadline&&!u_reply){
+        if(!u_drain())return false;
+        if(!u_reply)(void)d2d_wait(deadline);
+    }
+    if(!u_reply||u_reply_time>=deadline||now()>=deadline||!u_drain())
+        return fail("U_MISSING_TPDO_BEFORE_SYNC");
+    u_pending=false;
+    return true;
+}
+static bool u_run(void){
+    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} mappings[]={
+        {0x2615,0,2,NODE},{0x1005,0,4,0x80U},{0x1403,1,4,0x500U+NODE},
+        {0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
+        {0x1803,1,4,0x480U+NODE},{0x1803,2,1,255U},{0x1A03,0,1,2U},
+        {0x1A03,1,4,0x60640020U},{0x1A03,2,4,0x60410010U},
+        {0x261C,0,2,0U},{0x1016,0,1,1U},{0x1016,1,4,0x007F07D0U}
+    };
+    int64_t end=now()+4000000LL;
+    while(now()<end&&u_hb_count<3U){
+        if(!u_drain()||!u_clean())return false;
+        if(u_hb_count<3U)(void)d2d_wait(end);
+    }
+    if(u_hb_count<3U||!u_fresh()||!u_eq(0x1017,0,2,1000U)||
+       !u_eq(0x1403,2,1,255U)||!u_state(1U,0U,1500U))
+        return fail("U_COLD_ENTRY");
+    for(unsigned i=0;i<sizeof mappings/sizeof mappings[0];++i)
+        if(!u_eq(mappings[i].idx,mappings[i].sub,mappings[i].width,mappings[i].value))return false;
+    if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP)||
+       !u_state(1U,0U,1500U)||
+       !u_write(0x6081,0,4,0U)||!u_write(0x6060,0,1,7U)||
+       !u_write(0x1017,0,2,100U))return false;
+    /* Allow producer rephase while measuring the real new cadence. */
+    if(!u_wait(now()+1200000LL))return false;
+    u_fresh_limit=350000LL;
+    if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(7U,0U,0U))return false;
+    uint32_t pos[3]={0},speed=0;
+    for(unsigned i=0;i<3U;++i){
+        if(!u_read(0x606C,0,2,&speed)||(speed!=0U&&speed!=1U&&speed!=65535U)||
+           !u_read(0x6064,0,4,&pos[i]))return fail("U_NEUTRAL_SAMPLE");
+        for(unsigned j=0;j<i;++j)if(raw_diff(pos[i],pos[j])>2)return fail("U_NOT_STATIONARY");
+    }
+    u_neutral=pos[2];u_neutral_valid=true;
+    if(!u_write(0x607A,0,4,u_neutral)||!u_state(7U,u_neutral,0U)||
+       !u_eq(0x1017,0,2,100U)||!u_eq(0x1403,2,1,1U))return false;
+    u_hb_due=now();
+    if(!u_service(now()+2000LL)||!u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)||
+       !u_state(7U,u_neutral,0U))return false;
+    /* The first same-cache RPDO is isolated. No SYNC until an independent
+     * post-RPDO register snapshot proves the original CW/SW is unchanged. */
+    if(!u_rpdo_once(now()+2000LL))return false;
+    u_prime=1U;
+    if(!u_state(7U,u_neutral,0U))return fail("U_FIRST_RPDO_STATE_CHANGED");
+    /* Keep heartbeat at cycle boundaries. No SDO or console output inside
+     * the stream; never send SYNC without a matched current-cycle TPDO4. */
+    int64_t release=now()+2000LL;
+    for(unsigned i=0;i<U_CYCLES;++i,release+=2000LL){
+        while(now()<release){
+            if(!u_drain()||!u_fresh())return false;
+            if(now()<release)(void)d2d_wait(release);
+        }
+        int64_t start=now(),deadline=release+2000LL;
+        if(start-release>250LL||start>=deadline)return fail("U_RELEASE_DEADLINE");
+        if(start-release>u_release_max)u_release_max=start-release;
+        if(!u_service(deadline)||!u_rpdo_once(deadline))return false;
+        int64_t lag=u_reply_time-u_rpdo_done;
+        u_latency_sum+=lag;if(lag>u_latency_max)u_latency_max=lag;
+        if(!u_drain()||!u_fresh()||!u_clean()||now()>=deadline)
+            return fail("U_PRE_SYNC_GUARD");
+        CanFrame f={0};int64_t done=0;avatar_m_build_sync(&f);
+        if(!d2d_send(&f,deadline,&done))return fail("U_SYNC_TX");
+        ++u_sync;++u_completed;
+        int64_t elapsed=done-release;if(elapsed>u_cycle_max)u_cycle_max=elapsed;
+    }
+    if(!u_state(7U,u_neutral,0U)||!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL))
+        return false;
+    return u_state(7U,u_neutral,0U)&&u_clean();
+}
+static void u_test(void){
+    bool ok=d2d_bus_init();
+    if(!ok){printf("D08_U_END,STOPPED,reason=INIT\n");return;}
+    ok=u_clean()&&u_run();
+    if(!ok)fail("U_STOPPED");
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_U_TIMING,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64
+        ",feedback_mean_us=%.2f,feedback_max_us=%" PRId64 ",hb_max_gap_us=%" PRId64 "\n",
+        u_release_max,u_cycle_max,u_completed?(double)u_latency_sum/u_completed:0.0,u_latency_max,u_hb_gap);
+    printf("D08_U_DETAIL,phase=%u,config=%u,prime=%u,last_index=%04X,bad_value=%08" PRIX32
+        ",last_sw=%04X,bad_id=%03X,bad_dlc=%u,neutral=%08" PRIX32 ",bad_data=",
+        u_phase,u_config,u_prime,(unsigned)failed_index,bad_value,(unsigned)u_last_sw,
+        (unsigned)bad_id,(unsigned)bad_dlc,u_neutral);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);putchar('\n');
+    printf("D08_U_BUS,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,
+        (unsigned)u_bus.drops,(unsigned)quiet);
+    printf("D08_U_END,%s,completed=%u,rpdo=%u,tpdo=%u,sync=%u,hb=%u,reason=%s\n",
+        ok?"STATIONARY_TIMING_ONLY":"STOPPED",u_completed,u_rpdo,u_tpdo,u_sync,u_hb_tx,reason);
+    printf("No further CAN commands. Use local independent cutoff on fault or unexpected motion; verify safe state before another run. No automatic restart.\n");
+}
+
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -745,6 +1033,15 @@ void app_main(void){
     if(c=='l'){d2d_hil_controller(false);return;}
     if(c=='f'){d2d_hil_controller(true);return;}
     if(c=='m'){d2d_run(8);return;}
+    if(c=='u'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_U_BLOCKED_JOINT\n");return;}
+        printf("D08-U: powered unloaded actuator test; RPDO4 may energize the drive. Secure motor, no attached arm/load, clear free-rotation exclusion area, rated supply, sole CAN controller and verified independent motor-power cutoff within operator reach. No intentional movement; cutoff immediately on unexpected torque/motion, abnormal sound or fault. Start only after cold power cycle. No explicit enable or changed target. Enter U only if all bench safeguards verified, otherwise cancel.\n");
+        fflush(stdout);
+        unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count!=1U||first!='U'){printf("D08_U_CANCELLED\n");return;}
+        u_test();return;
+    }
     if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i'&&c!='c')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
     if(c=='c'){
