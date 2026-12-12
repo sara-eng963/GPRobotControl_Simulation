@@ -434,6 +434,41 @@ static void hardware_report(bool ok){
     printf("No automatic recovery/streaming; keep independent physical inhibition. Timed SDO + heartbeat only, no physical motion or PDO qualification.\n");
 }
 
+/* P: read-only acquisition of limits; not a motion-readiness decision.
+ * No HB recovery, downloads, NMT, RPDO, SYNC or automatic advance. */
+static void preflight(void){
+    static const struct {uint16_t idx;uint8_t width;const char *name;} fields[]={
+        {0x261D,2,"current_ceiling_encoded"},
+        {0x6078,2,"actual_current"},
+        {0x6079,2,"supply_voltage"},
+        {0x606C,2,"actual_speed"},
+        {0x2618,2,"stationary_output_setting"},
+        {0x607A,4,"position_cache"},
+        {0x6064,4,"actual_position"}
+    };
+    bool ok=can_backend_valid(&bus)&&wait_idle(1200)&&hb>=3U&&fresh()&&
+        eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,0U)&&
+        eq(0x6041,0,2,0x0434U)&&eq(0x260E,0,2,0x20U)&&
+        eq(0x6060,0,1,7U);
+    unsigned count=0;
+    for(unsigned i=0;ok&&i<sizeof fields/sizeof fields[0];i++){
+        uint32_t v=0;
+        if(!read_slow(fields[i].idx,0,fields[i].width,&v)){ok=false;break;}
+        printf("D08_P_OD,%04X,%s,raw=%08" PRIX32 ",decimal=%" PRIu32 "\n",
+            (unsigned)fields[i].idx,fields[i].name,v,v);
+        ++count;
+        if(fields[i].idx==0x6078)printf("D08_P_CURRENT_A,%.4f\n",(double)v/2000.0);
+        if(fields[i].idx==0x6079)printf("D08_P_VOLTAGE_V,%.3f\n",(double)v/327.0);
+        if(fields[i].idx==0x606C){
+            int32_t speed=(int32_t)v;if(speed>=32768)speed-=65536;
+            printf("D08_P_MOTOR_RPM,%.1f\n",(double)speed/10.0);
+        }
+    }
+    can_twai_print_status();
+    printf("D08_P_END,%s,fields=%u,writes=0,hb_tx=0,rpdo=0,sync=0,last_index=%04X,reason=%s\n",
+        ok?"COMPLETE_READ_ONLY":"STOPPED",count,(unsigned)failed_index,reason);
+    printf("Configured current value is raw encoded data; review vendor semantics before choosing limits. No motion authorization.\n");
+}
 static bool benchmark(void){
     if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
@@ -471,7 +506,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -480,8 +515,12 @@ void app_main(void){
     if(c=='s'){d2d_simulate();return;}
     if(c=='h'){d2d_simulate_heartbeat();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t'&&c!='n'&&c!='v'&&c!='b')return;
+    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    if(c=='p'){
+        printf("D08-P: read-only configured limits and feedback; maintain secured fixture, rated supply, independent stop and isolated controller. No heartbeat recovery or writes.\n");
+        can_twai_init(&bus);preflight();return;
+    }
     if(c=='b'){
         printf("D08-B: heartbeat recovery may change internal drive state. Verify continuous independent physical torque inhibition, secured unloaded fixture, rated supply, independent stop/brake and no other controller. No target, enable, mode, NMT, RPDO or SYNC. Enter B only if every prerequisite is independently verified; otherwise cancel.\n");
         fflush(stdout);
