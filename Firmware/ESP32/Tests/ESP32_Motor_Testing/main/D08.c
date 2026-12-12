@@ -772,7 +772,7 @@ static void w_console_stop(void *arg){
 }
 static int32_t w_speed_limit(void){return w_manual?1500:500;}
 static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
-static uint32_t w_sync_entry,w_sync_final;
+static uint32_t w_sync_entry,w_sync_final,w_entry_cw,w_entry_sw;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
 static bool w_abort_attempt,w_abort_tx;
 static int64_t w_cmd_time[8];
@@ -797,6 +797,14 @@ static bool w_sw_ok(uint32_t sw){
  * Every other bit and every existing position/state guard stays exact. */
 static bool u_status_ok(uint32_t sw){
     return sw==0x0414U||(u_sync>0U&&sw==0x0014U);
+}
+/* W-only stationary candidate status. 0434 was observed with
+ * CW0002/0000 in earlier vendor tests. Never infer torque inhibition
+ * from it: the entry and post-configuration SDO checks still require
+ * exact CW0002, zero velocity demand, alarm and stationary feedback.
+ * U stationary interpolation test retains its original exact guard. */
+static bool w_stationary_status(uint32_t sw){
+    return sw==0x0414U||sw==0x0434U;
 }
 static bool u_clean(void){
     return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&!u_bus.errors&&!u_bus.drops&&
@@ -845,10 +853,10 @@ static bool u_observe(const D2dRx *r){
         u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
         if(w_live){
             if(w_sw_ok(u_last_sw)||
-               ((!w_enabled||w_cw==2U)&&u_status_ok(u_last_sw)))return true;
+               ((!w_enabled||w_cw==2U)&&w_stationary_status(u_last_sw)))return true;
             return reject(f,"W_TPDO1_STATUS");
         }
-        if(!u_status_ok(u_last_sw)||
+        if(!(w_mode?w_stationary_status(u_last_sw):u_status_ok(u_last_sw))||
            (u_neutral_valid&&raw_diff(u_le32(f->data),u_neutral)>8))
             return reject(f,"U_TPDO1_GUARD");
         if(u_last_sw==0x0014U)++u_target_clear_tpdo1;
@@ -977,7 +985,7 @@ static bool u_write(uint16_t idx,uint8_t sub,uint8_t w,uint32_t value){
 static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
     uint32_t pos=0,vel=0,voltage=0,sw=0;
     if(!u_eq(0x6040,0,2,2U)||!u_read(0x6041,0,2,&sw))return false;
-    if(!u_status_ok(sw)){bad_value=sw;return fail("U_STATUS_SDO");}
+    if(!(w_mode?w_stationary_status(sw):u_status_ok(sw))){bad_value=sw;return fail("U_STATUS_SDO");}
     if(sw==0x0014U)++u_target_clear_sdo;
     if(
        !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,mode)||
@@ -1028,8 +1036,11 @@ static bool u_rpdo_once(int64_t deadline){
  * No NMT reset or fault-reset controlword. */
 static bool w_entry_snapshot(uint32_t expected_alarm){
     uint32_t v=0,pos[3]={0},voltage=0,current=0;
-    if(!u_eq(0x2615,0,2,NODE)||!u_eq(0x6040,0,2,2U)||
-       !u_eq(0x6041,0,2,0x0414U)||!u_eq(0x260E,0,2,expected_alarm)||
+    if(!u_eq(0x2615,0,2,NODE)||!u_read(0x6040,0,2,&w_entry_cw)||
+       !u_read(0x6041,0,2,&w_entry_sw))return false;
+    if(w_entry_cw!=2U){bad_value=w_entry_cw;return fail("W_ENTRY_CONTROLWORD");}
+    if(!w_stationary_status(w_entry_sw)){bad_value=w_entry_sw;return fail("W_ENTRY_STATUSWORD");}
+    if(!u_eq(0x260E,0,2,expected_alarm)||
        !u_read(0x6060,0,1,&w_entry_mode)||
        !u_read(0x607A,0,4,&w_entry_cache)||
        !u_read(0x6081,0,4,&w_entry_profile)||
@@ -1264,7 +1275,7 @@ static bool w_sample(bool *zero,bool *reached){
     if(rpm10<w_peak_neg)w_peak_neg=rpm10;
     if(alarm||cur>4000U||voltage*10U<324U*327U||voltage*10U>396U*327U||
        rpm10>w_speed_limit()||rpm10< -w_speed_limit()||target!=(uint32_t)w_target||cw!=w_cw||
-       (w_cw==2U?!u_status_ok(sw):!w_sw_ok(sw)))
+       (w_cw==2U?!w_stationary_status(sw):!w_sw_ok(sw)))
         return fail("W_REGISTER_GUARD");
     if((w_target>0&&rpm10< -10)||(w_target<0&&rpm10>10))
         return fail("W_DIRECTION");
@@ -1357,6 +1368,7 @@ static void w_test(void){
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
     printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
         (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
+    printf("D08_W_ENTRY_STATE,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",w_entry_cw,w_entry_sw);
     printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
     printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u\n",
         (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop);
