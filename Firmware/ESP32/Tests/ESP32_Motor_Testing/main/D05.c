@@ -776,6 +776,124 @@ static void sdo_codec_probe(void){
     printf("D05_SDO_CODEC_END,pass=%u,fail=%u,physical_can_tx=0\n",good,bad);
 }
 
+
+/* D05-v: zero-demand RPDO3 characterization, not a motion test.
+ * Independent physical torque inhibition must remain effective across NMT
+ * Start and RPDO reception. A zero setpoint or CW=2 is not a safety function.
+ * No nonzero velocity, enable word, SYNC, save, retry or automatic restart. */
+static bool velocity_snapshot(uint32_t mode,uint32_t neutral){
+    uint32_t p=0,v=0;
+    return cold_eq(0x6040,0,2,2U)&&cold_eq(0x6041,0,2,0x0414U)&&
+        cold_eq(0x260E,0,2,0U)&&cold_eq(0x6060,0,1,mode)&&
+        cold_eq(0x607A,0,4,neutral)&&cold_eq(0x60FF,0,4,0U)&&
+        cold_read(0x606C,0,2,&v)&&(v==0U||v==1U||v==65535U)&&
+        cold_read(0x6064,0,4,&p)&&start_position_delta(p,neutral)<=8;
+}
+static bool velocity_observe(int64_t end,uint8_t expected,unsigned *hb,unsigned *tpdo3){
+    while(esp_timer_get_time()<end){
+        CanFrame rx={0};
+        CanBackendResult rc=can_backend_receive(&prep_bus,&rx);
+        if(rc==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(rc!=CAN_BACKEND_OK)return prep_fail("VEL_RX");
+        prep_trace("VEL_OBSERVE",&rx);
+        if(prep_log_overflow)return prep_fail("VEL_TRACE_OVERFLOW");
+        if(rx.id==canopen_heartbeat_id(NODE)&&rx.dlc==1U){
+            if(rx.data[0]!=expected)return prep_fail("VEL_HEARTBEAT_STATE");
+            ++*hb;
+        }else if(rx.id==0x180U+NODE&&rx.dlc==6U){
+            uint16_t sw=(uint16_t)rx.data[4]|((uint16_t)rx.data[5]<<8);
+            if(expected!=5U||sw!=0x0414U)return prep_fail("VEL_TPDO1_STATUS");
+        }else if(rx.id==0x380U+NODE&&rx.dlc==8U&&expected==5U){
+            ++*tpdo3;
+        }else return prep_fail("VEL_UNEXPECTED_FRAME");
+    }
+    return true;
+}
+static void velocity_zero_probe(void){
+    uint32_t neutral=0,voltage=0,speed=0,pos[3]={0};
+    unsigned start_tx=0,rpdo_tx=0,preop_tx=0,pre_hb=0,pre_tpdo3=0,post_hb=0,post_tpdo3=0;
+    unsigned clean_hb=0,clean_pdo=0;bool ok=false;
+    int64_t deadline=0;CanFrame tx={0};
+    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} maps[]={
+        {0x1402,1,4,0x400U+NODE},{0x1402,2,1,255U},
+        {0x1602,0,1,3U},{0x1602,1,4,0x60400010U},
+        {0x1602,2,4,0x60600008U},{0x1602,3,4,0x60FF0020U},
+        {0x1802,1,4,0x380U+NODE},{0x1802,2,1,255U},
+        {0x1A02,0,1,2U},{0x1A02,1,4,0x60640020U},
+        {0x1A02,2,4,0x606C0020U}
+    };
+    if(!can_backend_valid(&prep_bus)||!entry_observe()||entry_state!=4U||
+       !cold_eq(0x2615,0,2,NODE)||!cold_eq(0x6040,0,2,2U)||
+       !cold_eq(0x6041,0,2,0x0414U)||!cold_eq(0x260E,0,2,0x20U)||
+       !cold_eq(0x6060,0,1,1U)||!cold_eq(0x1017,0,2,100U)||
+       !cold_eq(0x1016,1,4,0x007F07D0U)||!cold_eq(0x60FF,0,4,0U)||
+       !cold_eq(0x6081,0,4,0U)||!cold_eq(0x6083,0,4,100U)||
+       !cold_eq(0x261D,0,2,7003U)||!cold_read(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U){
+        prep_fail("VEL_ENTRY");goto done;
+    }
+    expected_cw=2U;expected_sw=0x0414U;
+    if(!recover_inhibited())goto done;
+    for(unsigned i=0;i<sizeof maps/sizeof maps[0];++i)
+        if(!prep_read_eq(maps[i].idx,maps[i].sub,maps[i].width,maps[i].value))goto done;
+    if(!prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x6083,0,4,100U)||
+       !prep_read_eq(0x60FF,0,4,0U))goto done;
+    for(unsigned i=0;i<3U;++i){
+        if(!prep_read_object(0x606C,0,2,&speed)||
+           (speed!=0U&&speed!=1U&&speed!=65535U)||
+           !prep_read_object(0x6064,0,4,&pos[i])){prep_fail("VEL_NEUTRAL_SAMPLE");goto done;}
+        for(unsigned j=0;j<i;++j)if(start_position_delta(pos[i],pos[j])>2){
+            prep_fail("VEL_NEUTRAL_UNSTABLE");goto done;
+        }
+    }
+    neutral=pos[2];
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,neutral,&tx)||
+       !prep_exchange(&tx,0x607A,0,0,true,NULL)||
+       !prep_read_eq(0x607A,0,4,neutral)||!baseline(0U)||
+       !prep_read_eq(0x60FF,0,4,0U)||!prep_read_eq(0x6081,0,4,0U)||
+       !prep_read_object(0x6064,0,4,&pos[0])||start_position_delta(pos[0],neutral)>8||
+       !prep_drain()||!prep_service()){prep_fail("VEL_STAGE");goto done;}
+    /* End heartbeat service before operational transition. Retain buffered
+     * traces, but use only cold_read/velocity_observe (no prep_service).
+     * Operational stimuli are bounded to a short window inside the known
+     * 2 s consumer timeout. No reliance on this timer for physical safety. */
+    deadline=esp_timer_get_time()+900000LL;
+    if(!prep_last_drive||esp_timer_get_time()-prep_last_drive>150000||
+       !canopen_nmt_build(CANOPEN_NMT_START,NODE,&tx)){prep_fail("VEL_START_GUARD");goto done;}
+    prep_trace("VEL_NMT_START",&tx);
+    if(can_backend_send(&prep_bus,&tx)!=CAN_BACKEND_OK){prep_fail("VEL_START_TX");goto done;}
+    start_tx=1;
+    /* The first queued PRE-OP heartbeat would be a mismatch; stop rather
+     * than infer an operational transition. */
+    if(!velocity_observe(esp_timer_get_time()+200000,5U,&pre_hb,&pre_tpdo3)||
+       !pre_hb||!velocity_snapshot(1U,neutral)||
+       esp_timer_get_time()+300000>deadline){prep_fail("VEL_START_STATE");goto done;}
+    memset(&tx,0,sizeof tx);tx.id=0x400U+NODE;tx.dlc=7U;
+    tx.data[0]=2U;tx.data[2]=3U; /* 0002 / mode3 / zero speed */
+    prep_trace("VEL_RPDO3_ZERO",&tx);
+    if(can_backend_send(&prep_bus,&tx)!=CAN_BACKEND_OK){prep_fail("VEL_RPDO_TX");goto done;}
+    rpdo_tx=1;
+    if(!velocity_observe(esp_timer_get_time()+150000,5U,&post_hb,&post_tpdo3)||
+       !post_tpdo3||!velocity_snapshot(3U,neutral)||
+       esp_timer_get_time()>=deadline||prep_log_overflow){
+        prep_fail("VEL_RPDO_RESPONSE_OR_STATE");goto done;
+    }
+    if(!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL,NODE,&tx)){prep_fail("VEL_PREOP_BUILD");goto done;}
+    prep_trace("VEL_NMT_PREOP",&tx);
+    if(can_backend_send(&prep_bus,&tx)!=CAN_BACKEND_OK){prep_fail("VEL_PREOP_TX");goto done;}
+    preop_tx=1;
+    if(!velocity_observe(esp_timer_get_time()+200000,0x7FU,&clean_hb,&clean_pdo)||!clean_hb){
+        prep_fail("VEL_PREOP_OBSERVE");goto done;
+    }
+    ok=true;
+done:
+    prep_keepalive=false;prep_require_preop=false;
+    can_twai_print_status();prep_flush();
+    printf("D05_VELOCITY_ZERO_END,%s,start=%u,rpdo=%u,preop=%u,pre_tpdo3=%u,post_tpdo3=%u,neutral=%08" PRIX32 ",reason=%s\n",
+        ok?"ZERO_DEMAND_REGISTER_ONLY":"STOPPED",start_tx,rpdo_tx,preop_tx,pre_tpdo3,post_tpdo3,neutral,prep_failure?prep_failure:"NONE");
+    printf("No further CAN TX. Keep independent physical inhibition; verify safe state separately. No movement or physical stop qualification.\n");
+}
+
 static int choose_test(void){
     unsigned count=0;int first=0;
     fflush(stdout);
@@ -784,7 +902,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -818,7 +936,7 @@ void app_main(void){
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
     printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
-    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec.\n");
+    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec; v = independently inhibited zero-demand RPDO3 probe (J2 only).\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     int choice=choose_test();
@@ -826,6 +944,15 @@ void app_main(void){
     if(choice=='x'){codec_probe();return;}
     if(choice=='y'){all_node_codec_probe();return;}
     if(choice=='w'){sdo_codec_probe();return;}
+    if(choice=='v'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("VEL_JOINT_NOT_REVIEWED\n");return;}
+        printf("D05-V: heartbeat recovery, neutral cache, NMT Start and one zero-demand RPDO3 may energize the drive logically. ONLY with independently verified continuous physical torque inhibition across every transition, secured unloaded fixture, model-rated supply, independent stop/brake and sole controller. Emergency cutoff alone is not continuous inhibition. No movement authorized. Enter V then Enter to confirm; otherwise cancel.\n");
+        fflush(stdout);
+        int first=0;unsigned count=0;
+        for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(count)break;continue;}if(!count)first=c;if(count<2U)++count;}
+        if(count!=1U||first!='V'){printf("VEL_CANCELLED\n");return;}
+        can_twai_init(&prep_bus);velocity_zero_probe();return;
+    }
     if(choice=='k'||choice=='a'||choice=='o'||choice=='g'||choice=='s'||choice=='m'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D05_RESET_BLOCKED: J2/node2 only.\n");return;}
         printf("D05-%c: NMT may change state or activate retained demands. Option o refreshes neutral cache before Start; g transmits one distinguishable RPDO4 marker in PRE-OP after neutral staging; s stages neutral, sends Stop, checks silence, transmits one marker, then recovers PRE-OP only after silence. m refreshes neutral cache and requests modes1/3/7 in PRE-OP only. No SYNC. ONLY with independently verified continuous physical torque inhibition that remains effective across the commanded transition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller. Emergency cutoff alone is not continuous inhibition. If unavailable CANCEL. Enter %c then Enter to confirm; anything else cancels.\n",choice,choice=='k'?'K':(choice=='a'?'A':(choice=='o'?'O':(choice=='g'?'G':(choice=='s'?'S':'M')))));
