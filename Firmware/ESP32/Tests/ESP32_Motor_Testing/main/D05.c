@@ -717,6 +717,65 @@ static void all_node_codec_probe(void){
     codec_check("REFERENCE_RPDO3",mapping_pack(&f,0x402U,map3,val3,3)&&f.dlc==7U&&memcmp(f.data,bytes3,7)==0,&good,&bad);
     printf("D05_NODE_CODEC_END,pass=%u,fail=%u,physical_can_tx=0\n",good,bad);
 }
+
+/* Offline production SDO codec qualification. Synthetic frames only. */
+static void sdo_codec_probe(void){
+    unsigned good=0,bad=0;
+    CanFrame f={0};
+    CanopenSdoResponse r={0};
+    static const uint8_t req[][8]={
+        {0x40,0x64,0x60,0,0,0,0,0},
+        {0x2F,0x60,0x60,0,7,0,0,0},
+        {0x2B,0x17,0x10,0,0x64,0,0,0},
+        {0x23,0x16,0x10,1,0xD0,7,0x7F,0}
+    };
+    bool ok=canopen_sdo_build_read(NODE,0x6064,0,&f);
+    codec_check("SDO_READ_REQUEST",ok&&f.id==0x600U+NODE&&f.dlc==8U&&!memcmp(f.data,req[0],8),&good,&bad);
+    ok=canopen_sdo_build_write_u8(NODE,0x6060,0,7,&f);
+    codec_check("SDO_WRITE_U8",ok&&f.id==0x600U+NODE&&f.dlc==8U&&!memcmp(f.data,req[1],8),&good,&bad);
+    ok=canopen_sdo_build_write_u16(NODE,0x1017,0,100,&f);
+    codec_check("SDO_WRITE_U16",ok&&f.id==0x600U+NODE&&f.dlc==8U&&!memcmp(f.data,req[2],8),&good,&bad);
+    ok=canopen_sdo_build_write_u32(NODE,0x1016,1,0x007F07D0U,&f);
+    codec_check("SDO_WRITE_U32",ok&&f.id==0x600U+NODE&&f.dlc==8U&&!memcmp(f.data,req[3],8),&good,&bad);
+    static const uint8_t replies[][8]={
+        {0x4F,0x60,0x60,0,7,0xFF,0xFF,0xFF},
+        {0x4B,0x6C,0x60,0,0xFF,0xFF,0xFF,0xFF},
+        {0x43,0x64,0x60,0,0x2F,0x1E,0x7A,8},
+        {0x60,0x16,0x10,1,0,0,0,0},
+        {0x80,0x18,0x10,5,0x11,0,9,6}
+    };
+    static const uint16_t indices[]={0x6060,0x606C,0x6064,0x1016,0x1018};
+    static const uint8_t subs[]={0,0,0,1,5};
+    static const uint8_t sizes[]={1,2,4,0,0};
+    static const uint32_t values[]={7,0xFFFF,0x087A1E2F,0,0};
+    const char *labels[]={"SDO_READ_U8_PADDING","SDO_READ_U16_PADDING","SDO_READ_U32","SDO_WRITE_ACK","SDO_ABORT"};
+    f.id=0x580U+NODE;f.dlc=8;
+    for(unsigned i=0;i<5;++i){
+        memcpy(f.data,replies[i],8);
+        ok=canopen_sdo_parse_response(NODE,&f,&r);
+        bool exact=ok&&r.index==indices[i]&&r.subindex==subs[i];
+        if(i<3)exact=exact&&r.type==CANOPEN_SDO_RESPONSE_READ&&r.data_size==sizes[i]&&r.value==values[i];
+        else if(i==3)exact=exact&&r.type==CANOPEN_SDO_RESPONSE_WRITE_OK;
+        else exact=exact&&r.type==CANOPEN_SDO_RESPONSE_ABORT&&r.abort_code==0x06090011U;
+        codec_check(labels[i],exact,&good,&bad);
+    }
+    memcpy(f.data,replies[2],8);
+    for(unsigned len=0;len<8;++len){
+        f.dlc=(uint8_t)len;
+        printf("D05_SDO_LENGTH,dlc=%u\n",len);
+        codec_check("SDO_REJECT_SHORT_DLC",!canopen_sdo_parse_response(NODE,&f,&r),&good,&bad);
+    }
+    f.dlc=8;f.id=0x580U+(NODE==1U?2U:1U);
+    codec_check("SDO_REJECT_WRONG_NODE",!canopen_sdo_parse_response(NODE,&f,&r),&good,&bad);
+    f.id=0x580U+NODE;
+    static const uint8_t unsupported[]={0x00,0x40,0x20,0xFF};
+    for(unsigned i=0;i<sizeof unsupported;++i){
+        f.data[0]=unsupported[i];
+        codec_check("SDO_REJECT_UNSUPPORTED_CS",!canopen_sdo_parse_response(NODE,&f,&r),&good,&bad);
+    }
+    printf("D05_SDO_CODEC_END,pass=%u,fail=%u,physical_can_tx=0\n",good,bad);
+}
+
 static int choose_test(void){
     unsigned count=0;int first=0;
     fflush(stdout);
@@ -725,7 +784,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -759,13 +818,14 @@ void app_main(void){
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
     printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
-    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads.\n");
+    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     int choice=choose_test();
     if(!choice)return;
     if(choice=='x'){codec_probe();return;}
     if(choice=='y'){all_node_codec_probe();return;}
+    if(choice=='w'){sdo_codec_probe();return;}
     if(choice=='k'||choice=='a'||choice=='o'||choice=='g'||choice=='s'||choice=='m'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D05_RESET_BLOCKED: J2/node2 only.\n");return;}
         printf("D05-%c: NMT may change state or activate retained demands. Option o refreshes neutral cache before Start; g transmits one distinguishable RPDO4 marker in PRE-OP after neutral staging; s stages neutral, sends Stop, checks silence, transmits one marker, then recovers PRE-OP only after silence. m refreshes neutral cache and requests modes1/3/7 in PRE-OP only. No SYNC. ONLY with independently verified continuous physical torque inhibition that remains effective across the commanded transition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller. Emergency cutoff alone is not continuous inhibition. If unavailable CANCEL. Enter %c then Enter to confirm; anything else cancels.\n",choice,choice=='k'?'K':(choice=='a'?'A':(choice=='o'?'O':(choice=='g'?'G':(choice=='s'?'S':'M')))));
