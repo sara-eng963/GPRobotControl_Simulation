@@ -19,7 +19,12 @@ typedef struct {
     CanFrame sample;
     uint16_t dlc_mask;
 } Traffic;
-static Traffic traffic[2048];
+/* Sparse bounded table: avoid exhausting ESP32 internal DRAM. */
+#define TRAFFIC_SLOTS 128U
+static Traffic traffic[TRAFFIC_SLOTS];
+static uint16_t traffic_id[TRAFFIC_SLOTS];
+static unsigned traffic_used;
+static bool traffic_overflow;
 static CanFrame last_other;
 static int64_t last_other_us;
 static unsigned attempts, tx_ok, reply_ok;
@@ -35,7 +40,13 @@ static bool is_sdo(const CanFrame *f) {
     return f->id >= 0x581U && f->id <= 0x5FFU;
 }
 static void observe(const CanFrame *f, int64_t t) {
-    Traffic *s = &traffic[f->id];
+    unsigned slot=0;
+    while (slot<traffic_used && traffic_id[slot]!=f->id) ++slot;
+    if (slot==traffic_used) {
+        if (traffic_used==TRAFFIC_SLOTS) { traffic_overflow=true; return; }
+        traffic_id[traffic_used++]=f->id;
+    }
+    Traffic *s = &traffic[slot];
     if (!s->count) { s->first = t; s->min_gap = INT64_MAX; }
     else {
         int64_t gap = t - s->last;
@@ -51,11 +62,11 @@ static void frame_data(const CanFrame *f) {
 }
 static void print_traffic(void) {
     puts("TRAFFIC,id,count,dlc_mask,first_us,last_us,min_gap_us,max_gap_us,last_data");
-    for (unsigned i=0;i<2048;++i) {
+    for (unsigned i=0;i<traffic_used;++i) {
         Traffic *s=&traffic[i];
         if (!s->count) continue;
         printf("TRAFFIC,%03X,%" PRIu32 ",%03X,%" PRId64 ",%" PRId64 ",%" PRId64 ",%" PRId64 ",",
-            i,s->count,(unsigned)s->dlc_mask,s->first,s->last,
+            (unsigned)traffic_id[i],s->count,(unsigned)s->dlc_mask,s->first,s->last,
             s->count>1?s->min_gap:0,s->max_gap);
         frame_data(&s->sample); puts("");
     }
@@ -68,6 +79,7 @@ static bool drain(CanBackend *b, int64_t until, bool reject_sdo) {
         if (rc==CAN_BACKEND_ERROR) { puts("RX_BACKEND_ERROR"); return false; }
         if (rc==CAN_BACKEND_OK) {
             observe(&f,esp_timer_get_time());
+            if (traffic_overflow) { puts("TRAFFIC_TABLE_OVERFLOW"); return false; }
             if (reject_sdo && is_sdo(&f)) {
                 printf("UNEXPECTED_IDLE_SDO,%03X,",(unsigned)f.id); frame_data(&f); puts("");
                 return false;
@@ -93,6 +105,7 @@ static bool one(CanBackend *b, uint16_t index, unsigned width, int64_t period) {
         if (rc==CAN_BACKEND_WOULD_BLOCK) { vTaskDelay(1); continue; }
         int64_t now=esp_timer_get_time();
         observe(&rx,now);
+        if (traffic_overflow) { r->result="TRAFFIC_TABLE_OVERFLOW"; return false; }
         if (!is_sdo(&rx)) { r->during=rx; r->during_us=now; continue; }
         r->has_response=true; r->response=rx; r->rx=now;
         if (now-r->done>=RESPONSE_US) return false;
@@ -147,7 +160,7 @@ void app_main(void) {
         vTaskDelay(1);
     }
     if (mode!='p' && mode!='a' && mode!='b' && mode!='x' && mode!='y') { puts("D01A CANCELLED"); return; }
-    memset(traffic,0,sizeof traffic); last_other_us=0;
+    memset(traffic,0,sizeof traffic); traffic_used=0; traffic_overflow=false; last_other_us=0;
     bool ok=drain(&b,esp_timer_get_time()+CAPTURE_US,true);
     if (mode=='p' || !ok) {
         print_traffic(); can_twai_print_status();
