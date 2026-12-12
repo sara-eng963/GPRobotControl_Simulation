@@ -12,4 +12,5 @@ idf_component_register(
         "ServoDrive/AvatarM"
     PRIV_REQUIRES
         esp_driver_twai
+        esp_timer
 )
