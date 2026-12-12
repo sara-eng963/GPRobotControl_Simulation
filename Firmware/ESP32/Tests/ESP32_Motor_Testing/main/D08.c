@@ -862,6 +862,10 @@ static bool u_observe(const D2dRx *r){
         if(u_last_sw==0x0014U)++u_target_clear_tpdo1;
         return true;
     }
+    if(w_mode&&f->id==0x380U+NODE){
+        if(f->dlc!=8U)return reject(f,"W_TPDO3_DLC");
+        if(!op)return reject(f,"W_TPDO3_NMT_STATE");
+    }
     if(op&&f->id==0x380U+NODE&&f->dlc==8U){
         if(early)++u_early_pdo3;
         uint32_t v=u_le32(&f->data[4]);
@@ -1366,6 +1370,13 @@ static void w_test(void){
     printf("D08_W_DETAIL,index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,sw=%04X,config=%u,phase=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
         (unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)u_last_sw,u_config,u_phase,
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
+    printf("D08_W_RX,first_state=%02X,heartbeats=%u,early_tpdo1=%u,early_tpdo3=%u,bad_id=%03X,bad_dlc=%u,bad_data=",
+        (unsigned)u_cold_state,u_hb_count,u_early_pdo1,u_early_pdo3,
+        (unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i){
+        printf("%02X",bad_data[i]);
+    }
+    putchar('\n');
     printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
         (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
     printf("D08_W_ENTRY_STATE,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",w_entry_cw,w_entry_sw);
