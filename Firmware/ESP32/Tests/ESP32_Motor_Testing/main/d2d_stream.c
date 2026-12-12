@@ -54,6 +54,7 @@ static bool steps_ok(const D2dStep *s,unsigned n){if(!n||n>D2D_MAX_STEPS)return 
 static bool profile_ok(void){
     if(!p.approved||!p.pre_sync_feedback_verified||!p.static_hold_verified||!p.stop_without_sync_verified||!p.cache_recovery_verified||!p.no_controller_heartbeat_required)return false;
     if((test_no==9&&p.count!=2)||(test_no==10&&p.count!=3&&p.count!=6)||(test_no!=9&&test_no!=10&&p.count!=1))return false;
+    if(p.count==1&&p.motor[0].id!=TEST_NODE)return false;
     if(p.count>1&&!p.group_fixture_approved)return false;
     if(p.cycles<1||p.cycles>10000||p.period_us<1000||p.period_us>100000||!p.release_jitter_us||p.release_jitter_us>=p.period_us||p.feedback_timeout_us<p.period_us||p.feedback_timeout_us>500000||!p.stop_budget_us||p.stop_budget_us>3000000)return false;
     if((test_no==7||test_no==9||test_no==11||test_no==12)&&!p.full_trace)return false;
@@ -127,7 +128,7 @@ static void dump(void){
 void d2d_run(unsigned test){
     test_no=test;p=lab_profiles[test-7];setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
-    if(!profile_ok()){printf("BLOCKED: complete reviewed lab profile. No CAN initialized or motion commands sent.\n");return;}
+    if(!profile_ok()){printf("BLOCKED: complete reviewed lab profile and match selected TEST_NODE for single-axis tests. No CAN initialized or motion commands sent.\n");return;}
     bin_width=(p.period_us+HIST-2)/(HIST-1);if(!bin_width)bin_width=1;
     if(p.full_trace){trace_cap=TRACE_BUDGET/sizeof(Trace);uint64_t need=(uint64_t)p.cycles*(2*p.count+3)+512U;if(need>trace_cap){printf("BLOCKED: full trace exceeds RAM budget (estimate=%llu records, capacity=%u). Use shorter capture or summary-only D08/D10.\n",(unsigned long long)need,(unsigned)trace_cap);return;}trace=calloc(trace_cap,sizeof *trace);if(!trace){printf("BLOCKED: trace allocation failed.\n");return;}}
     printf("Only verified mode 7, RPDO4/TPDO4 pre-SYNC feedback, default IDs, no controller heartbeat required.\n");
