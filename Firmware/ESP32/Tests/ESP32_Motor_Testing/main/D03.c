@@ -42,6 +42,14 @@ static const Object supplemental[] = {
     {0x6061,0,0,false,"mode_display","code"},
     {0x2620,0,0,false,"max_position","raw_counts"},
 };
+/* Manual v1.6 pp13–15: remaining non-destructive OD reads. */
+static const Object extra_objects[] = {
+    {0x2609,0,2,false,"external_DIR_polarity","raw"},
+    {0x2614,0,2,false,"parameter_save_flag","raw"},
+    {0x60FD,0,2,false,"input_port_state","bits"},
+    {0x6098,0,1,false,"homing_method","code"},
+    {0x6063,0,4,false,"alternate_actual_position","raw_counts"}
+};
 static const Object objects[] = {
     {0x6041,0,2,true,"statusword","bits"},
     {0x260E,0,2,true,"alarm_code","code"},
@@ -225,15 +233,16 @@ void app_main(void) {
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
     printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep, cold for startup readback, p for D05 preflight.\n",(unsigned)node);
-    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620.\n");
+    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620, extra=remaining manual OD reads.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
     const bool mode_probe=!strcmp(input,"mode");
     const bool limit_probe=!strcmp(input,"limit");
     const bool single = (input[0]>='1' && input[0]<='9' && input[1]=='\0') || mode_probe || limit_probe;
     const bool sweep = !strcmp(input,"v");
+    const bool extra = !strcmp(input,"extra");
     const bool cold = !strcmp(input,"cold");
     const bool preflight = !strcmp(input,"p");
-    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep && !cold && !preflight) {printf("D03 BLOCKED\n");return;}
+    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep && !cold && !preflight && !extra) {printf("D03 BLOCKED\n");return;}
     const bool snapshot = !strcmp(input,"s");
     const bool all_pdos = !strcmp(input,"a");
     can_twai_init(&b);
@@ -241,7 +250,17 @@ void app_main(void) {
     printf("FRAME,seq,t_us,event,id,dlc,data_hex\n");
     printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
     bool ok=true;
-    if(preflight) {
+    if(extra) {
+        ok=idle(&b,esp_timer_get_time()+1500000);
+        printf("NMT_OBSERVED,hb_count=%u,last_state=0x%02X\n",hb_count,(unsigned)hb_last);
+        if(!hb_count)ok=false;
+        if(ok)ok=read_object(&b,objects[0],&v)==OK &&
+                 read_object(&b,objects[1],&v)==OK &&
+                 read_object(&b,objects[2],&v)==OK;
+        for(unsigned i=0;i<sizeof extra_objects/sizeof extra_objects[0]&&ok;++i)
+            if(read_object(&b,extra_objects[i],&v)==STOP)ok=false;
+        printf("D03_EXTRA_SCOPE,READ_ONLY,manual_pages=13-15\n");
+    } else if(preflight) {
         /* Read-only D05 preparation. Never grants motion authorization. */
         static const Object checks[] = {
             {0x2615,0,2,true,"node_address","raw"},
@@ -322,7 +341,7 @@ void app_main(void) {
     can_twai_print_status();
     printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
     printf("D03 ACQUISITION: %s\n",ok&&!errors?"PASS":"FAIL/STOPPED");
-    printf("D03 DEFAULT MAP CHECK: %s\n",(snapshot||single||sweep||preflight)?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
-    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",preflight?"D05 PREFLIGHT":cold?"COLD START READBACK":(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
+    printf("D03 DEFAULT MAP CHECK: %s\n",(snapshot||single||sweep||preflight||extra)?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
+    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",extra?"MANUAL OD EXTENSION":preflight?"D05 PREFLIGHT":cold?"COLD START READBACK":(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
     printf("D03 LAB ACCEPTANCE: %s\n",ok&&!errors?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
 }
