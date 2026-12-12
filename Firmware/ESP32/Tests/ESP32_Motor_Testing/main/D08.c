@@ -1017,7 +1017,10 @@ static void u_test(void){
         ",last_sw=%04X,bad_id=%03X,bad_dlc=%u,neutral=%08" PRIX32 ",bad_data=",
         u_phase,u_config,u_prime,(unsigned)failed_index,bad_value,(unsigned)u_last_sw,
         (unsigned)bad_id,(unsigned)bad_dlc,u_neutral);
-    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);putchar('\n');
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i){
+        printf("%02X",bad_data[i]);
+    }
+    putchar('\n');
     printf("D08_U_BUS,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,
         (unsigned)u_bus.drops,(unsigned)quiet);
