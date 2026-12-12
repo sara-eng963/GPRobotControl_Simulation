@@ -428,3 +428,42 @@ Source a10e451, operator console 12 Dec 2026. Entry20 heartbeat,40 TPDO1/3 (32 s
 
 ### D07-Z one-shot causal probe — planned, source ef41298
 Same J2 inhibited retained mode7/type1 baseline and one heartbeat as Y; additionally verify exact RPDO4/TPDO4 mappings/COB-IDs and SYNC COB-ID. Require 05 recovery, two unchanged recovered snapshots and fresh full baseline immediately before stimulus. At most one RPDO4 with existing cache, exact payload checked by TX allowlist. No second heartbeat, NMT, SDO downloads, SYNC or different target. No explicit enable command, but prior anomaly suggests RPDO can itself cause an enable-like transition; independently verified physical torque inhibition, stop/brake, secured unloaded fixture and rated supply mandatory before and throughout; do not run if unavailable. Read 6040 first after TX, capture TPDO4 and subsequent snapshots, observe watchdog return. Only observed anomaly 002F/0437 is recognized after stimulus for read-only evidence collection, not accepted as a safe/authorized state; any other mismatch stops. No automatic disable/recovery or repeat, maintain independent inhibition. Timestamped bounded 768-frame application TX request/TX completion and RX dequeue trace, including SDO responses, heartbeat and unsolicited PDO; software observation not independent wire capture. If stopped, trace still retained. Distinguish controlword change, status change and reply, compare to Y; source review and temporal association cannot establish general vendor behavior across units. Existing Y/X/r/m retained. Compile/run pending. No production change or J4 evidence transfer.
+
+### D07-Z completed — RPDO4-induced controlword transition reproduced (J2/node2, 12 Dec 2026)
+Source ef41298; operator log Pasted text(20261212-131850).txt. Entry 20 heartbeat observations,40 TPDO1/3 (32 stored),14/14 OD reads,28/28 exact guards. J2 M8025B,1Mbit/s,requested mode7,1403:02=1,261C=0,1005=80. RPDO4 502 DLC4 maps607A0020 only; TPDO4 482 DLC6 type255 maps60640020/60410010. Watchdog1017=100ms,1016:01=007F07D0. Entry04/0020,cw0000/sw0434,6081=0,60FF=0,cache087A1E34,actual087A1E2F,velocityFFFF. D07_Z_END TRANSITION_OBSERVED_REVIEW_REQUIRED,control_change_seen1,hb1,rpdo1,tpdo4=1,samples12,trace623,overflow0,state04,reasonNONE. All CAN counters zero. Causal diagnostic completed, not streaming or motion acceptance.
+
+| Software time (us) | Raw event | Meaning |
+|---:|---|---|
+| 41670586 | TX_DONE 77F#05 | Sole controller heartbeat |
+| 41680349 | RX 702#05 | Direct operational recovery |
+| 42140341 | RX 582#4B40600000000000 | Pre-stimulus cw0000 |
+| 42150341 | RX 582#4B41600034040000 | Pre-stimulus sw0434 |
+| 42160341 | RX 582#4B0E260000000000 | Alarm clear |
+| 42200410 | TX_REQUEST 502#341E7A08 | Sole cached-position RPDO4 |
+| 42200530 | TX_DONE 502#341E7A08 | Observed TX completion |
+| 42200550 | TX_REQUEST 602#4040600000000000 | SDO upload (read), not download |
+| 42200785 | RX 482#2F1E7A083404 | TPDO4 still reports0434 |
+| 42210341 | RX 582#4B4060002F000000 | First changed cw002F |
+| 42220341 | RX 582#4B41600037040000 | First changed sw0437 |
+| 42230341 | RX 582#4B0E260000000000 | Alarm clear |
+| 42280343 | RX 182#2F1E7A083704 | TPDO1 now reports0437 |
+| 44580349 | RX 702#04 | Watchdog alarm returns |
+| 46160341 | RX 582#4B4060002F000000 | Controlword retained |
+| 46170341 | RX 582#4B41600037040000 | Status retained |
+| 46180341 | RX 582#4B0E260020000000 | Alarm0020 confirmed |
+
+Independent log count: 128 SDO upload requests at602 (CS40),128 TX completion records,128 SDO replies at582; one heartbeat and one RPDO4 request/completion each, one TPDO4 reply; 78 RX each at182,382,702. Total623. No SDO download/NMT/SYNC in captured application trace. Six pre-stimulus snapshots cw0000/sw0434, three healthy post-stimulus and three final alarm snapshots cw002F/sw0437. Mode/type/cache retained, sampled actual087A1E2E/2F (one count span). Matched Y experiment with no RPDO retained0000/0434, Z added one RPDO and reproduced prior anomaly. Strong evidence of RPDO-induced automatic controlword transition on tested configuration; no independent wire capture or vendor internal implementation verification. First reply reports old status; do not infer complete state transition from immediate TPDO4 alone.
+
+Timing: request-to-reply389us per summary; raw TX_REQUEST-to-RX375us, TX_DONE-to-RX255us. First changed CW/SW observed9811/19811us after TX_DONE (includes SDO polling, not internal latency). Heartbeat pulse/recovery/alarm41670591/41680354/44580351us, +9.763ms recovery, +2909.760ms alarm from pulse. Reproduces ~2.9s single-pulse observation despite configured2000ms; no guaranteed bound. Six sequential 389us exchanges would extrapolate to2334us before SYNC/overhead; not a measured six-node cycle. Qualification requires actual full-bus worst-case timing, not a single observed exchange.
+
+#### Classification and architecture decision
+Vendor-specific behavior observed, not established defect. Manual v1.6 p22 describes RPDO4 target mapping and synchronous position update, p24 immediate asynchronous TPDO4 response, p25 and p28-29 cached positions and common SYNC execution at 2ms interpolation period. These sections do not explicitly guarantee that reception leaves 6040 unchanged. Logical enable-like state and actual changed-position execution are separate. Same cached target and physical inhibition were used, so this experiment cannot verify whether a changed demand would execute before SYNC. No evidence here requires abandoning the six-joint RPDO4/TPDO4 and broadcast 0x080 SYNC architecture. Retain it as the intended architecture, conditional on separate synchronized execution and full six-node deadline tests; no claim of validated physical synchrony. Do not change to velocity commands or asynchronous position execution based on this finding.
+
+#### Production requirements (proposed, not implemented)
+- FW-D07-03: treat RPDO4 as potentially enabling, never as harmless feedback polling during disabled/unarmed/fault state. Use SDO or qualified passive TPDO for observation before authorization. Model the observed vendor transition in supervised initialization; require independently reviewed safe authorization before any RPDO. No blanket acceptance of002F/0437.
+- FW-D07-02/03: distinguish immediate response with old status from subsequent confirmed state. Regression: first TPDO4=0434 followed by CW002F/SW0437, preserve raw state and enforce authorized transition rules; unexpected transition faults.
+- FW-D07-01/04: on communication fault, latch controller fault, suppress new RPDO/SYNC and invalidate pending controller trajectory; do not rely on alarm clearing controlword/cache. Explicit reviewed disable/recovery, revalidate configuration and target/actual relation, independent physical safety. Direct recovery04->05 does not authorize streaming.
+- FW-D07-05: preserve synchronized design, separately verify changed-target staging without SYNC and execution on common SYNC using approved independently safeguarded bench procedure; do not infer actual mode from6060 or SYNC gating from equal cached-target test. Verify behavior on each joint model and configuration.
+- FW-D07-06: characterize pipelined vs sequential PDO response handling and deadline margin using complete six-node traffic including heartbeat, unsolicited PDO, arbitration and SYNC; reject missing/stale/duplicate responses according to reviewed timing policy. Controller safety supervision must not rely solely on drive watchdog.
+
+Disposition: D07-X/Y/Z causal investigation closed within tested register-only scope, no repeat required. Final observed state04/0020 with retained002F/0437; maintain independent inhibition, do not restore heartbeat or send additional RPDO/SYNC. Use previously validated inhibited D07-X disable characterization only if its exact entry and physical prerequisites are met, then verify independently safe bench state. No production changes, no motion authorization or J4 evidence transfer. Remaining changed-setpoint/SYNC and six-node timing qualification require separate reviewed procedures.
