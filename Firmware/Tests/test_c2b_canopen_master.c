@@ -278,8 +278,16 @@ static void test_neutral_target_permission(void)
     enqueue_response(&f,&ack);
     CHECK(canopen_master_poll(&f.master,5U));
     CHECK(canopen_master_sdo_state(&f.master)==CANOPEN_MASTER_SDO_TRANSPORT_ERROR);
+    CHECK(canopen_master_sdo_response(&f.master)==NULL);
+    /* The first poll services the controller heartbeat, even when
+     * motion permission is revoked. Assert its exact identity rather
+     * than ignoring all additional TX frames. */
+    CHECK(f.bus.sent_count==2U);
+    CHECK(f.bus.sent[1].id==0x77FU && f.bus.sent[1].dlc==1U &&
+          f.bus.sent[1].data[0]==0x05U);
+    const size_t before_denied=f.bus.sent_count;
     CHECK(!canopen_master_begin_write_neutral_target(&f.master,1U,0U,6U));
-    CHECK(f.bus.sent_count==1U);
+    CHECK(f.bus.sent_count==before_denied);
 }
 
 int main(void)
