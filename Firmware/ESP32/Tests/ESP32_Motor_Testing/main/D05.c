@@ -14,6 +14,8 @@ static ProfileSample samples[24];
 static uint32_t expected_cw=0,expected_sw=0;
 static uint8_t entry_state=0;
 static bool startup_ok=false;
+static bool readiness_mode=false, readiness_ok=false;
+static uint32_t readiness_target=0,readiness_actual=0,readiness_velocity=0;
 static unsigned sample_count=0;
 static bool alarm_written=false,recovered=false,healthy_written=false,alarm_return=false;
 
@@ -207,16 +209,59 @@ static bool observe_alarm_return(void){
     }
     return count>=3U&&baseline(0x20U)&&sample("ALARM_RETURN",0x20U);
 }
+/* Readiness is entirely inhibited. No target writes or operation enable.
+ * Preserve the full retention diagnostic as option p. */
+static int choose_test(void){
+    unsigned count=0;int first=0;
+    fflush(stdout);
+    for(;;){
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){
+            if(!count)continue;
+            return count==1U&&(first=='r'||first=='p')?first:0;
+        }
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
+static bool readiness(void){
+    uint32_t speed=0,accel=0,vel_target=0,alarm=0;
+    if(!recover_inhibited())return false;
+    /* Restore profile only after heartbeat recovery. These settings are
+     * bench diagnostic values, not safety-rated limits. */
+    if(!profile_write(0x6081,10U)||!profile_write(0x6083,100U)||
+       !prep_read_eq(0x6081,0,4,10U)||!prep_read_eq(0x6083,0,4,100U)||
+       !prep_read_object(0x607A,0,4,&readiness_target)||
+       !prep_read_object(0x6064,0,4,&readiness_actual)||
+       !prep_read_object(0x606C,0,2,&readiness_velocity)||
+       !prep_read_object(0x60FF,0,4,&vel_target)||
+       !prep_read_object(0x260E,0,2,&alarm)||
+       !prep_read_object(0x6081,0,4,&speed)||
+       !prep_read_object(0x6083,0,4,&accel)||
+       !baseline(0U))return false;
+    if(speed!=10U||accel!=100U||alarm||vel_target||
+       (readiness_velocity!=0U&&readiness_velocity!=1U&&readiness_velocity!=65535U))
+        return prep_fail("READINESS_PROFILE_OR_FEEDBACK");
+    if(!wait_until(esp_timer_get_time()+1000000)||
+       !prep_read_eq(0x6081,0,4,10U)||!prep_read_eq(0x6083,0,4,100U)||
+       !baseline(0U))return false;
+    return true;
+}
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("\n===== D05: PROFILE RETENTION DIAGNOSTIC =====\n");
+    printf("\n===== D05: INHIBITED RECOVERY READINESS =====\n");
     printf("M8025B node2 only. Maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n");
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited profile diagnostics across watchdog states. No controlword, target, mode, NMT START, SYNC, enable or save.\n");
-    printf("Type r then Enter only with prerequisites established.\n");
-    if(NODE!=2U||!test_confirm_run())return;
+    printf("r = post-recovery readiness; p = original profile retention diagnostic. Independent physical torque inhibition throughout both. No enable or target writes.\n");
+    if(NODE!=2U)return;
+    int choice=choose_test();
+    if(!choice)return;
+    readiness_mode=choice=='r';
     can_twai_init(&prep_bus);
     if(!can_backend_valid(&prep_bus)||!setup_entry())goto done;
     startup_ok=true;
+    if(readiness_mode){readiness_ok=readiness();if(readiness_ok)alarm_return=observe_alarm_return();goto done;}
     printf("STARTUP_PASS,entry=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",(unsigned)entry_state,expected_cw,expected_sw);
     /* Cold entry: establish a heartbeat train in pre-op, then deliberately
      * withdraw it before comparing alarm and recovered profiles.
@@ -242,7 +287,19 @@ void app_main(void){
     alarm_return=observe_alarm_return();
 done:
     prep_keepalive=false;
+    /* The backend rejects further receive calls after any drop. Snapshot
+     * before printing a potentially multi-second buffered trace. */
+    if(can_backend_valid(&prep_bus)){
+        printf("CAN_STATUS_BEFORE_TRACE_DUMP\n");
+        can_twai_print_status();
+    }
     prep_flush();
+    if(readiness_mode){
+        printf("D05_RECOVERY_READINESS,%s,alarm_return=%u,target_raw=%08" PRIX32 ",actual_raw=%08" PRIX32 ",velocity_raw=%04" PRIX32 ",reason=%s\n",
+            readiness_ok?"PASS_REGISTER_ONLY":"FAIL_OR_BLOCKED",(unsigned)alarm_return,
+            readiness_target,readiness_actual,readiness_velocity,prep_failure?prep_failure:"NONE");
+        printf("No target neutrality or actual mode qualification inferred. No enable attempted.\n");
+    }
     printf("PROFILE_COLUMNS,phase,t_us,speed_raw,accel_raw,velocity_target_raw,cw,sw,alarm,position_raw\n");
     for(unsigned i=0;i<sample_count;i++){
         ProfileSample *s=&samples[i];
@@ -253,6 +310,6 @@ done:
     printf("D05_PROFILE_END,alarm_write=%u,recovery=%u,healthy_write=%u,alarm_return=%u,samples=%u,reason=%s\n",
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
-    if(can_backend_valid(&prep_bus))can_twai_print_status();
+    if(can_backend_valid(&prep_bus)){printf("CAN_STATUS_AFTER_TRACE_DUMP\n");can_twai_print_status();}
     printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
 }
