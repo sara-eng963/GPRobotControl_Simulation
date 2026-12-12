@@ -5,6 +5,7 @@
 #include "test_console.h"
 #include "motor_test_inhibited_session.h"
 #include "canopen_nmt.h"
+#include "avatar_m_pdo.h"
 
 typedef struct {
     const char *phase;
@@ -313,8 +314,9 @@ static bool control_characterization(void){
  * Preserve the full retention diagnostic as option p. */
 /* C06.01/C06.05/C06.02: single addressed NMT reset or Start, independently inhibited.
  * A reset may restore stale/non-neutral demands or change logical state.
- * No heartbeat TX, RPDO, SYNC or retry. Start path alone allows one
- * fresh neutral-cache download, one Start and one guarded PRE-OP cleanup. */
+ * No heartbeat TX, SYNC or retry. Start path allows one
+ * fresh neutral-cache download, one Start and one guarded PRE-OP cleanup.
+ * Gate path allows one neutral-cache download and one RPDO4 marker only. */
 /* Separate PRE-OP staging phase before isolated NMT Start.
  * Independent physical inhibition mandatory. Never write a changed
  * motion demand: only a freshly measured raw position. */
@@ -360,9 +362,10 @@ static bool start_neutral_refresh(uint32_t *position,uint32_t *target,
     *target=samples[2];*position=check;
     return true;
 }
-static bool reset_probe(CanopenNmtCommand command){
+static bool reset_probe(CanopenNmtCommand command,bool gate_only){
     const bool start_only=command==CANOPEN_NMT_START;
-    const int64_t freshness_limit=start_only?1350000LL:300000LL;
+    const bool stage_neutral=start_only||gate_only;
+    const int64_t freshness_limit=stage_neutral?1350000LL:300000LL;
     static const struct {uint16_t idx;uint8_t sub,width;} od[]={
         {0x2615,0,2},{0x6040,0,2},{0x6041,0,2},{0x260E,0,2},
         {0x6060,0,1},{0x1017,0,2},{0x1016,0,1},{0x1016,1,4},
@@ -376,12 +379,13 @@ static bool reset_probe(CanopenNmtCommand command){
     uint32_t before[COUNT]={0},after[COUNT]={0};
     unsigned pre=0,post=0,boot=0,h7f=0,h05=0,h04=0,pdo=0;
     unsigned attempted=0,completed=0,neutral_attempted=0,neutral_acked=0;
+    uint32_t marker=0;unsigned gate_tpdo4=0;
     unsigned pdo1_count=0,pdo1_changed=0;uint16_t first_sw=0,last_sw=0;bool cleanup=false;
     int64_t first_operational=-1;
     int64_t sent=0,first_boot=-1,first_state=-1;
     bool ok=false;
     CanFrame f={0};
-    if((command!=CANOPEN_NMT_RESET_COMMUNICATION&&command!=CANOPEN_NMT_RESET_APPLICATION&&!start_only)||
+    if((command!=CANOPEN_NMT_RESET_COMMUNICATION&&command!=CANOPEN_NMT_RESET_APPLICATION&&!start_only&&!gate_only)||
        !can_backend_valid(&prep_bus)||!entry_observe()||entry_state!=0x7FU){
         prep_fail("RESET_ENTRY_NOT_PREOP");goto finish;
     }
@@ -392,8 +396,8 @@ static bool reset_probe(CanopenNmtCommand command){
     }
     int64_t delta=(int64_t)(int32_t)before[8]-(int64_t)(int32_t)before[9];
     if(before[0]!=NODE||before[1]!=2U||before[2]!=0x0414U||before[3]!=0U||
-       before[4]!=7U||before[5]!=(start_only?1000U:100U)||before[6]!=1U||before[7]!=0x007F07D0U||
-       (!start_only&&(delta< -8||delta>8))||(before[10]!=0U&&before[10]!=1U&&before[10]!=65535U)||
+       before[4]!=7U||before[5]!=(stage_neutral?1000U:100U)||before[6]!=1U||before[7]!=0x007F07D0U||
+       (!stage_neutral&&(delta< -8||delta>8))||(before[10]!=0U&&before[10]!=1U&&before[10]!=65535U)||
        before[12]*10U<324U*327U||before[12]*10U>396U*327U||
        before[13]!=1500U||before[14]!=100U||before[15]!=0U||
        before[16]!=0U||before[17]!=0U||before[18]!=7003U||before[19]!=0x80U||
@@ -402,21 +406,21 @@ static bool reset_probe(CanopenNmtCommand command){
        before[26]!=2U||before[27]!=0x60640020U||before[28]!=0x60410010U){
         prep_fail("RESET_ENTRY_PROFILE_MISMATCH");goto finish;
     }
-    if(start_only){
+    if(stage_neutral){
         printf("D05_START_ENTRY_CACHE,actual=%08" PRIX32 ",target=%08" PRIX32 ",delta=%" PRId64 "\n",before[8],before[9],delta);
         if(!start_neutral_refresh(&before[8],&before[9],&neutral_attempted,&neutral_acked))goto finish;
     }
     if(!prep_drain()||!prep_last_drive||esp_timer_get_time()-prep_last_drive>freshness_limit||
-       !canopen_nmt_build(command,NODE,&f)||
-       f.id!=0U||f.dlc!=2U||f.data[0]!=(uint8_t)command||f.data[1]!=NODE){
+       (!gate_only&&(!canopen_nmt_build(command,NODE,&f)||
+       f.id!=0U||f.dlc!=2U||f.data[0]!=(uint8_t)command||f.data[1]!=NODE))){
         prep_fail("RESET_TX_PRECHECK");goto finish;
     }
-    printf("D05_RESET_COMMAND,%02X,node=%u\n",(unsigned)command,(unsigned)NODE);
+    if(!gate_only)printf("D05_RESET_COMMAND,%02X,node=%u\n",(unsigned)command,(unsigned)NODE);
     /* Printing can delay the stimulus; recheck freshness and RX before TX. */
     if(!prep_drain()||esp_timer_get_time()-prep_last_drive>freshness_limit){
         prep_fail("RESET_TX_FRESHNESS");goto finish;
     }
-    if(start_only){
+    if(stage_neutral){
         uint32_t speed=0,position=0;
         if(!prep_read_eq(0x6040,0,2,2U)||!prep_read_eq(0x6041,0,2,0x0414U)||
            !prep_read_eq(0x260E,0,2,0U)||!prep_read_eq(0x607A,0,4,before[9])||
@@ -428,6 +432,21 @@ static bool reset_probe(CanopenNmtCommand command){
             prep_fail("START_FINAL_NEUTRAL_GUARD");goto finish;
         }
         before[8]=position;
+        if(gate_only){
+            /* Distinct marker only under independent continuous inhibition.
+             * Keep the raw displacement diagnostic within the existing
+             * 8-count window; this is NOT a physical travel limit. */
+            int64_t m=(int64_t)(int32_t)before[9]+4;
+            if(m>INT32_MAX||m<INT32_MIN){prep_fail("GATE_MARKER_RANGE");goto finish;}
+            marker=(uint32_t)(int32_t)m;
+            if(start_position_delta(position,marker)>8||
+               !avatar_m_build_rpdo4(NODE,(int32_t)marker,&f)||
+               f.id!=0x500U+NODE||f.dlc!=4U||
+               f.data[0]!=(uint8_t)marker||f.data[1]!=(uint8_t)(marker>>8)||
+               f.data[2]!=(uint8_t)(marker>>16)||f.data[3]!=(uint8_t)(marker>>24)){
+                prep_fail("GATE_MARKER_GUARD");goto finish;
+            }
+        }
     }
     ++attempted;
     sent=esp_timer_get_time();
@@ -450,6 +469,7 @@ static bool reset_probe(CanopenNmtCommand command){
             else if(last==4U)++h04;
             else {prep_fail("RESET_UNKNOWN_STATE");goto finish;}
             if(last!=0U&&first_state<0)first_state=esp_timer_get_time()-sent;
+        }else if(gate_only&&f.id==0x480U+NODE&&f.dlc==6U){++pdo;++gate_tpdo4;
         }else if((f.id==0x180U+NODE&&f.dlc==6U)||(f.id==0x380U+NODE&&f.dlc==8U)){
             ++pdo;
             if(f.id==0x180U+NODE){
@@ -470,6 +490,13 @@ static bool reset_probe(CanopenNmtCommand command){
         ++post;
     }
     ok=true;
+    if(gate_only){
+        if(boot||h04||h05||!h7f||last!=0x7FU||pdo||after[1]!=before[1]||
+           after[2]!=before[2]||after[3]||after[4]!=before[4]||after[9]!=before[9]||
+           after[15]!=0U||start_position_delta(after[8],before[9])>8){
+            prep_fail("GATE_RPDO_EFFECT_OR_STATE_CHANGE");ok=false;
+        }
+    }
     if(start_only){
         /* No additional command on a state/transport discrepancy. Cleanup
          * is a distinct PRE-OP transition, never a physical stop. */
@@ -484,6 +511,7 @@ static bool reset_probe(CanopenNmtCommand command){
         }
     }
 finish:
+    if(gate_only)printf("D05_GATE_END,%s,marker=%08" PRIX32 ",neutral=%08" PRIX32 ",target_after=%08" PRIX32 ",tpdo4=%u,staging_ack=%u,attempted=%u,tx_complete=%u\n",ok?"NO_OBSERVED_RPDO_EFFECT":"STOPPED",marker,before[9],after[9],gate_tpdo4,neutral_acked,attempted,completed);
     if(start_only)printf("D05_START_STAGING,attempted=%u,acked=%u\n",neutral_attempted,neutral_acked);
     if(start_only)printf("D05_START_OBSERVATION,pdo1=%u,changed_sw=%u,first_sw=%04X,last_sw=%04X,first_operational_us=%" PRId64 ",preop_cleanup=%u\n",pdo1_count,pdo1_changed,(unsigned)first_sw,(unsigned)last_sw,first_operational,(unsigned)cleanup);
     for(unsigned i=0;i<pre;i++){
@@ -506,7 +534,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -540,20 +568,20 @@ void app_main(void){
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
     printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
-    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start.\n");
+    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     int choice=choose_test();
     if(!choice)return;
-    if(choice=='k'||choice=='a'||choice=='o'){
+    if(choice=='k'||choice=='a'||choice=='o'||choice=='g'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D05_RESET_BLOCKED: J2/node2 only.\n");return;}
-        printf("D05-%c: NMT may change state or activate retained demands. Option o also writes one fresh neutral target before Start. ONLY with independently verified continuous physical torque inhibition that remains effective across the commanded transition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller. Emergency cutoff alone is not continuous inhibition. If unavailable CANCEL. Enter %c then Enter to confirm; anything else cancels.\n",choice,choice=='k'?'K':(choice=='a'?'A':'O'));
+        printf("D05-%c: NMT may change state or activate retained demands. Option o refreshes neutral cache before Start; g refreshes neutral cache then transmits one distinguishable RPDO4 marker in PRE-OP without SYNC. ONLY with independently verified continuous physical torque inhibition that remains effective across the commanded transition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller. Emergency cutoff alone is not continuous inhibition. If unavailable CANCEL. Enter %c then Enter to confirm; anything else cancels.\n",choice,choice=='k'?'K':(choice=='a'?'A':(choice=='o'?'O':'G')));
         fflush(stdout);
         int key=0;unsigned n=0;
         for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)key=c;if(n<2U)++n;}
-        if(n!=1U||key!=(choice=='k'?'K':(choice=='a'?'A':'O'))){printf("D05_RESET_CANCELLED\n");return;}
+        if(n!=1U||key!=(choice=='k'?'K':(choice=='a'?'A':(choice=='o'?'O':'G')))){printf("D05_RESET_CANCELLED\n");return;}
         can_twai_init(&prep_bus);
-        (void)reset_probe(choice=='k'?CANOPEN_NMT_RESET_COMMUNICATION:(choice=='a'?CANOPEN_NMT_RESET_APPLICATION:CANOPEN_NMT_START));
+        (void)reset_probe(choice=='k'?CANOPEN_NMT_RESET_COMMUNICATION:(choice=='a'?CANOPEN_NMT_RESET_APPLICATION:(choice=='o'?CANOPEN_NMT_START:CANOPEN_NMT_PRE_OPERATIONAL)),choice=='g');
         if(can_backend_valid(&prep_bus))can_twai_print_status();
         printf("Keep physical inhibition. No automatic restart or configuration restoration. Start test returns to PRE-OP only after matching readbacks; on any failure establish safe state independently.\n");
         return;
