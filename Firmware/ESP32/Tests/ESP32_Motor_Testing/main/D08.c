@@ -754,6 +754,8 @@ static D2dBusInfo u_bus;
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
+static bool w_abort_attempt,w_abort_tx;
+static int64_t w_cmd_time[8];
 static int64_t w_end;
 static int32_t w_target;
 static uint16_t w_cw;
@@ -762,7 +764,7 @@ static int64_t w_pdo_time;
 static int32_t w_peak_pos,w_peak_neg;
 static struct {
     int64_t t,pdo_t;unsigned stage;int32_t target,speed;
-    uint32_t position,pdo_position,pdo_speed,cw,sw,current,voltage;
+    uint32_t position,pdo_position,pdo_speed,cw,sw,current,voltage,target_read,alarm;
 } w_log[320];
 static int32_t w_signed16(uint32_t v){
     int32_t n=(int32_t)(v&0xFFFFU);return n>=32768?n-65536:n;
@@ -1127,20 +1129,25 @@ static bool w_command(uint16_t cw,int32_t target){
     w_cw=cw;w_target=target;
     if(!u_service(now()+2000LL)||!d2d_send(&f,now()+5000LL,&t))
         return fail("W_COMMAND_TX");
+    if(w_stage<8U)w_cmd_time[w_stage]=t;
     ++w_commands;return true;
 }
 static bool w_sample(bool *zero,bool *reached){
     if(w_samples>=sizeof w_log/sizeof w_log[0])return fail("W_TRACE_FULL");
     uint32_t speed=0,position=0,sw=0,cw=0,cur=0,voltage=0,alarm=0,target=0;
-    if(!u_read(0x606C,0,2,&speed)||!u_read(0x6041,0,2,&sw)||
+    if(!u_read(0x606C,0,2,&speed))return false;
+    int64_t sampled=now();
+    int32_t rpm10=w_signed16(speed);
+    if(rpm10>500||rpm10< -500){bad_value=speed;return fail("W_SPEED_LIMIT");}
+    if(!u_read(0x6041,0,2,&sw)||
        !u_read(0x6040,0,2,&cw)||!u_read(0x260E,0,2,&alarm)||
        !u_read(0x60FF,0,4,&target)||!u_read(0x6064,0,4,&position)||
        !u_read(0x6078,0,2,&cur)||!u_read(0x6079,0,2,&voltage))return false;
-    int32_t rpm10=w_signed16(speed);
     unsigned i=w_samples++;
-    w_log[i].t=now();w_log[i].stage=w_stage;w_log[i].target=w_target;
+    w_log[i].t=sampled;w_log[i].stage=w_stage;w_log[i].target=w_target;
     w_log[i].speed=rpm10;w_log[i].position=position;w_log[i].cw=cw;w_log[i].sw=sw;
     w_log[i].current=cur;w_log[i].voltage=voltage;
+    w_log[i].target_read=target;w_log[i].alarm=alarm;
     w_log[i].pdo_t=w_pdo_time;w_log[i].pdo_position=w_pdo_pos;w_log[i].pdo_speed=w_pdo_speed;
     if(rpm10>w_peak_pos)w_peak_pos=rpm10;
     if(rpm10<w_peak_neg)w_peak_neg=rpm10;
@@ -1200,9 +1207,15 @@ static void w_test(void){
     if(!d2d_bus_init()){printf("D08_W_END,STOPPED,reason=INIT\n");return;}
     bool ok=u_clean()&&w_run();
     if(!ok)fail("W_STOPPED");
-    /* Local independent cutoff is the primary fault stop. No speculative
-     * recovery/enable/halt write after ambiguous feedback or transport. */
+    /* One best-effort non-enable zero-demand RPDO3 on a failed active
+     * experiment, only if transport still healthy. No retry or recovery.
+     * It is NOT a verified stop; independent cutoff remains mandatory. */
     u_hb_due=0;
+    if(!ok&&w_live&&w_commands&&u_phase==U_OP&&u_clean()){
+        CanFrame stop={.id=0x400U+NODE,.dlc=7U,.data={2U,0U,3U,0U,0U,0U,0U}};
+        int64_t done=0;w_abort_attempt=true;
+        w_abort_tx=d2d_send(&stop,now()+5000LL,&done);
+    }
     bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
     printf("D08_W_END,%s,stage=%u,commands=%u,samples=%u,tpdo3=%u,hb=%u,hb_max_gap_us=%" PRId64 ",peak_pos_raw=%" PRId32 ",peak_neg_raw=%" PRId32 ",reason=%s\n",
@@ -1211,11 +1224,15 @@ static void w_test(void){
     printf("D08_W_DETAIL,index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,sw=%04X,config=%u,phase=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
         (unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)u_last_sw,u_config,u_phase,
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
-    printf("W_SAMPLE,t_us,stage,target_rpm,sdo_velocity_raw,position_raw,cw,sw,current_raw,voltage_raw,tpdo3_t_us,tpdo3_position_raw,tpdo3_speed_hex\n");
+    printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
+    for(unsigned i=1U;i<8U;++i){
+        if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
+    }
+    printf("W_SAMPLE,t_us,stage,target_rpm,sdo_velocity_raw,position_raw,cw,sw,current_raw,voltage_raw,tpdo3_t_us,tpdo3_position_raw,tpdo3_speed_hex,target_read_hex,alarm\n");
     for(unsigned i=0;i<w_samples;++i){
-        printf("W_SAMPLE,%" PRId64 ",%u,%" PRId32 ",%" PRId32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%" PRIu32 ",%" PRIu32 ",%" PRId64 ",%" PRIu32 ",%08" PRIX32 "\n",
+        printf("W_SAMPLE,%" PRId64 ",%u,%" PRId32 ",%" PRId32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%" PRIu32 ",%" PRIu32 ",%" PRId64 ",%" PRIu32 ",%08" PRIX32 ",%08" PRIX32 ",%04" PRIX32 "\n",
             w_log[i].t,w_log[i].stage,w_log[i].target,w_log[i].speed,w_log[i].position,w_log[i].cw,w_log[i].sw,
-            w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed);
+            w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed,w_log[i].target_read,w_log[i].alarm);
     }
 }
 
