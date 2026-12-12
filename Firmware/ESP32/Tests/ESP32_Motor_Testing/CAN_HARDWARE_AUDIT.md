@@ -8,6 +8,93 @@ Compare manual claims, vendor UI observations, real CAN frame captures and canon
 ## Bench: M8025B, planned J2, node 2
 ESP32 TWAI 1 Mbit/s, GPIO21 TX, GPIO22 RX, SN65HVD230. Initial 120 ohm bus corrected to 60 ohm by adding motor-end termination; initial D02 transmit failure (TEC 8, bus errors 1) resolved after correcting reversed CANH/CANL. Identity 1018:01=0x331, :02=1, :03=0x100, :04=0x237 (not verified unique serial).
 
+## Power-cycle retention and per-joint startup configuration
+
+Living commissioning reference. Update this section whenever a new actuator is characterized or a power-cycle result changes the known retention behavior. Append dated evidence to the detailed test history; keep the tables below as the current summary. The common commissioning policy applies to all six joints; observed retention and vendor-specific states are qualified per physical actuator, not inherited from J2. Values are decimal unless prefixed by `0x`; object indices are hexadecimal.
+
+### 1. Settings lost on actuator power cycle
+
+J2, M8025BE25B100L, CAN node 2, 1 Mbit/s. Evidence: D03G (11 Dec), D04K, D08-N/V/B/P and D05 discovery after repowering at approximately 34 V (12 Dec 2026). No nonvolatile save was performed in these comparisons.
+
+| Object | Function | Before power cycle | After power cycle | Startup requirement |
+|---|---|---|---|---|
+| 6060:00 (u8) | Requested operating mode | 7, interpolation | 1, profile position | Restore and read back requested mode 7 in reviewed initialization; actual mode requires separate evidence |
+| 1017:00 (u16) | Producer heartbeat period | 100 ms | 1000 ms | Configure and verify 100 ms; verify actual heartbeat cadence |
+| 1403:02 (u8) | RPDO4 transmission type | 1, synchronous | 255 (0xFF), asynchronous | Restore and verify type 1 before synchronous operation |
+| 607A:00 (32-bit) | Position cache | 0x087A1E26 | 0x00000000 | Invalidate prior trajectory/cache authorization. Initialize from fresh actual position using a reviewed guarded procedure and verify readback; never reuse this example position or send zero by default |
+| 6081:00 (u32) | Profile position speed | 0 RPM | 1500 RPM | Explicitly initialize approved profile-mode value; 6081 is not a demonstrated speed ceiling for mode 7 |
+| 6040:00 (u16) | Controlword | 0x0000 | 0x0002 | Reassess drive state; establish reviewed disabled baseline before configuration/demand; do not replay controlword |
+| 6041:00 (u16) | Statusword (feedback) | 0x0434 | 0x0414 | Read and classify; not a configuration write |
+| 260E:00 (u16) | Vendor alarm (feedback) | 0x0020 | 0x0000 | Read and classify; absence of alarm is not motion authorization |
+| Heartbeat state | NMT state observation | 0x04, vendor watchdog alarm | 0x05, operational | Verify state explicitly; operational does not imply enabled or ready |
+
+The first five rows document observed reversion of runtime settings/cache. The last four rows are startup-state changes or feedback, not parameters to restore blindly. The 6081 change is observed across this particular power cycle; earlier tests also showed watchdog-related profile-speed behavior. These observations do not establish factory defaults, all firmware revisions, or the result of a vendor save operation. No automatic parameter-save policy is approved.
+
+### 2. Observed retained settings and mandatory readback
+
+| Object | J2 evidence | Startup action for each joint |
+|---|---|---|
+| 2615:00 (u16) | Node 2 retained | Verify assigned physical joint and actual unique node address |
+| CAN bitrate | 1 Mbit/s communication retained | Verify actual bitrate; shared system target 1 Mbit/s |
+| 1016:00 / 1016:01 (u8/u32) | 1 entry; 0x007F07D0 retained | Verify controller node 127 / 2000 ms consumer timeout against approved joint profile; do not disable the watchdog to force readiness |
+| 1403:01 (u32) | 0x502 retained | Verify RPDO4 COB-ID = 0x500 + confirmed node |
+| 1603:00 / 1603:01 (u8/u32) | 1 / 0x607A0020 retained in D03G | Verify single 32-bit target-position mapping; do not assume mappings retained without readback |
+| 1803:01 / 1803:02 (u32/u8) | 0x482 / 255 retained | Verify TPDO4 COB-ID = 0x480 + node and response type 255 |
+| 1A03:00 / :01 / :02 (u8/u32/u32) | 2 / 0x60640020 / 0x60410010 retained in D03G | Verify 32-bit actual position and 16-bit statusword, expected DLC 6 |
+| 260A:00 / 260B:00 (u16 each) | 32768 / 8192 retained | Verify joint-specific electronic gearing and independently calibrate physical scale; not the mechanical reducer ratio |
+| 261C:00 (u16) | 0 retained | Record and verify vendor-specific synchronization setting; do not confuse with 1403:02 or force an unverified value |
+| 6083:00 (u32) | 100 retained | Read and compare approved joint-specific profile acceleration; do not copy J2 defaults to other models |
+| 60FF:00 (32-bit) | 0 observed on both sides | Verify zero requested velocity for initialization; no assumption of nonzero-value retention |
+| 6064:00 (32-bit) | 0x087A1E27 before; 0x087A1E29 after | Read fresh actual position; encoder coordinate remains near previous reading but exact count is not constant |
+
+D03G supplies earlier mapping-retention evidence. The latest 23-object D05 discovery did not reread all mapping entries. Other settings requiring verification, with retention not established by the latest power cycle:
+
+| Object | Last verified J2 value / disposition | Startup action |
+|---|---|---|
+| 1005:00 (u32) | 0x80 in D04K/D07 | Verify SYNC COB-ID |
+| 261D:00 (u16) | 7003 before power cycle | Read current threshold/time encoding; approximately 7 A / 3 s per manual; not an instantaneous current clamp; compare approved motor/bench limits |
+| 2618:00 (u16) | 506 before power cycle | Read and review vendor stationary-output setting; not proof of safe torque |
+| 6061:00 | Prior bounded read timeouts in modes 1 and 7 | Actual-mode proof remains unresolved; retain fail-closed readiness until a reviewed supported mechanism exists |
+| 2620:00 | Prior bounded read timeouts | Verify applicable position-limit capability and independently approved travel bounds |
+| 6079:00 / 6078:00 / 606C:00 | Latest 34.352 V / 0.004 A / 0.1 motor RPM | Acquire live supply, current and speed; apply model-specific voltage and operating limits, not J2 values universally |
+
+### 3. Required initialization contract for every joint
+
+This is a firmware requirements checklist, not an executable motion procedure or evidence that full startup has been implemented. Maintain the existing motion-profile gates. The following operations require an appropriate reviewed physical test arrangement; a software state or heartbeat alarm is not physical torque inhibition.
+
+1. Identify physical joint, exact nameplate model, confirmed unique CAN address, firmware/identity, electrical ratings, mechanical gearing, braking arrangement, and approved operating limits. Verify supply and independent stopping provisions.
+2. Acquire fresh read-only cold-start snapshot (D05 d or equivalent) including control/status, alarm, actual and cached positions, mode, heartbeat, PDO configuration, supply, current and velocity. Clear controller-side trajectory authorization on every detected drive boot/reset, including unexpected resets.
+3. Establish the reviewed non-motion configuration state and required watchdog/heartbeat policy; do not automatically enable. Heartbeat restoration alone may clear a vendor alarm. RPDO4 reception has been observed to change J2 controlword/statusword before SYNC; treat it as a potentially enabling command.
+4. Apply reviewed volatile startup configuration where mismatched: producer heartbeat 100 ms, requested interpolation mode 7, RPDO4 type 1, and approved mode/profile-specific settings. Verify ACKs, readbacks, heartbeat behavior, SYNC and PDO IDs/mappings, consumer supervision, actual-mode evidence, and live bus health. Configure per-joint limits from its own approved profile rather than applying the same current/speed/acceleration settings to all models.
+5. Establish an approved disabled-state neutral cache from newly acquired actual position, verify cache and feedback consistency, and invalidate old pending commands. Never treat a retained or reset cache as authorized by itself. Reassess any cache/state mismatch or unsupported object; no automatic recovery or replay.
+6. Mark configuration readiness only when all required verification gates pass. Configuration readiness and explicit motion authorization are separate states. A failed or ambiguous setup must not progress to streaming. During runtime, supervise heartbeat, drive state, feedback freshness, tracking, transport and deadlines; latch faults, withhold further SYNC and invalidate the pending transaction/trajectory. Drive-side retained targets require separately verified recovery. No automatic restart after alarm clearance.
+
+### 4. Per-joint configuration and retention register
+
+Physical assignments from the [Motor Testing tracker, 05 Joint verification](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit). The joint label is not proof of CAN address; verify the actual node on each unit. All six require the common initialization contract above.
+
+| Joint | Assigned model | Confirmed identity / model-specific values | Power-cycle characterization | Startup disposition |
+|---|---|---|---|---|
+| J1 | M8010 | Exact variant, node, ratings and limits to verify | Pending | Per-unit snapshot and configuration verification pending |
+| J2 | M8025 | M8025BE25B100L, node 2; 36 V ±10%, 7 A rated, 101:1 mechanical reduction; 34.352 V latest idle measurement | Observed reversion and retained settings documented above | Cold settings identified; integrated initialization and physical streaming not yet qualified |
+| J3 | M8010 | Exact variant, node, ratings and limits to verify independently of J1 | Pending | Per-unit snapshot and configuration verification pending |
+| J4 | M6030G9 | M6030G947 / 24 V reported in J4 audit; verify actual unit and approved limits | Pending | Separate J4 audit owns evidence; D02 transport investigation does not establish retention |
+| J5 | M6030G9 | Exact variant, node, ratings and limits to verify | Pending | Per-unit snapshot and configuration verification pending |
+| J6 | M6030G9 | Exact variant, node, ratings and limits to verify | Pending | Per-unit snapshot and configuration verification pending |
+
+Do not transfer the unassigned M6030G9 Unit A evidence to any physical joint without confirmed identity. J1/J3 and J4/J5/J6 may share model families, not necessarily exact variants, configured parameters, firmware or retention behavior.
+
+### 5. Power-cycle evidence update log
+
+| Date | Joint / test | Reset or retained-setting observation | Evidence disposition |
+|---|---|---|---|
+| 2026-12-11 | J2 / D03G | 1017:00 100→1000 ms; 1403:02 1→255; node, consumer entry and PDO4 mappings retained | 17/17 SDO reads; no save; see detailed D03G entry |
+| 2026-12-12 | J2 / D03 cold readback | Reconfirmed 1000 ms producer and type 255; retained consumer and PDO4 mapping | 17/17 SDO reads; see D05 cold-entry history |
+| 2026-12-12 | J2 / D05 d after voltage correction | Mode 7→1; heartbeat 100→1000 ms; type 1→255; cache→0; profile speed 0→1500; cold control/status/alarm changed; supply now 34.352 V | 23/23 SDO reads, zero CAN errors/drops; see final repower discovery entry |
+
+For every subsequent power-cycle observation, append date, physical joint/model/node, firmware/test revision, supply, save status, before/after raw OD values, persistence classification, and link or reference to the raw log. Update only the relevant joint row and affected setting rows. Use **observed lost**, **observed retained**, **unknown/not read**, or **state/feedback**; do not turn an untested setting into a confirmed retained setting. Preserve discrepant and failed evidence.
+
+
 ## Test execution
 | Test | Result | Evidence |
 |---|---|---|
