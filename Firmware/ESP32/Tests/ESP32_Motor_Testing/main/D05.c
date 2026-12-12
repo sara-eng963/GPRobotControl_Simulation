@@ -103,6 +103,32 @@ static bool cold_preop(void){
     }
     return prep_fail("PREOP_NOT_OBSERVED");
 }
+/* Cross-actuator discovery: uploads only, no heartbeat restoration or
+ * configuration changes. Capture raw values even when unlike J2. */
+static bool discovery(void){
+    static const struct {uint16_t idx;uint8_t sub,width;} od[]={
+        {0x2615,0,2},{0x6040,0,2},{0x6041,0,2},{0x260E,0,2},
+        {0x6060,0,1},{0x1017,0,2},{0x1016,0,1},{0x1016,1,4},
+        {0x6064,0,4},{0x607A,0,4},{0x606C,0,2},{0x6078,0,2},
+        {0x6079,0,2},{0x6081,0,4},{0x6083,0,4},{0x60FF,0,4},
+        {0x260A,0,2},{0x260B,0,2},{0x261C,0,2},
+        {0x1403,1,4},{0x1403,2,1},{0x1803,1,4},{0x1803,2,1}
+    };
+    unsigned valid=0;uint32_t v=0;
+    if(!entry_observe())goto finish;
+    for(unsigned i=0;i<sizeof od/sizeof od[0];i++){
+        if(!cold_read(od[i].idx,od[i].sub,od[i].width,&v))goto finish;
+        printf("DISCOVERY,%u,0x%04X,%u,%u,0x%08" PRIX32 "\n",(unsigned)NODE,(unsigned)od[i].idx,(unsigned)od[i].sub,(unsigned)od[i].width,v);
+        ++valid;
+        if(i==0&&v!=NODE){prep_fail("DISCOVERY_NODE_MISMATCH");goto finish;}
+    }
+finish:
+    printf("D05_DISCOVERY,%s,node=%u,state=%02X,valid=%u,total=%u,reason=%s\n",
+        valid==sizeof od/sizeof od[0]&&!prep_failure?"COMPLETE_READ_ONLY":"STOPPED",
+        (unsigned)NODE,(unsigned)entry_state,valid,(unsigned)(sizeof od/sizeof od[0]),prep_failure?prep_failure:"NONE");
+    return valid==sizeof od/sizeof od[0]&&!prep_failure;
+}
+
 static bool setup_entry(void){
     uint32_t producer=0;
     if(!entry_observe()||
@@ -293,7 +319,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='r'||first=='p'||first=='t')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -325,13 +351,26 @@ static bool readiness(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
-    printf("M8025B node2 only. Maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n");
+    printf("AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No NMT START, SYNC, mode change, setpoint trigger or save.\n");
-    printf("t = inhibited controlword/cache characterization (includes logical enable request); r = readiness; p = retention.\n");
+    printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only).\n");
+    printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
-    if(NODE!=2U)return;
     int choice=choose_test();
     if(!choice)return;
+    /* Reviewed experimental controlword response profile: J2 only.
+     * Do not infer another unit's identity or enable behavior from node ID.
+     * Source-controlled qualification, never a command-line bypass. */
+    if(choice=='t'&&NODE!=2U){
+        printf("D05_CONTROL_BLOCKED,node=%u,reason=JOINT_PROFILE_NOT_REVIEWED; use d and submit evidence to shared firmware owner. No CAN initialized.\n",(unsigned)NODE);
+        return;
+    }
+    if(choice=='d'){
+        can_twai_init(&prep_bus);
+        if(can_backend_valid(&prep_bus)){(void)discovery();can_twai_print_status();}
+        printf("Read-only discovery. No writes or heartbeat restoration.\n");
+        return;
+    }
     readiness_mode=choice=='r';
     control_mode=choice=='t';
     can_twai_init(&prep_bus);
