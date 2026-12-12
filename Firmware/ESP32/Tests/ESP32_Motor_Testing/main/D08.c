@@ -743,6 +743,8 @@ static unsigned u_config,u_prime;
 static int64_t u_hb_last,u_hb_due,u_hb_tx_last,u_hb_gap,u_fresh_limit=1350000LL;
 static int64_t u_rpdo_done,u_reply_time,u_release_max,u_cycle_max,u_latency_max,u_latency_sum;
 static uint8_t u_cold_state;
+static bool u_bootup_seen;
+static unsigned u_early_pdo1,u_early_pdo3;
 static uint16_t u_last_sw;
 static bool u_transition,u_neutral_valid,u_pending,u_reply;
 static uint32_t u_neutral,u_last_current,u_last_voltage,u_last_velocity;
@@ -760,6 +762,10 @@ static bool u_observe(const D2dRx *r){
     if(f->id==0x700U+NODE&&f->dlc==1U){
         uint8_t state=f->data[0];
         if(u_phase==U_COLD){
+            /* A CANopen boot-up indication is not an operational heartbeat. */
+            if(state==0U&&!u_cold_state&&!u_bootup_seen){
+                u_bootup_seen=true;return true;
+            }
             if((state!=5U&&state!=0x7FU)||(u_cold_state&&state!=u_cold_state))
                 return reject(f,"U_COLD_STATE");
             u_cold_state=state;
@@ -773,18 +779,23 @@ static bool u_observe(const D2dRx *r){
         }
         u_hb_last=r->us;++u_hb_count;return true;
     }
-    bool op=u_phase==U_OP||(u_phase==U_TO_OP&&u_transition)||
+    /* On cold startup the drive can publish TPDO1/3 before its first
+     * periodic heartbeat. These observations do not authorize commands.
+     * During NMT Start, the same PDOs may precede the first 05 heartbeat. */
+    bool early=u_phase==U_COLD&&!u_cold_state;
+    bool op=u_phase==U_OP||u_phase==U_TO_OP||early||
         ((u_phase==U_TO_PREOP||u_phase==U_TO_FINAL)&&!u_transition)||
         (u_phase==U_COLD&&u_cold_state==5U);
     if(op&&f->id==0x180U+NODE&&f->dlc==6U){
+        if(early)++u_early_pdo1;
         u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
         return (u_last_sw==0x0414U&&(!u_neutral_valid||
             raw_diff(u_le32(f->data),u_neutral)<=8))||reject(f,"U_TPDO1_GUARD");
     }
     if(op&&f->id==0x380U+NODE&&f->dlc==8U){
-        if(!u_neutral_valid)return true;
+        if(early)++u_early_pdo3;
         uint32_t v=u_le32(&f->data[4]);
-        return (raw_diff(u_le32(f->data),u_neutral)<=8&&
+        return ((!u_neutral_valid||raw_diff(u_le32(f->data),u_neutral)<=8)&&
             (v==0U||v==1U||v==UINT32_MAX||v==65535U))||reject(f,"U_TPDO3_GUARD");
     }
     if(u_phase==U_OP&&f->id==0x480U+NODE){
@@ -1021,6 +1032,8 @@ static void u_test(void){
         printf("%02X",bad_data[i]);
     }
     putchar('\n');
+    printf("D08_U_STARTUP,bootup=%u,early_tpdo1=%u,early_tpdo3=%u,first_state=%02X,heartbeats=%u\n",
+        (unsigned)u_bootup_seen,u_early_pdo1,u_early_pdo3,(unsigned)u_cold_state,u_hb_count);
     printf("D08_U_BUS,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,
         (unsigned)u_bus.drops,(unsigned)quiet);
