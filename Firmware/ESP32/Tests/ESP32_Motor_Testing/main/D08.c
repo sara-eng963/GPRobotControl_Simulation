@@ -3,6 +3,7 @@
  * Neither path sends heartbeat, NMT, RPDO or SYNC. Streaming remains locked.
  * Raw register checks are not physical torque or motion assurance. */
 #include "d2d_stream.h"
+#include "d2d_timed.h"
 #include "test_console.h"
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
@@ -38,6 +39,21 @@ static int64_t neutral_tx_us,neutral_ack_us;
 static unsigned neutral_n;
 static struct {const char *stage;int64_t t;uint32_t cw,sw,alarm,target,pos,vel;} neutral_trace[13];
 static CanFrame neutral_tx,neutral_rx;
+static bool hardware_hb,hardware_recovered,hardware_alarm_return;
+static unsigned hardware_phase,hardware_hb_attempts,hardware_hb_done,hardware_cycles;
+static unsigned hardware_state04,hardware_state05;
+static int64_t hardware_first05,hardware_final04,hardware_last_tx,hardware_gap_min,hardware_gap_max;
+static int64_t hardware_release_max,hardware_cycle_max,hardware_hb_release_max;
+static int64_t hardware_hb_times[10];
+static D2dBusInfo hardware_before,hardware_after;
+static bool hardware_final_info,hardware_quiet;
+static CanBackendResult receive_frame(CanFrame *f){
+    if(!hardware_hb)return can_backend_receive(&bus,f);
+    if(!d2d_transport_ok())return CAN_BACKEND_ERROR;
+    D2dRx r;
+    if(!d2d_pop(&r))return CAN_BACKEND_WOULD_BLOCK;
+    *f=r.frame;return CAN_BACKEND_OK;
+}
 static bool fail(const char *s){if(!strcmp(reason,"NONE"))reason=s;return false;}
 static int64_t now(void){return esp_timer_get_time();}
 static bool reject(const CanFrame *f,const char *s){
@@ -45,7 +61,25 @@ static bool reject(const CanFrame *f,const char *s){
     return fail(s);
 }
 static bool observe(const CanFrame *f){
-    if(f->id==canopen_heartbeat_id(NODE)&&f->dlc==1U&&f->data[0]==4U){
+    if(f->id==canopen_heartbeat_id(NODE)&&f->dlc==1U){
+        uint8_t state=f->data[0];
+        if(!hardware_hb){
+            if(state!=4U)return reject(f,"UNEXPECTED_FRAME");
+        }else{
+            if(state!=4U&&state!=5U)return reject(f,"B_HEARTBEAT_STATE");
+            if(hardware_phase==0U&&state!=4U)return reject(f,"B_ENTRY_STATE");
+            if(hardware_phase==1U&&hardware_recovered&&state==4U)return reject(f,"B_ACTIVE_ALARM");
+            if(hardware_phase==2U&&hardware_alarm_return&&state==5U)return reject(f,"B_UNEXPECTED_RECOVERY");
+            if(state==5U){
+                ++hardware_state05;
+                if(!hardware_recovered){hardware_recovered=true;hardware_first05=now();}
+            }else{
+                ++hardware_state04;
+                if(hardware_phase==2U&&!hardware_alarm_return){
+                    hardware_alarm_return=true;hardware_final04=now();
+                }
+            }
+        }
         ++hb;last_hb=now();return true;
     }
     if(f->id==0x180U+NODE&&f->dlc==6U){
@@ -60,7 +94,7 @@ static bool observe(const CanFrame *f){
 static bool drain(void){
     int64_t end=now()+2000;
     for(;;){
-        CanFrame f={0};CanBackendResult q=can_backend_receive(&bus,&f);
+        CanFrame f={0};CanBackendResult q=receive_frame(&f);
         if(q==CAN_BACKEND_WOULD_BLOCK)return true;
         if(q!=CAN_BACKEND_OK||now()>=end)return fail("RX_BACKEND_OR_BACKLOG");
         if(!observe(&f))return false;
@@ -88,12 +122,19 @@ static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
         return fail("TX_ALLOWLIST");
     *start=now();
     if(*start>=deadline)return fail("RELEASE_DEADLINE");
-    if(can_backend_send(&bus,&f)!=CAN_BACKEND_OK)return fail("TX_BACKEND");
-    *done=now();
+    if(hardware_hb){
+        if(!d2d_send(&f,deadline,done))return fail("B_TIMED_TX");
+    }else{
+        if(can_backend_send(&bus,&f)!=CAN_BACKEND_OK)return fail("TX_BACKEND");
+        *done=now();
+    }
     if(*done>=deadline)return fail("TX_DEADLINE");
     while(now()<deadline){
-        CanBackendResult q=can_backend_receive(&bus,&f);
-        if(q==CAN_BACKEND_WOULD_BLOCK)continue;
+        CanBackendResult q=receive_frame(&f);
+        if(q==CAN_BACKEND_WOULD_BLOCK){
+            if(hardware_hb)(void)d2d_wait(deadline);
+            continue;
+        }
         if(q!=CAN_BACKEND_OK)return fail("RX_BACKEND");
         int64_t t=now();
         if(f.id!=canopen_sdo_tx_id(NODE)){
@@ -186,7 +227,7 @@ static bool neutral_write_once(void){
     int64_t deadline=now()+50000;
     while(now()<deadline){
         CanFrame f={0};
-        CanBackendResult q=can_backend_receive(&bus,&f);
+        CanBackendResult q=receive_frame(&f);
         if(q==CAN_BACKEND_WOULD_BLOCK)continue;
         if(q!=CAN_BACKEND_OK)return fail("N_RX_BACKEND");
         if(f.id!=canopen_sdo_tx_id(NODE)){
@@ -274,6 +315,123 @@ static void neutral_report(bool ok){
     printf("No automatic recovery or streaming. Keep independent torque inhibition; cache may be retained even on failure. No physical safe-state inference.\n");
 }
 
+
+/* Hardware heartbeat diagnostic. No drive downloads, NMT, RPDO or SYNC.
+ * Uses actual d2d_timed transport, not the prospective virtual HB gate.
+ * A recovered drive may change state: independent physical inhibition is
+ * required continuously. No automatic recovery/retry or motion authorization. */
+static bool hardware_bus_clean(void){
+    D2dBusInfo b={0};
+    return (d2d_transport_ok()&&d2d_info(&b)&&!b.tec&&!b.rec&&!b.drops&&
+            b.errors==hardware_before.errors&&b.state==hardware_before.state)||fail("B_BUS_ERROR");
+}
+static bool hardware_wait_until(int64_t end){
+    while(now()<end){
+        if(!drain()||!fresh()||!hardware_bus_clean())return false;
+        if(now()<end)(void)d2d_wait(end);
+    }
+    return drain()&&fresh()&&hardware_bus_clean();
+}
+static bool hardware_send_hb(int64_t release,int64_t deadline){
+    CanFrame f={0};int64_t done=0;
+    if(!hardware_hb||hardware_phase!=1U||hardware_hb_attempts>=10U||
+       !fresh()||!hardware_bus_clean()||
+       !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+       f.id!=0x77FU||f.dlc!=1U||f.data[0]!=5U)
+        return fail("B_HB_ALLOWLIST");
+    int64_t delay=now()-release;
+    if(delay>hardware_hb_release_max)hardware_hb_release_max=delay;
+    ++hardware_hb_attempts;
+    if(!d2d_send(&f,deadline,&done))return fail("B_HB_TX_DEADLINE");
+    hardware_hb_times[hardware_hb_done]=done;
+    if(hardware_hb_done){
+        int64_t gap=done-hardware_last_tx;
+        if(hardware_hb_done==1U||gap<hardware_gap_min)hardware_gap_min=gap;
+        if(gap>hardware_gap_max)hardware_gap_max=gap;
+        if(gap>102000LL||gap<98000LL)return fail("B_HB_INTERVAL");
+    }
+    hardware_last_tx=done;++hardware_hb_done;
+    return hardware_bus_clean();
+}
+static bool hardware_register_value(uint16_t idx,uint32_t v){
+    switch(idx){
+        case 0x6040:return v==0U;
+        case 0x6041:return v==0x0434U;
+        case 0x260E:return hardware_recovered?v==0U:(v==0U||v==0x20U);
+        case 0x607A:return v==0x087A1E26U;
+        case 0x6064:return raw_diff(v,0x087A1E26U)<=8;
+        case 0x6081:case 0x60FF:return v==0U;
+        default:return false;
+    }
+}
+static bool hardware_benchmark(void){
+    if(!d2d_info(&hardware_before)||hardware_before.tec||hardware_before.rec||
+       hardware_before.errors||hardware_before.drops||!d2d_transport_ok())
+        return fail("B_BUS_ENTRY");
+    if(!wait_idle(1200)||hb<3U||!fresh()||!baseline()||
+       cache!=0x087A1E26U||raw_diff(actual,cache)>8||!hardware_bus_clean())
+        return fail("B_ENTRY");
+    /* 500 actual 2ms cycle releases; heartbeat at releases 0,50,...450.
+     * One upload per cycle (round robin) with the same absolute deadline.
+     * No print during active period; no automatic state/target writes. */
+    static const uint16_t indices[]={0x6040,0x6041,0x260E,0x607A,0x6064,0x6081,0x60FF};
+    static const uint8_t widths[]={2,2,2,4,4,4,4};
+    int64_t release=now()+PERIOD_US;
+    hardware_phase=1U;
+    for(unsigned i=0;i<500U;i++,release+=PERIOD_US){
+        if(!hardware_wait_until(release))return false;
+        int64_t end=release+PERIOD_US,delay=now()-release;
+        if(delay>hardware_release_max)hardware_release_max=delay;
+        if(now()>=end)return fail("B_RELEASE_DEADLINE");
+        if(i%50U==0U&&!hardware_send_hb(release,end))return false;
+        if(!drain()||!fresh()||!hardware_bus_clean())return false;
+        unsigned j=i%7U;
+        uint32_t v=0;int64_t a=0,b=0,c=0;
+        if(!read_od(indices[j],0,widths[j],&v,end,&a,&b,&c))return false;
+        if(!hardware_register_value(indices[j],v)){bad_value=v;return fail("B_ACTIVE_REGISTER");}
+        if(!hardware_bus_clean()||now()>=end)return fail("B_CYCLE_DEADLINE");
+        int64_t elapsed=now()-release;
+        if(elapsed>hardware_cycle_max)hardware_cycle_max=elapsed;
+        ++hardware_cycles;
+        if(i>=150U&&!hardware_recovered)return fail("B_RECOVERY_TIMEOUT");
+    }
+    if(!hardware_recovered||hardware_hb_done!=10U)return fail("B_INCOMPLETE");
+    /* Stop heartbeat permanently for this invocation. Observe watchdog
+     * return, do not issue any command to force a state transition. */
+    hardware_phase=2U;
+    int64_t end=hardware_last_tx+4000000LL;
+    while(now()<end&&!hardware_alarm_return){
+        if(!drain()||!fresh()||!hardware_bus_clean())return false;
+        int64_t next=now()+20000LL;if(next>end)next=end;
+        (void)d2d_wait(next);
+    }
+    if(!hardware_alarm_return)return fail("B_ALARM_RETURN_TIMEOUT");
+    if(!wait_idle(150)||!baseline()||cache!=0x087A1E26U||
+       raw_diff(actual,cache)>8||!hardware_bus_clean())
+        return fail("B_FINAL_BASELINE");
+    return true;
+}
+static void hardware_report(bool ok){
+    for(unsigned i=0;i<hardware_hb_done;i++)
+        printf("D08_B_HB,%u,%" PRId64 "\n",i+1U,hardware_hb_times[i]);
+    printf("D08_B_TIMING,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64
+        ",hb_release_max_us=%" PRId64 ",hb_gap_min_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
+        hardware_release_max,hardware_cycle_max,hardware_hb_release_max,hardware_gap_min,hardware_gap_max);
+    printf("D08_B_STATE,hb04=%u,hb05=%u,recovered_us=%" PRId64 ",alarm_return_us=%" PRId64
+        ",last_hb_tx_us=%" PRId64 ",cache=%08" PRIX32 ",actual=%08" PRIX32 "\n",
+        hardware_state04,hardware_state05,hardware_first05,hardware_final04,hardware_last_tx,cache,actual);
+    printf("D08_B_BUS,info=%u,tec=%u,rec=%u,errors=%u,drops=%u,rx_high_water=%u,state=%d,quiet=%u\n",
+        (unsigned)hardware_final_info,(unsigned)hardware_after.tec,(unsigned)hardware_after.rec,
+        (unsigned)hardware_after.errors,(unsigned)hardware_after.drops,(unsigned)hardware_after.high_water,
+        hardware_after.state,(unsigned)hardware_quiet);
+    printf("D08_B_DETAIL,last_index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,bad_dlc=%u\n",
+        (unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)bad_dlc);
+    printf("D08_B_END,%s,cycles=%u,hb_attempts=%u,hb_completed=%u,recovered=%u,alarm_return=%u,downloads=0,rpdo=0,sync=0,reason=%s\n",
+        ok?"COMPLETE_REGISTER_ONLY":"STOPPED",hardware_cycles,hardware_hb_attempts,
+        hardware_hb_done,(unsigned)hardware_recovered,(unsigned)hardware_alarm_return,reason);
+    printf("No automatic recovery/streaming; keep independent physical inhibition. Timed SDO + heartbeat only, no physical motion or PDO qualification.\n");
+}
+
 static bool benchmark(void){
     if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
@@ -311,7 +469,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -320,8 +478,24 @@ void app_main(void){
     if(c=='s'){d2d_simulate();return;}
     if(c=='h'){d2d_simulate_heartbeat();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t'&&c!='n'&&c!='v')return;
+    if(c!='t'&&c!='n'&&c!='v'&&c!='b')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    if(c=='b'){
+        printf("D08-B: heartbeat recovery may change internal drive state. Verify continuous independent physical torque inhibition, secured unloaded fixture, rated supply, independent stop/brake and no other controller. No target, enable, mode, NMT, RPDO or SYNC. Enter B only if every prerequisite is independently verified; otherwise cancel.\n");
+        fflush(stdout);
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n')continue;if(ch!='B'){printf("D08_B_CANCELLED\n");return;}break;}
+        hardware_hb=true;
+        if(!d2d_bus_init()){printf("D08_B_STOPPED,reason=TIMED_INIT\n");return;}
+        bool ok=hardware_benchmark();
+        hardware_final_info=d2d_info(&hardware_after);
+        if(!hardware_final_info||hardware_after.tec||hardware_after.rec||
+           hardware_after.errors||hardware_after.drops||!d2d_transport_ok()){
+            fail("B_FINAL_BUS");ok=false;
+        }
+        hardware_quiet=d2d_bus_quiet();
+        if(!hardware_quiet){fail("B_QUIET_FAILED");ok=false;}
+        hardware_report(ok);return;
+    }
     neutral_only=c=='n';verify_only=c=='v';
     if(verify_only){
         printf("D08-V: read-only verification of previously acknowledged cache write. Maintain independent physical torque inhibition and all bench safeguards. No SDO downloads, heartbeat, NMT, RPDO or SYNC. Not a motion-readiness test.\n");
