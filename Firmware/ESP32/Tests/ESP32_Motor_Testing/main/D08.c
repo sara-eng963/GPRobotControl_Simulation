@@ -754,6 +754,7 @@ static D2dBusInfo u_bus;
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
+static uint32_t w_sync_entry,w_sync_final;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
 static bool w_abort_attempt,w_abort_tx;
 static int64_t w_cmd_time[8];
@@ -917,6 +918,8 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         else if(u_config==4U&&idx==0x607AU&&sub==0U&&width==4U&&
                 u_neutral_valid&&*value==u_neutral)
             built=canopen_sdo_build_write_u32(NODE,idx,sub,*value,&f);
+        else if(w_mode&&u_config==5U&&idx==0x261CU&&sub==0U&&width==2U&&*value==0U)
+            built=canopen_sdo_build_write_u16(NODE,idx,sub,0U,&f);
         if(!built)return fail("U_WRITE_ALLOWLIST");
         ++u_config;
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("U_SDO_BUILD");
@@ -1085,8 +1088,13 @@ static bool u_prepare(void){
     }else if(!u_eq(0x1017,0,2,1000U)||
              !u_eq(0x1403,2,1,255U)||!u_state(1U,0U,1500U))
         return fail("U_COLD_ENTRY");
-    for(unsigned i=0;i<sizeof mappings/sizeof mappings[0];++i)
-        if(!u_eq(mappings[i].idx,mappings[i].sub,mappings[i].width,mappings[i].value))return false;
+    for(unsigned i=0;i<sizeof mappings/sizeof mappings[0];++i){
+        if(w_mode&&mappings[i].idx==0x261CU){
+            if(!u_read(0x261C,0,2,&w_sync_entry))return false;
+            if(w_sync_entry>1U){bad_value=w_sync_entry;return fail("W_UNKNOWN_SYNC_CONTROL");}
+        }else if(!u_eq(mappings[i].idx,mappings[i].sub,mappings[i].width,mappings[i].value))
+            return false;
+    }
     if(!w_mode&&(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP)||
        !u_state(1U,0U,1500U)))return false;
     uint32_t existing=w_mode?w_entry_cache:0U;
@@ -1106,6 +1114,13 @@ static bool u_prepare(void){
     if(!u_write(0x607A,0,4,u_neutral)||!u_state(mode,u_neutral,0U)||
        !u_eq(0x1017,0,2,100U)||!u_eq(0x1403,2,1,1U))return false;
     if(w_mode){
+        /* Manual p14: 261C=0 disables synchronization. A retained value
+         * of one after D08-U is known. Change only in verified PRE-OP,
+         * after zero-demand mode3 and the fresh neutral cache readback.
+         * No SYNC is transmitted in W. */
+        if(!u_state(3U,u_neutral,0U)||!u_write(0x261C,0,2,0U)||
+           !u_read(0x261C,0,2,&w_sync_final)||w_sync_final!=0U)
+            return fail("W_SYNC_DISABLE");
         static const struct {uint16_t idx;uint8_t sub,width;uint32_t val;} velocity_maps[]={
             {0x1402,1,4,0x400U+NODE},{0x1402,2,1,255U},
             {0x1602,0,1,3U},{0x1602,1,4,0x60400010U},
@@ -1119,7 +1134,7 @@ static bool u_prepare(void){
     }
     if(!u_hb_due)u_hb_due=now();
     return u_service(now()+2000LL)&&u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)&&
-       u_state(mode,u_neutral,0U);
+       u_state(mode,u_neutral,0U)&&(!w_mode||u_eq(0x261C,0,2,0U));
 }
 static bool u_run(void){
     if(!u_prepare())return false;
@@ -1301,6 +1316,7 @@ static void w_test(void){
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
     printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
         (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
+    printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
