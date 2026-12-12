@@ -8,6 +8,8 @@
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
 #include "esp_err.h"
+#include "esp_timer.h"
+#include <inttypes.h>
 
 #include "can_backend_twai.h"
 
@@ -25,6 +27,31 @@ static bool tx_blocked = false;
 
 static uint8_t tx_data[8];
 static twai_frame_t tx_frame;
+
+/* Bounded diagnostics only; no ISR printing or retry policy changes. */
+typedef struct { bool success, frame_matches; int64_t time_us; } TxDone;
+typedef struct { int64_t time_us; twai_error_flags_t flags; } BusError;
+static QueueHandle_t error_queue;
+static volatile uint32_t error_events, error_trace_drops, tx_callback_drops;
+static unsigned tx_attempts, tx_successes;
+static CanFrame last_tx;
+static esp_err_t last_submit_rc;
+static int64_t last_submit_us, last_submit_return_us, last_wait_return_us;
+static TxDone last_done;
+static bool last_done_received;
+static const char *tx_failure = "NONE";
+
+static bool error_callback(twai_node_handle_t handle,
+    const twai_error_event_data_t *event, void *context)
+{
+    (void)handle; (void)context;
+    BusError entry = {.time_us = esp_timer_get_time(), .flags = event->err_flags};
+    BaseType_t wake = pdFALSE;
+    ++error_events;
+    if (xQueueSendFromISR(error_queue, &entry, &wake) != pdTRUE)
+        ++error_trace_drops;
+    return wake == pdTRUE;
+}
 
 /* ============== RX CALLBACK ============== */
 
@@ -76,11 +103,13 @@ static bool tx_callback(
     const twai_tx_done_event_data_t *event,
     void *context)
 {
-    bool success = event->is_tx_success;
-
+    (void)handle; (void)context;
+    TxDone done = {.success = event->is_tx_success,
+        .frame_matches = event->done_tx_frame == &tx_frame,
+        .time_us = esp_timer_get_time()};
     BaseType_t wake = pdFALSE;
-
-    xQueueSendFromISR(tx_queue, &success, &wake);
+    if (xQueueSendFromISR(tx_queue, &done, &wake) != pdTRUE)
+        ++tx_callback_drops;
 
     return wake == pdTRUE;
 }
@@ -98,6 +127,11 @@ static CanBackendResult backend_send(
         return CAN_BACKEND_ERROR;
     }
 
+    ++tx_attempts;
+    last_tx = *frame;
+    last_done = (TxDone){0};
+    last_done_received = false;
+    last_wait_return_us = 0;
     memcpy(tx_data, frame->data, frame->dlc);
 
     memset(&tx_frame, 0, sizeof(tx_frame));
@@ -107,25 +141,23 @@ static CanBackendResult backend_send(
     tx_frame.buffer = tx_data;
     tx_frame.buffer_len = frame->dlc;
 
-    if (twai_node_transmit(node, &tx_frame, 0)
-            != ESP_OK) {
+    last_submit_us = esp_timer_get_time();
+    last_submit_rc = twai_node_transmit(node, &tx_frame, 0);
+    last_submit_return_us = esp_timer_get_time();
+    if (last_submit_rc != ESP_OK) {
+        tx_failure = "SUBMIT_REJECTED";
         tx_blocked = true;
         return CAN_BACKEND_ERROR;
     }
-
-    bool success = false;
-
-    if (xQueueReceive(
-            tx_queue,
-            &success,
-            pdMS_TO_TICKS(TX_TIMEOUT_MS))
-            != pdTRUE || !success) {
-
+    last_done_received = xQueueReceive(tx_queue, &last_done,
+        pdMS_TO_TICKS(TX_TIMEOUT_MS)) == pdTRUE;
+    last_wait_return_us = esp_timer_get_time();
+    if (!last_done_received || !last_done.success) {
+        tx_failure = !last_done_received ? "TX_CALLBACK_TIMEOUT" : "TX_CALLBACK_FAILED";
         tx_blocked = true;
-
         return CAN_BACKEND_ERROR;
     }
-
+    ++tx_successes;
     return CAN_BACKEND_OK;
 }
 
@@ -158,10 +190,11 @@ void can_twai_init(CanBackend *backend)
         RX_QUEUE_LENGTH, sizeof(CanFrame));
 
     tx_queue = xQueueCreate(
-        1, sizeof(bool));
+        1, sizeof(TxDone));
+    error_queue = xQueueCreate(32, sizeof(BusError));
 
     ESP_ERROR_CHECK(
-        rx_queue && tx_queue ? ESP_OK : ESP_ERR_NO_MEM
+        rx_queue && tx_queue && error_queue ? ESP_OK : ESP_ERR_NO_MEM
     );
 
     twai_onchip_node_config_t config = {
@@ -180,7 +213,8 @@ void can_twai_init(CanBackend *backend)
 
     twai_event_callbacks_t callbacks = {
         .on_rx_done = rx_callback,
-        .on_tx_done = tx_callback
+        .on_tx_done = tx_callback,
+        .on_error = error_callback
     };
 
     ESP_ERROR_CHECK(
@@ -225,4 +259,27 @@ void can_twai_print_status(void)
            (unsigned long)rx_drops);
     printf("TX blocked: %s\n",
            tx_blocked ? "YES" : "NO");
+    printf("TWAI_DIAG,attempts=%u,successes=%u,failure=%s,callback_drops=%lu,error_events=%lu,error_trace_drops=%lu,tx_queue_free=%lu\n",
+        tx_attempts, tx_successes, tx_failure, (unsigned long)tx_callback_drops,
+        (unsigned long)error_events, (unsigned long)error_trace_drops,
+        (unsigned long)status.tx_queue_remaining);
+    if (tx_attempts) {
+        printf("TWAI_LAST_TX,id=%03X,dlc=%u,data=", (unsigned)last_tx.id, (unsigned)last_tx.dlc);
+        for (unsigned i=0; i<last_tx.dlc; ++i) printf("%02X",(unsigned)last_tx.data[i]);
+        printf(",submit_rc=%s(0x%X),submit_us=%" PRId64 ",submit_return_us=%" PRId64
+               ",callback_received=%u,callback_success=%u,frame_matches=%u,callback_us=%" PRId64
+               ",wait_return_us=%" PRId64 "\n", esp_err_to_name(last_submit_rc),
+               (unsigned)last_submit_rc,last_submit_us,last_submit_return_us,
+               (unsigned)last_done_received,(unsigned)last_done.success,
+               (unsigned)last_done.frame_matches,last_done.time_us,last_wait_return_us);
+    }
+    BusError entry;
+    UBaseType_t pending = uxQueueMessagesWaiting(error_queue);
+    while (pending-- && xQueueReceive(error_queue,&entry,0)==pdTRUE) {
+        printf("TWAI_BUS_ERROR,t_us=%" PRId64 ",flags=0x%08" PRIX32
+               ",arb_lost=%u,bit_err=%u,form_err=%u,stuff_err=%u,ack_err=%u\n",
+               entry.time_us,(uint32_t)entry.flags.val,(unsigned)entry.flags.arb_lost,
+               (unsigned)entry.flags.bit_err,(unsigned)entry.flags.form_err,
+               (unsigned)entry.flags.stuff_err,(unsigned)entry.flags.ack_err);
+    }
 }
