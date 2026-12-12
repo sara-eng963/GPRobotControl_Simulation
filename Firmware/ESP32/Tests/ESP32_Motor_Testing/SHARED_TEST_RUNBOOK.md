@@ -40,7 +40,8 @@ J2 uses joint=2 and node=2. Every new test uses the same command with the select
 | D05 t | Controlword and cache characterization | Reviewed J2/node2 only; logical enable requests require continuous independently verified physical torque inhibition; no movement trigger. Other joints report discovery and readiness evidence for review |
 | D06 c | Stationary encoder reference capture | All assigned joints; read-only with independent physical inhibition; 16 samples, raw electronic gear settings and cache; record external output angle/uncertainty |
 | D06 m | Bounded position calibration | Six distinct source-controlled joint profiles; all locked pending physical prerequisites |
-| D07/D08 | Single-axis PDO/SYNC tests | Per-joint profiles; all locked |
+| D07 r | Inhibited PDO4 reply before SYNC | Known disabled alarm baseline only; repeats existing cache without SYNC; physical torque inhibition mandatory |
+| D07 m / D08 | Single-axis PDO/SYNC streaming | Per-joint profiles; all locked |
 | D09/D10 | Two-/three-/six-axis group tests | Reviewed group profile, independent group fixture; locked |
 | D11/D12 | Single-axis timing/trajectory tests | Per-joint profiles; all locked |
 
@@ -52,3 +53,5 @@ For every run record physical joint, motor nameplate/model, actual CAN node, sup
 Independent physical torque inhibition and an independently verified stop, secure unloaded fixture, appropriate brake/travel protection and correct supply are mandatory for all applicable tests. Keep inhibition through register-only tests even when logical enable is requested. Separate controlled physical tests require qualified procedures and limits. No test software is a safety-rated controller.
 
 D06 reference capture: command c, no application writes or heartbeat transmission. A second externally measured stationary pose is useful only if independently established by an approved physical positioning procedure; the test does not authorize repositioning or brake release. A single capture does not establish scale. The existing powered D06 path assumes no controller heartbeat is required; this conflicts with observed J2 watchdog behavior and must be redesigned/reviewed before motion authorization, not unlocked merely by filling a profile.
+
+D07 r is a separate register/protocol probe (d1ecb36). From known 04/0020, 0000/0434 and zero profile speed, it recovers heartbeat under independent physical inhibition, verifies mappings, requests mode7 and RPDO4 type1 if necessary, reads existing cache and actual position, then enters NMT operational only if guarded conditions match. Sends at most five identical existing-cache RPDO4 frames with no SYNC or controlword writes. Records pre-SYNC TPDO4 replies and software-observed timing; returns pre-op and withdraws heartbeat on successful path. On any mismatch stops sending; no blind cleanup or automatic restart. Physical inhibition must remain effective; independently verify safe state before handling. No SYNC, actual mode, position scaling or 500Hz acceptance inferred. Compile/run pending.
