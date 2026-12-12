@@ -897,7 +897,7 @@ static bool u_observe(const D2dRx *r){
                ((!w_enabled||w_cw==2U)&&w_stationary_status(u_last_sw)))return true;
             return reject(f,"W_TPDO1_STATUS");
         }
-        if(!(w_mode?w_stationary_status(u_last_sw):u_status_ok(u_last_sw))||
+        if(!((w_mode||a_position_readonly)?w_stationary_status(u_last_sw):u_status_ok(u_last_sw))||
            (u_neutral_valid&&raw_diff(u_le32(f->data),u_neutral)>8))
             return reject(f,"U_TPDO1_GUARD");
         if(u_last_sw==0x0014U)++u_target_clear_tpdo1;
@@ -1661,7 +1661,8 @@ static bool a_position_run(void){
     if(!u_eq(0x2615,0,2,NODE)||!u_read(0x6040,0,2,&cw)||
        !u_read(0x6041,0,2,&sw)||!u_read(0x260E,0,2,&alarm)||
        !u_read(0x6060,0,1,&mode))return false;
-    if(cw!=2U||sw!=0x0414U||alarm||mode!=1U)
+    printf("D08_A_ENTRY,state=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 "\n",(unsigned)u_cold_state,cw,sw,alarm,mode);
+    if(cw!=2U||!w_stationary_status(sw)||alarm||mode!=1U)
         return fail("A_COLD_DISABLED_REQUIRED");
     if(!u_read(0x607A,0,4,&cache)||!u_read(0x6081,0,4,&profile)||
        !u_read(0x6083,0,4,&accel)||!u_read(0x260A,0,2,&num)||
@@ -1700,7 +1701,7 @@ static bool a_position_run(void){
         else ++mismatched;
     }
     printf("D08_A_MAP_SUMMARY,matched=%u,mismatched=%u,observed=%u\n",matched,mismatched,observed);
-    if(!u_eq(0x6040,0,2,2U)||!u_eq(0x6041,0,2,0x0414U)||
+    if(!u_eq(0x6040,0,2,2U)||!u_eq(0x6041,0,2,sw)||
        !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,1U)||
        !u_eq(0x607A,0,4,cache)||!u_eq(0x60FF,0,4,0U)||
        !w_stationary_sample(&pos,&vel))return false;
@@ -1714,6 +1715,9 @@ static void a_position_test(void){
     if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
     printf("D08_A_END,%s,config_writes=%u,hb_tx=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,index=%04X,bad_value=%08" PRIX32 ",reason=%s\n",
        ok?"POSITION_MAPPING_READ_ONLY":"STOPPED",u_config,u_hb_tx,u_rpdo,u_sync,(unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)failed_index,bad_value,reason);
+    printf("D08_A_RX,state=%02X,hb=%u,sw=%04X,bad_id=%03X,bad_dlc=%u,data=",(unsigned)u_cold_state,u_hb_count,(unsigned)u_last_sw,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",(unsigned)bad_data[i]);
+    putchar('\n');
     printf("No movement or enable authorized. Switch off motor supply safely after the read-only capture.\n");
 }
 
