@@ -5,6 +5,15 @@
 #include "can_types.h"
 typedef struct { int64_t us; CanFrame frame; } D2dRx;
 typedef struct { uint32_t tec, rec, errors, drops, high_water; int state; } D2dBusInfo;
+/* Last attempted TX, owner-task snapshot. Callback timestamp is software time. */
+typedef struct {
+    int64_t start_us,deadline_us,callback_us,return_us;
+    uint32_t id;
+    int submit_rc;
+    unsigned stage;
+    bool callback_seen,callback_ok;
+} D2dTxDiagnostic;
+D2dTxDiagnostic d2d_last_tx(void);
 bool d2d_bus_init(void);
 bool d2d_bus_quiet(void);
 bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done);

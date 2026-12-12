@@ -16,6 +16,9 @@ static TaskHandle_t owner;
 static esp_timer_handle_t timer;
 static volatile uint32_t drops,high_water;
 static bool failed;
+static D2dTxDiagnostic last_tx;
+D2dTxDiagnostic d2d_last_tx(void){return last_tx;}
+static bool tx_result(unsigned stage,bool ok){last_tx.stage=stage;last_tx.return_us=esp_timer_get_time();return ok;}
 static twai_frame_t tx;
 static uint8_t data[8];
 typedef struct {int64_t us; bool ok;} TxDone;
@@ -57,15 +60,21 @@ bool d2d_wait(int64_t deadline){
     (void)esp_timer_stop(timer);return d2d_transport_ok()&&esp_timer_get_time()<deadline;
 }
 bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done){
-    if(!d2d_transport_ok()||esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return false;
-    TxDone d;if(xQueueReceive(txq,&d,0)==pdTRUE){failed=true;return false;}
+    last_tx=(D2dTxDiagnostic){.start_us=esp_timer_get_time(),.deadline_us=deadline,.id=f->id,.submit_rc=-1};
+    if(!d2d_transport_ok()||esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return tx_result(1,false);
+    TxDone d;if(xQueueReceive(txq,&d,0)==pdTRUE){failed=true;return tx_result(2,false);}
     memset(&tx,0,sizeof tx);memcpy(data,f->data,f->dlc);tx.header.id=f->id;tx.header.dlc=f->dlc;tx.buffer=data;tx.buffer_len=f->dlc;
-    if(twai_node_transmit(node,&tx,0)!=ESP_OK){failed=true;return false;}
+    last_tx.submit_rc=twai_node_transmit(node,&tx,0);
+    if(last_tx.submit_rc!=ESP_OK){failed=true;return tx_result(3,false);}
     do {
-        if(xQueueReceive(txq,&d,0)==pdTRUE){*done=d.us;if(d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok())return true;break;}
+        if(xQueueReceive(txq,&d,0)==pdTRUE){
+            *done=d.us;last_tx.callback_seen=true;last_tx.callback_ok=d.ok;last_tx.callback_us=d.us;
+            if(d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok())return tx_result(7,true);
+            failed=true;return tx_result(d.ok?5:4,false);
+        }
     }while(d2d_wait(deadline));
     /* Outstanding frame may still complete. Never reuse its buffer or retry. */
-    failed=true;return false;
+    failed=true;return tx_result(6,false);
 }
 bool d2d_info(D2dBusInfo *o){
     twai_node_status_t s={0};twai_node_record_t r={0};if(twai_node_get_info(node,&s,&r)!=ESP_OK)return false;
