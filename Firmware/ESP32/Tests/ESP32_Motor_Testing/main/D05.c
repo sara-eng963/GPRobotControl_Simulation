@@ -1,5 +1,6 @@
-/* D05 profile retention diagnosis. Independent physical torque inhibition
- * throughout. No controlword, target, mode, NMT START, SYNC or save.
+/* D05 inhibited diagnostics. Independent physical torque inhibition
+ * throughout. Option t characterizes controlwords and a fresh raw cache.
+ * No setpoint trigger, mode change, NMT START, SYNC or save.
  * 10/100 are raw test settings, not safety-rated limits. */
 #include "test_console.h"
 #include "motor_test_inhibited_session.h"
@@ -209,6 +210,79 @@ static bool observe_alarm_return(void){
     }
     return count>=3U&&baseline(0x20U)&&sample("ALARM_RETURN",0x20U);
 }
+/* Register-level characterization only. Physical torque inhibition must
+ * be independently established and maintained, not inferred from CAN.
+ * Never use this sequence for live motion or production authorization. */
+typedef struct {
+    uint32_t command,cw,sw,alarm,position,target,velocity,current;
+    bool complete;
+} ControlObservation;
+static ControlObservation control_obs[6];
+static unsigned control_n=0;
+static bool control_mode=false,control_ok=false,cache_ok=false;
+static uint32_t staged_cache=0;
+static bool control_write(uint16_t word){
+    CanFrame tx={0};
+    if(word!=0U&&word!=2U&&word!=6U&&word!=7U&&word!=15U)
+        return prep_fail("CONTROL_ALLOWLIST");
+    return canopen_sdo_build_write_u16(NODE,0x6040,0,word,&tx)&&
+        prep_exchange(&tx,0x6040,0,0,true,NULL);
+}
+static bool control_step(uint16_t word,bool check_cache){
+    if(control_n>=6U)return prep_fail("CONTROL_CAPACITY");
+    ControlObservation *o=&control_obs[control_n++];
+    o->command=word;
+    if(!control_write(word)||!wait_until(esp_timer_get_time()+100000)||
+       !prep_read_object(0x6040,0,2,&o->cw)||
+       !prep_read_object(0x6041,0,2,&o->sw)||
+       !prep_read_object(0x260E,0,2,&o->alarm)||
+       !prep_read_object(0x6064,0,4,&o->position)||
+       !prep_read_object(0x607A,0,4,&o->target)||
+       !prep_read_object(0x606C,0,2,&o->velocity)||
+       !prep_read_object(0x6078,0,2,&o->current))return false;
+    o->complete=true;
+    if(o->cw!=word||o->alarm||(o->sw&8U))
+        return prep_fail("CONTROL_READBACK_OR_ALARM");
+    /* Observed vendor raw states, NOT generic CiA402 acceptance.
+     * An uncharacterized response stops the sequence; no retries. */
+    if(word==7U||word==15U){
+        if(o->sw!=0x0437U)return prep_fail("CONTROL_UNEXPECTED_ENABLE_STATUS");
+    }else if(o->sw!=0x0414U&&o->sw!=0x0434U)
+        return prep_fail("CONTROL_UNEXPECTED_INHIBITED_STATUS");
+    if(check_cache){
+        int64_t delta=(int64_t)(int32_t)o->position-(int64_t)(int32_t)staged_cache;
+        if(o->target!=staged_cache||delta>64||delta< -64)
+            return prep_fail("CACHE_OR_POSITION_CHANGED");
+    }
+    expected_cw=o->cw;expected_sw=o->sw;
+    return true;
+}
+static bool control_characterization(void){
+    CanFrame tx={0};uint32_t vel_target=0;
+    if(!recover_inhibited()||!baseline(0U))return false;
+    /* Keep profile speed zero for this register-only experiment. This is
+     * not a safety-rated inhibit. Do not release the physical inhibit. */
+    if(!profile_write(0x6081,0U)||!prep_read_eq(0x6081,0,4,0U)||
+       !prep_read_object(0x60FF,0,4,&vel_target)||vel_target!=0U)
+        return prep_fail("CONTROL_PROFILE_BASELINE");
+    if(!control_step(0U,false)||!baseline(0U))return false;
+    /* Bit 4 (new setpoint), bit 5 (immediate), bit 6 (relative)
+     * all clear. Stage only the fresh measured position; no trigger. */
+    if(!prep_read_object(0x6064,0,4,&staged_cache)||
+       !canopen_sdo_build_write_u32(NODE,0x607A,0,staged_cache,&tx)||
+       !prep_exchange(&tx,0x607A,0,0,true,NULL)||
+       !prep_read_eq(0x607A,0,4,staged_cache)||
+       !prep_read_eq(0x6040,0,2,0U)||!prep_read_eq(0x6081,0,4,0U)||
+       !baseline(0U))return false;
+    cache_ok=true;
+    const uint16_t steps[]={6U,7U,15U,2U,0U};
+    for(unsigned i=0;i<sizeof steps/sizeof steps[0];++i){
+        if(!prep_read_eq(0x6081,0,4,0U)||!baseline(0U)||
+           !control_step(steps[i],true))return false;
+    }
+    return baseline(0U)&&prep_read_eq(0x6081,0,4,0U);
+}
+
 /* Readiness is entirely inhibited. No target writes or operation enable.
  * Preserve the full retention diagnostic as option p. */
 static int choose_test(void){
@@ -219,7 +293,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='r'||first=='p')?first:0;
+            return count==1U&&(first=='r'||first=='p'||first=='t')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -250,17 +324,20 @@ static bool readiness(void){
 }
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("\n===== D05: INHIBITED RECOVERY READINESS =====\n");
+    printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
     printf("M8025B node2 only. Maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n");
-    printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited profile diagnostics across watchdog states. No controlword, target, mode, NMT START, SYNC, enable or save.\n");
-    printf("r = post-recovery readiness; p = original profile retention diagnostic. Independent physical torque inhibition throughout both. No enable or target writes.\n");
+    printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No NMT START, SYNC, mode change, setpoint trigger or save.\n");
+    printf("t = inhibited controlword/cache characterization (includes logical enable request); r = readiness; p = retention.\n");
+    printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     if(NODE!=2U)return;
     int choice=choose_test();
     if(!choice)return;
     readiness_mode=choice=='r';
+    control_mode=choice=='t';
     can_twai_init(&prep_bus);
     if(!can_backend_valid(&prep_bus)||!setup_entry())goto done;
     startup_ok=true;
+    if(control_mode){control_ok=control_characterization();if(control_ok)alarm_return=observe_alarm_return();goto done;}
     if(readiness_mode){readiness_ok=readiness();if(readiness_ok)alarm_return=observe_alarm_return();goto done;}
     printf("STARTUP_PASS,entry=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",(unsigned)entry_state,expected_cw,expected_sw);
     /* Cold entry: establish a heartbeat train in pre-op, then deliberately
@@ -294,6 +371,18 @@ done:
         can_twai_print_status();
     }
     prep_flush();
+    if(control_mode){
+        printf("CONTROL_COLUMNS,command,cw,sw,alarm,position,target,velocity,current,complete\n");
+        for(unsigned i=0;i<control_n;i++){
+            ControlObservation *o=&control_obs[i];
+            printf("CONTROL,%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%08" PRIX32 ",%08" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%u\n",
+                o->command,o->cw,o->sw,o->alarm,o->position,o->target,o->velocity,o->current,(unsigned)o->complete);
+        }
+        printf("D05_CONTROL_END,%s,steps=%u,cache_ack=%u,cache_raw=%08" PRIX32 ",alarm_return=%u,reason=%s\n",
+            control_ok&&alarm_return?"COMPLETE_REGISTER_ONLY":"STOPPED",control_n,(unsigned)cache_ok,staged_cache,(unsigned)alarm_return,
+            prep_failure?prep_failure:"NONE");
+        printf("Maintain independent inhibition; no automatic restart. Physical torque, target neutrality, scaling and hold/stop not proven.\n");
+    }
     if(readiness_mode){
         printf("D05_RECOVERY_READINESS,%s,alarm_return=%u,target_raw=%08" PRIX32 ",actual_raw=%08" PRIX32 ",velocity_raw=%04" PRIX32 ",reason=%s\n",
             readiness_ok?"PASS_REGISTER_ONLY":"FAIL_OR_BLOCKED",(unsigned)alarm_return,
@@ -311,5 +400,6 @@ done:
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
     if(can_backend_valid(&prep_bus)){printf("CAN_STATUS_AFTER_TRACE_DUMP\n");can_twai_print_status();}
-    printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
+    if(control_mode)printf("Logical controlword characterization only; keep inhibition and independently establish safe state before touching or reconfiguring the fixture.\n");
+    else printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
 }
