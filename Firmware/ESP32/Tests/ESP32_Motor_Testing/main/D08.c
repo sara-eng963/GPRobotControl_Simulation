@@ -752,7 +752,8 @@ static unsigned u_latency_n,u_target_clear_tpdo1,u_target_clear_tpdo4,u_target_c
 static D2dBusInfo u_bus;
 /* D08-W: separate low-speed mode3 bench experiment, not a production
  * enable profile. All U stationary guards remain unchanged in U. */
-static bool w_mode,w_live,w_enabled;
+static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
+static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
 static bool w_abort_attempt,w_abort_tx;
 static int64_t w_cmd_time[8];
@@ -794,7 +795,13 @@ static bool u_observe(const D2dRx *r){
             if(state==0U&&!u_cold_state&&!u_bootup_seen){
                 u_bootup_seen=true;return true;
             }
-            if((state!=5U&&state!=0x7FU)||(u_cold_state&&state!=u_cold_state))
+            if(w_recovering){
+                if(state!=4U&&state!=5U&&state!=0x7FU)
+                    return reject(f,"W_RECOVERY_STATE");
+                if(u_cold_state!=4U&&state!=u_cold_state)
+                    return reject(f,"W_RECOVERY_RELATCH_OR_CHANGE");
+            }else if((state!=5U&&state!=0x7FU&&!(w_mode&&state==4U))||
+                     (u_cold_state&&state!=u_cold_state))
                 return reject(f,"U_COLD_STATE");
             u_cold_state=state;
         }else{
@@ -994,6 +1001,70 @@ static bool u_rpdo_once(int64_t deadline){
     u_pending=false;
     return true;
 }
+/* Warm W accepts stationary known startup/retained profiles only.
+ * Unknown alarms or stale interpolation demand fail before recovery.
+ * No NMT reset or fault-reset controlword. */
+static bool w_entry_snapshot(uint32_t expected_alarm){
+    uint32_t v=0,pos[3]={0},voltage=0,current=0;
+    if(!u_eq(0x2615,0,2,NODE)||!u_eq(0x6040,0,2,2U)||
+       !u_eq(0x6041,0,2,0x0414U)||!u_eq(0x260E,0,2,expected_alarm)||
+       !u_read(0x6060,0,1,&w_entry_mode)||
+       !u_read(0x607A,0,4,&w_entry_cache)||
+       !u_read(0x6081,0,4,&w_entry_profile)||
+       !u_read(0x1017,0,2,&w_entry_period)||
+       !u_read(0x1403,2,1,&w_entry_type)||
+       !u_eq(0x60FF,0,4,0U)||!u_eq(0x6083,0,4,100U)||
+       !u_eq(0x261D,0,2,7003U)||!u_eq(0x1016,1,4,0x007F07D0U)||
+       !u_read(0x6079,0,2,&voltage)||!u_read(0x6078,0,2,&current))
+        return false;
+    if((w_entry_mode!=1U&&w_entry_mode!=3U&&w_entry_mode!=7U)||
+       (w_entry_profile!=0U&&w_entry_profile!=1500U)||
+       (w_entry_period!=100U&&w_entry_period!=1000U)||
+       (w_entry_type!=1U&&w_entry_type!=255U)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U||current>4000U)
+        return fail("W_ENTRY_PROFILE");
+    for(unsigned i=0;i<3U;++i){
+        if(!u_read(0x606C,0,2,&v)||(v!=0U&&v!=1U&&v!=65535U)||
+           !u_read(0x6064,0,4,&pos[i]))return fail("W_ENTRY_NOT_STATIONARY");
+        for(unsigned j=0;j<i;++j){
+            if(raw_diff(pos[i],pos[j])>2)return fail("W_ENTRY_POS_CHANGED");
+        }
+    }
+    if(w_entry_mode==7U&&raw_diff(w_entry_cache,pos[2])>8)
+        return fail("W_ENTRY_STALE_INTERPOLATION_CACHE");
+    if(w_entry_mode==1U&&raw_diff(w_entry_cache,pos[2])>8&&
+       !(w_entry_cache==0U&&expected_alarm==0U&&w_entry_period==1000U))
+        return fail("W_ENTRY_STALE_POSITION_CACHE");
+    return true;
+}
+static bool w_entry(void){
+    w_entry_alarm=u_cold_state==4U?0x20U:0U;
+    if(!w_entry_snapshot(w_entry_alarm))return false;
+    w_warm=w_entry_period==100U||w_entry_mode!=1U||w_entry_alarm!=0U;
+    if(w_entry_period==100U)u_fresh_limit=350000LL;
+    if(w_entry_alarm){
+        /* Only observed consumer-heartbeat timeout may recover, after
+         * exact CW/SW, zero demand and stationary snapshot. */
+        w_recovering=true;u_hb_due=now();
+        int64_t end=now()+1500000LL;
+        if(!u_service(now()+2000LL))return false;
+        while(now()<end&&u_cold_state==4U){
+            if(!u_drain()||!u_fresh()||!u_clean()||!u_service(end))return false;
+            int64_t wake=u_hb_due<end?u_hb_due:end;
+            if(u_cold_state==4U&&now()<wake)(void)d2d_wait(wake);
+        }
+        if(u_cold_state==4U)return fail("W_RECOVERY_TIMEOUT");
+        w_recovering=false;
+        if(!w_entry_snapshot(0U))return false;
+    }
+    if(u_cold_state==0x7FU){
+        u_phase=U_PREOP;u_transition=true;
+    }else if(u_cold_state==5U){
+        if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP))return false;
+    }else return fail("W_ENTRY_NMT");
+    return u_state(w_entry_mode,w_entry_cache,w_entry_profile);
+}
+
 static bool u_prepare(void){
     uint32_t mode=w_mode?3U:7U;
     static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} mappings[]={
@@ -1008,19 +1079,23 @@ static bool u_prepare(void){
         if(!u_drain()||!u_clean())return false;
         if(u_hb_count<3U)(void)d2d_wait(end);
     }
-    if(u_hb_count<3U||!u_fresh()||!u_eq(0x1017,0,2,1000U)||
-       !u_eq(0x1403,2,1,255U)||!u_state(1U,0U,1500U))
+    if(u_hb_count<3U||!u_fresh())return fail("U_ENTRY_HEARTBEAT");
+    if(w_mode){
+        if(!w_entry())return false;
+    }else if(!u_eq(0x1017,0,2,1000U)||
+             !u_eq(0x1403,2,1,255U)||!u_state(1U,0U,1500U))
         return fail("U_COLD_ENTRY");
     for(unsigned i=0;i<sizeof mappings/sizeof mappings[0];++i)
         if(!u_eq(mappings[i].idx,mappings[i].sub,mappings[i].width,mappings[i].value))return false;
-    if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP)||
-       !u_state(1U,0U,1500U)||
-       !u_write(0x6081,0,4,0U)||!u_write(0x6060,0,1,mode)||
+    if(!w_mode&&(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP)||
+       !u_state(1U,0U,1500U)))return false;
+    uint32_t existing=w_mode?w_entry_cache:0U;
+    if(!u_write(0x6081,0,4,0U)||!u_write(0x6060,0,1,mode)||
        !u_write(0x1017,0,2,100U))return false;
     /* Allow producer rephase while measuring the real new cadence. */
     if(!u_wait(now()+1200000LL))return false;
     u_fresh_limit=350000LL;
-    if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(mode,0U,0U))return false;
+    if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(mode,existing,0U))return false;
     uint32_t pos[3]={0},speed=0;
     for(unsigned i=0;i<3U;++i){
         if(!u_read(0x606C,0,2,&speed)||(speed!=0U&&speed!=1U&&speed!=65535U)||
@@ -1042,7 +1117,7 @@ static bool u_prepare(void){
             if(!u_eq(velocity_maps[i].idx,velocity_maps[i].sub,
                 velocity_maps[i].width,velocity_maps[i].val))return false;
     }
-    u_hb_due=now();
+    if(!u_hb_due)u_hb_due=now();
     return u_service(now()+2000LL)&&u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)&&
        u_state(mode,u_neutral,0U);
 }
@@ -1224,6 +1299,8 @@ static void w_test(void){
     printf("D08_W_DETAIL,index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,sw=%04X,config=%u,phase=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
         (unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)u_last_sw,u_config,u_phase,
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
+    printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
+        (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -1255,7 +1332,7 @@ void app_main(void){
     if(c=='m'){d2d_run(8);return;}
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W only with all safeguards, otherwise cancel. Cold power cycle required.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W only with all safeguards, otherwise cancel. Warm start supported only from verified stationary known state; no forced reset.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
