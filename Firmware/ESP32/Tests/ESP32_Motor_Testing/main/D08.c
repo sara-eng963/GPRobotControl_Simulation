@@ -745,7 +745,8 @@ static int64_t u_rpdo_done,u_reply_time,u_release_max,u_cycle_max,u_latency_max,
 static uint8_t u_cold_state;
 static uint16_t u_last_sw;
 static bool u_transition,u_neutral_valid,u_pending,u_reply;
-static uint32_t u_neutral;
+static uint32_t u_neutral,u_last_current,u_last_voltage,u_last_velocity;
+static unsigned u_latency_n;
 static D2dBusInfo u_bus;
 static bool u_clean(void){
     return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&!u_bus.errors&&!u_bus.drops&&
@@ -780,7 +781,12 @@ static bool u_observe(const D2dRx *r){
         return (u_last_sw==0x0414U&&(!u_neutral_valid||
             raw_diff(u_le32(f->data),u_neutral)<=8))||reject(f,"U_TPDO1_GUARD");
     }
-    if(op&&f->id==0x380U+NODE&&f->dlc==8U)return true;
+    if(op&&f->id==0x380U+NODE&&f->dlc==8U){
+        if(!u_neutral_valid)return true;
+        uint32_t v=u_le32(&f->data[4]);
+        return (raw_diff(u_le32(f->data),u_neutral)<=8&&
+            (v==0U||v==1U||v==UINT32_MAX||v==65535U))||reject(f,"U_TPDO3_GUARD");
+    }
     if(u_phase==U_OP&&f->id==0x480U+NODE){
         AvatarMFeedback fb={0};
         if(!u_pending||u_reply||r->us<u_rpdo_done||
@@ -889,8 +895,10 @@ static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
        !u_eq(0x261D,0,2,7003U)||!u_read(0x6079,0,2,&voltage)||
        voltage*10U<324U*327U||voltage*10U>396U*327U||
        !u_read(0x606C,0,2,&vel)||(vel!=0U&&vel!=1U&&vel!=65535U)||
-       !u_read(0x6064,0,4,&pos)||(u_neutral_valid&&raw_diff(pos,u_neutral)>8))
+       !u_read(0x6064,0,4,&pos)||(u_neutral_valid&&raw_diff(pos,u_neutral)>8)||
+       !u_read(0x6078,0,2,&u_last_current))
         return fail("U_STATE_OR_LIMIT");
+    u_last_voltage=voltage;u_last_velocity=vel;
     return true;
 }
 static bool u_nmt(CanopenNmtCommand cmd,unsigned phase,unsigned next){
@@ -980,7 +988,7 @@ static bool u_run(void){
         if(start-release>u_release_max)u_release_max=start-release;
         if(!u_service(deadline)||!u_rpdo_once(deadline))return false;
         int64_t lag=u_reply_time-u_rpdo_done;
-        u_latency_sum+=lag;if(lag>u_latency_max)u_latency_max=lag;
+        u_latency_sum+=lag;++u_latency_n;if(lag>u_latency_max)u_latency_max=lag;
         if(!u_drain()||!u_fresh()||!u_clean()||now()>=deadline)
             return fail("U_PRE_SYNC_GUARD");
         CanFrame f={0};int64_t done=0;avatar_m_build_sync(&f);
@@ -1002,7 +1010,9 @@ static void u_test(void){
     if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
     printf("D08_U_TIMING,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64
         ",feedback_mean_us=%.2f,feedback_max_us=%" PRId64 ",hb_max_gap_us=%" PRId64 "\n",
-        u_release_max,u_cycle_max,u_completed?(double)u_latency_sum/u_completed:0.0,u_latency_max,u_hb_gap);
+        u_release_max,u_cycle_max,u_latency_n?(double)u_latency_sum/u_latency_n:0.0,u_latency_max,u_hb_gap);
+    printf("D08_U_READBACK,current_raw=%" PRIu32 ",voltage_raw=%" PRIu32 ",velocity_raw=%04" PRIX32 ",latency_samples=%u\n",
+        u_last_current,u_last_voltage,u_last_velocity,u_latency_n);
     printf("D08_U_DETAIL,phase=%u,config=%u,prime=%u,last_index=%04X,bad_value=%08" PRIX32
         ",last_sw=%04X,bad_id=%03X,bad_dlc=%u,neutral=%08" PRIX32 ",bad_data=",
         u_phase,u_config,u_prime,(unsigned)failed_index,bad_value,(unsigned)u_last_sw,
@@ -1013,7 +1023,7 @@ static void u_test(void){
         (unsigned)u_bus.drops,(unsigned)quiet);
     printf("D08_U_END,%s,completed=%u,rpdo=%u,tpdo=%u,sync=%u,hb=%u,reason=%s\n",
         ok?"STATIONARY_TIMING_ONLY":"STOPPED",u_completed,u_rpdo,u_tpdo,u_sync,u_hb_tx,reason);
-    printf("No further CAN commands. Use local independent cutoff on fault or unexpected motion; verify safe state before another run. No automatic restart.\n");
+    printf("No further CAN commands. Switch motor power off using the local independent cutoff; on a fault or unexpected motion act immediately, not after the log. Verify safe state before another run. No automatic restart.\n");
 }
 
 void app_main(void){
