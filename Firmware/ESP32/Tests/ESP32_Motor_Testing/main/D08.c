@@ -748,8 +748,14 @@ static unsigned u_early_pdo1,u_early_pdo3;
 static uint16_t u_last_sw;
 static bool u_transition,u_neutral_valid,u_pending,u_reply;
 static uint32_t u_neutral,u_last_current,u_last_voltage,u_last_velocity;
-static unsigned u_latency_n;
+static unsigned u_latency_n,u_target_clear_tpdo1,u_target_clear_tpdo4,u_target_clear_sdo;
 static D2dBusInfo u_bus;
+/* Manual p15: bit10 is goal achievement, not a fault/enable bit.
+ * Only allow it to clear after our first completed same-cache SYNC.
+ * Every other bit and every existing position/state guard stays exact. */
+static bool u_status_ok(uint32_t sw){
+    return sw==0x0414U||(u_sync>0U&&sw==0x0014U);
+}
 static bool u_clean(void){
     return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&!u_bus.errors&&!u_bus.drops&&
             d2d_transport_ok())||fail("U_BUS");
@@ -789,8 +795,11 @@ static bool u_observe(const D2dRx *r){
     if(op&&f->id==0x180U+NODE&&f->dlc==6U){
         if(early)++u_early_pdo1;
         u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
-        return (u_last_sw==0x0414U&&(!u_neutral_valid||
-            raw_diff(u_le32(f->data),u_neutral)<=8))||reject(f,"U_TPDO1_GUARD");
+        if(!u_status_ok(u_last_sw)||
+           (u_neutral_valid&&raw_diff(u_le32(f->data),u_neutral)>8))
+            return reject(f,"U_TPDO1_GUARD");
+        if(u_last_sw==0x0014U)++u_target_clear_tpdo1;
+        return true;
     }
     if(op&&f->id==0x380U+NODE&&f->dlc==8U){
         if(early)++u_early_pdo3;
@@ -804,8 +813,9 @@ static bool u_observe(const D2dRx *r){
            !avatar_m_parse_tpdo4(NODE,f,&fb))return reject(f,"U_TPDO4_MATCH");
         u_last_sw=fb.statusword;
         uint32_t raw=0;memcpy(&raw,&fb.actual_position,4);
-        if(fb.statusword!=0x0414U||raw_diff(raw,u_neutral)>8)
+        if(!u_status_ok(fb.statusword)||raw_diff(raw,u_neutral)>8)
             return reject(f,"U_TPDO4_GUARD");
+        if(fb.statusword==0x0014U)++u_target_clear_tpdo4;
         u_reply=true;u_reply_time=r->us;++u_tpdo;return true;
     }
     return reject(f,"U_UNEXPECTED_RX");
@@ -898,8 +908,11 @@ static bool u_write(uint16_t idx,uint8_t sub,uint8_t w,uint32_t value){
     return u_sdo(idx,sub,w,&value,true)&&u_eq(idx,sub,w,value);
 }
 static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
-    uint32_t pos=0,vel=0,voltage=0;
-    if(!u_eq(0x6040,0,2,2U)||!u_eq(0x6041,0,2,0x0414U)||
+    uint32_t pos=0,vel=0,voltage=0,sw=0;
+    if(!u_eq(0x6040,0,2,2U)||!u_read(0x6041,0,2,&sw))return false;
+    if(!u_status_ok(sw)){bad_value=sw;return fail("U_STATUS_SDO");}
+    if(sw==0x0014U)++u_target_clear_sdo;
+    if(
        !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,mode)||
        !u_eq(0x607A,0,4,target)||!u_eq(0x60FF,0,4,0U)||
        !u_eq(0x6081,0,4,profile)||!u_eq(0x6083,0,4,100U)||
@@ -1032,6 +1045,8 @@ static void u_test(void){
         printf("%02X",bad_data[i]);
     }
     putchar('\n');
+    printf("D08_U_STATUS,target_clear_tpdo1=%u,target_clear_tpdo4=%u,target_clear_sdo=%u\n",
+        u_target_clear_tpdo1,u_target_clear_tpdo4,u_target_clear_sdo);
     printf("D08_U_STARTUP,bootup=%u,early_tpdo1=%u,early_tpdo3=%u,first_state=%02X,heartbeats=%u\n",
         (unsigned)u_bootup_seen,u_early_pdo1,u_early_pdo3,(unsigned)u_cold_state,u_hb_count);
     printf("D08_U_BUS,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
