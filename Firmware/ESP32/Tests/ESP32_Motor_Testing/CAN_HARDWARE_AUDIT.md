@@ -498,3 +498,20 @@ First-order CAN wire budget for six joints, classical 11-bit frames at1Mbit/s: 6
 
 ### D08-S — virtual six-node cycle scheduler verification (planned)
 J2 D08-T complete; no repeat. Source changes 395d79e (shared d2d_stream.c), 9897add (header), 028f12b (D08 menu). Option s invokes actual run_cycles() using deterministic virtual clock and isolated in-memory CAN peer; no TWAI initialization, physical CAN TX, SDO, NMT, enable or actuator profile authorization. Normal hardware wrapper delegates to existing d2d_timed transport when simulation inactive; existing approved=false profiles and gating unchanged. Synthetic node IDs1..6, neutral raw1000, fixed response and TX delays are model inputs, not measured actuator data. Nominal case requires20 complete 2ms cycles,120 virtual RPDO and20 virtual SYNC; eight fault cases (missing/duplicate/late TPDO, feedback fault, partial TX failure, foreign SYNC, bus error, stale heartbeat) require expected rejection reason, zero completed cycles and zero emitted SYNC. Independent virtual TX/RX mask checks detect premature SYNC. This tests common scheduling logic and fault suppression, not vendor initialization, real-time transport, physical synchronization or actual stop/recovery. No new test files, no production changes. Compile/run pending; after software result, preserve motion lock until approved physical prerequisites, cache/mode and heartbeat integration are resolved. Do not infer six-node hardware timing from virtual times.
+
+### D08-S completed — shared scheduler virtual-time fault injection (12 Dec 2026)
+Operator console: D08_S_END PASS, passed9,total9,physical_can_tx0. Reviewed shared head 404b16c, d2d_stream.c blob d2ab59e61538256542a3383c79ceb8db2f8fa7a8, D08 menu blob cb26afddff72d87459a1f6ee0e975873cb609d8f. Local flashed SHA/ELF not included in log. D08 option s compiled and executed; actual shared run_cycles logic exercised through virtual in-memory transport with synthetic six-node profile.
+
+| Scenario | Completed cycles | Virtual RPDO | Virtual SYNC | Result / reason |
+|---|---:|---:|---:|---|
+| six_joint_nominal | 20 | 120 | 20 | PASS / none |
+| missing_tpdo | 0 | 6 | 0 | PASS / missing_tpdo_before_sync |
+| duplicate_tpdo | 0 | 4 | 0 | PASS / unmatched_tpdo |
+| feedback_fault | 0 | 4 | 0 | PASS / feedback_fault_or_limit |
+| partial_tx_failure | 0 | 2 | 0 | PASS / tx_failure_or_deadline |
+| late_tpdo | 0 | 6 | 0 | PASS / missing_tpdo_before_sync |
+| foreign_sync | 0 | 4 | 0 | PASS / foreign_sync |
+| bus_error | 0 | 6 | 0 | PASS / can_error_counters |
+| stale_heartbeat | 0 | 0 | 0 | PASS / heartbeat_timeout |
+
+All nine cases invalid_sync=0. D08-S PASS_SOFTWARE_ONLY: common staging/feedback deadline scheduler emits SYNC on nominal matched feedback and suppresses its own SYNC in the eight injected fault cases. Foreign SYNC is detected, not physically prevented. Faults were injected in the first cycle; mid-stream recovery, heartbeat TX scheduling, vendor startup/state transitions, physical stop and persistent cached-demand handling not covered. Virtual timings are prescribed inputs, no real CAN TX or actual six-axis timing evidence. Synthetic status/profile is not J2 or J4 hardware qualification. No repeat needed. D08-T and D08-S closed in their respective scopes. Actual D08 PDO/SYNC bench qualification remains next, not D09. Keep locked motion profiles; current J2 cache mismatch13 counts and independent physical safeguards not established by console alone. Do not improvise cache writes, disable heartbeat requirements, or broaden prior guard to force startup. Remaining work: approved vendor-specific neutral initialization and actual mode evidence, controller heartbeat integration and real deadline transport validation; qualify a changed-target/no-SYNC vs SYNC test separately from static transport timing. No new source changes in this result review; J4 independent investigation not altered.
