@@ -754,7 +754,12 @@ static D2dBusInfo u_bus;
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
-static bool k_stress;
+static bool k_stress,g_fault;
+static unsigned g_samples,g_state;
+static int64_t g_last_hb,g_first_fault_hb,g_first_alarm;
+static uint32_t g_cw,g_sw,g_alarm,g_vel,g_pos,g_target;
+static uint32_t g_anchor;
+static struct {int64_t us;uint32_t cw,sw,alarm,vel,pos,target;unsigned state;} g_log[160];
 static unsigned k_groups,k_reads;
 static int64_t k_max_sdo_us,k_max_group_us;
 static uint16_t k_sdo_index;
@@ -824,6 +829,27 @@ static uint32_t u_le32(const uint8_t *p){
 }
 static bool u_observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
+    if(g_fault){
+        /* Observation only after withdrawal: no control or recovery.
+         * Do not infer disable from a vendor statusword alone. */
+        if(f->id==0x700U+NODE&&f->dlc==1U){
+            unsigned st=f->data[0];
+            if((st!=5U&&st!=4U)||(g_state==4U&&st!=4U))
+                return reject(f,"G_FAULT_NMT");
+            if(st==4U&&!g_first_fault_hb)g_first_fault_hb=r->us;
+            g_state=st;u_hb_last=r->us;++u_hb_count;return true;
+        }
+        if(f->id==0x180U+NODE&&f->dlc==6U){
+            u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+            return raw_diff(u_le32(f->data),g_anchor)<=8||reject(f,"G_PDO_POSITION");
+        }
+        if(f->id==0x380U+NODE&&f->dlc==8U){
+            uint32_t v=u_le32(&f->data[4]);
+            return (raw_diff(u_le32(f->data),g_anchor)<=8&&
+                (v==0U||v==1U||v==UINT32_MAX))||reject(f,"G_PDO_MOVEMENT");
+        }
+        return reject(f,"G_UNEXPECTED_RX");
+    }
     if(f->id==0x700U+NODE&&f->dlc==1U){
         uint8_t state=f->data[0];
         if(u_phase==U_COLD){
@@ -945,6 +971,7 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         if(!u_wait(u_hb_due)||!u_service(now()+2000LL))return false;
     }
     if(write){
+        if(g_fault)return fail("G_WRITE_FORBIDDEN");
         if(u_phase!=U_PREOP)return fail("U_WRITE_STATE");
         bool built=false;
         if(u_config==0U&&idx==0x6081U&&sub==0U&&width==4U&&*value==0U)
@@ -1425,6 +1452,65 @@ static bool k_run(void){
     k_stress=false;
     return u_state(3U,u_neutral,0U)&&u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL)&&u_state(3U,u_neutral,0U)&&u_clean();
 }
+/* G: mode3 zero-demand watchdog characterization, physical inhibition
+ * required even before preparation. No nonzero command, no auto restart.
+ * Stop transmitting controller heartbeat only after confirmed zero enable.
+ * SDO uploads remain possible for observation; no claim of full bus loss. */
+static bool g_run(void){
+    if(!u_prepare())return false;
+    if(!u_eq(0x1016,1,4,0x007F07D0U))return false;
+    w_live=true;w_end=now()+1000000LL;
+    if(!w_segment(1U,0x000FU,0,500U))return false;
+    if(!w_samples||!u_hb_tx_last||w_log[w_samples-1U].target_read!=0U||
+       w_log[w_samples-1U].cw!=0x000FU)return fail("G_ENTRY");
+    g_anchor=w_log[w_samples-1U].position;
+    if(raw_diff(g_anchor,u_neutral)>8)return fail("G_ENTRY_POSITION");
+    g_last_hb=u_hb_tx_last;u_hb_due=0;g_state=5U;g_fault=true;w_live=false;
+    int64_t end=g_last_hb+3400000LL;
+    while(now()+400000LL<end){
+        if(!u_read(0x606C,0,2,&g_vel)||!u_read(0x6041,0,2,&g_sw)||
+           !u_read(0x6040,0,2,&g_cw)||!u_read(0x260E,0,2,&g_alarm)||
+           !u_read(0x60FF,0,4,&g_target)||!u_read(0x6064,0,4,&g_pos))return false;
+        int64_t t=now();
+        if(g_samples>=sizeof g_log/sizeof g_log[0])return fail("G_TRACE_FULL");
+        unsigned i=g_samples++;
+        g_log[i].us=t;g_log[i].cw=g_cw;g_log[i].sw=g_sw;
+        g_log[i].alarm=g_alarm;g_log[i].vel=g_vel;g_log[i].pos=g_pos;
+        g_log[i].target=g_target;g_log[i].state=g_state;
+        if(g_alarm==0x20U&&!g_first_alarm)g_first_alarm=t;
+        if((g_alarm!=0U&&g_alarm!=0x20U)||g_target||
+           w_signed16(g_vel)<-3||w_signed16(g_vel)>3||
+           raw_diff(g_pos,g_anchor)>8)return fail("G_STATIONARY_OR_ALARM");
+        if(!u_wait(now()+25000LL))return false;
+    }
+    if(!g_first_fault_hb||!g_first_alarm||g_state!=4U||g_alarm!=0x20U)
+        return fail("G_TIMEOUT_NOT_OBSERVED");
+    if(g_first_fault_hb-g_last_hb<1900000LL||g_first_fault_hb-g_last_hb>2300000LL)
+        return fail("G_WATCHDOG_TIMING");
+    return u_clean();
+}
+static void g_test(void){
+    w_mode=true;
+    if(!d2d_bus_init()){printf("D08_G_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&g_run();
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_G_END,%s,samples=%u,commands=%u,hb=%u,state=%02X,reason=%s\n",
+       ok?"WATCHDOG_REGISTER_ONLY":"STOPPED",g_samples,w_commands,u_hb_tx,g_state,reason);
+    printf("Switch off motor power using independent cutoff. No heartbeat restoration or restart.\n");
+    printf("D08_G_TIMING,last_hb_us=%" PRId64 ",fault_hb_us=%" PRId64 ",alarm_sample_us=%" PRId64 ",fault_hb_delay_us=%" PRId64 "\n",
+       g_last_hb,g_first_fault_hb,g_first_alarm,g_first_fault_hb?g_first_fault_hb-g_last_hb:0);
+    printf("D08_G_FINAL,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",vel=%04" PRIX32 ",target=%08" PRIX32 ",pos=%08" PRIX32 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,index=%04X\n",
+       g_cw,g_sw,g_alarm,g_vel,g_target,g_pos,(unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,(unsigned)failed_index);
+    printf("G_SAMPLE,t_us,state,cw,sw,alarm,vel_raw,pos_raw,target_raw\n");
+    for(unsigned i=0;i<g_samples;++i){
+        printf("G_SAMPLE,%" PRId64 ",%02X,%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%08" PRIX32 ",%08" PRIX32 "\n",
+           g_log[i].us,g_log[i].state,g_log[i].cw,g_log[i].sw,g_log[i].alarm,g_log[i].vel,g_log[i].pos,g_log[i].target);
+    }
+    printf("Register-level watchdog evidence only, not physical stopping or torque removal.\n");
+}
+
 static void k_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_K_END,STOPPED,reason=INIT\n");return;}
@@ -1507,7 +1593,7 @@ static void w_test(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -1521,6 +1607,15 @@ void app_main(void){
     if(c=='l'){d2d_hil_controller(false);return;}
     if(c=='f'){d2d_hil_controller(true);return;}
     if(c=='m'){d2d_run(8);return;}
+    if(c=='g'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_G_BLOCKED_JOINT\n");return;}
+        printf("D08-G: mode3 zero-demand enable then heartbeat withdrawal, read-only fault observation. Independent physical torque inhibition throughout, secured unloaded fixture, rated supply, sole controller and independent cutoff required. No nonzero command, no heartbeat restoration or restart. Cut power immediately on unexpected movement/fault beyond expected watchdog. Confirm G only when all safeguards verified.\n");
+        fflush(stdout);
+        unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='G')g_test();else printf("D08_G_CANCELLED\n");
+        return;
+    }
     if(c=='k'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_K_BLOCKED_JOINT\n");return;}
         printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. Confirm K only when all safeguards verified.\n");
