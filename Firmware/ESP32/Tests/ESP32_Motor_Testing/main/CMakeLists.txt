@@ -21,4 +21,11 @@ set(TEST_NODE "2" CACHE STRING "Confirmed actuator CANopen node (1..126)")
 if(NOT "${TEST_NODE}" MATCHES "^[1-9][0-9]*$" OR TEST_NODE GREATER 126)
     message(FATAL_ERROR "TEST_NODE must be a decimal actuator node 1..126")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_NODE=${TEST_NODE})
+# Physical joint identity is not the CAN address. Zero permits discovery only
+# where a reviewed joint profile is not needed.
+set(TEST_JOINT "0" CACHE STRING "Physical joint assignment (0=unassigned, 1..6=J1..J6)")
+if(NOT "${TEST_JOINT}" MATCHES "^[0-6]$")
+    message(FATAL_ERROR "TEST_JOINT must be 0..6")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_NODE=${TEST_NODE} TEST_JOINT=${TEST_JOINT})
+message(STATUS "Motor test=${TEST}; physical joint=${TEST_JOINT}; selected CAN node=${TEST_NODE}")
