@@ -357,3 +357,53 @@ Source a06e4ff, user console 12 Dec 2026. J2/node2, state04, requested mode1, el
 
 ## D07 first inhibited pre-SYNC observation (J2)
 Source d1ecb36 plus build fix b93170b, user console 12 Dec. Entry requested mode1, RPDO4 type255, 261C=0; probe configured requested mode7 and RPDO4 type1 and entered operational. Existing cache087A1E34. First repeated-cache RPDO4 elicited TPDO4 before any SYNC: 9980 us software request-to-observation interval, actual142220851, status0434. One request/one accepted reply, 19 controller heartbeat TX, 18 other PDO, last observed state05, zero TEC/REC/bus errors/RX drops. Stopped before request 2 due unspecified REGISTER_MISMATCH; no subsequent heartbeat or SYNC/enable. No claim of final physical safe state or alarm observation on this run. Pre-SYNC behavior observed once; repeatability, wire timing, 500 Hz and full streaming remain unqualified. The ~10 ms interval includes task polling and backend delay, not proof of wire latency. Diagnostic patch 48abee6 buffers all guard readbacks and reports first exact index/subindex/expected/actual/stage; same stop-on-mismatch guard, no extra target or enable writes. Rebuild and single retest only under independently verified physical inhibition, known entry state and approved bench prerequisites. Build validation pending.
+
+## D07 — Alarm-state PDO persistence and unexpected controlword (J2 M8025B, 12 Dec 2026)
+
+### Evidence and sequence
+- First inhibited probe (d1ecb36 + b93170b): from 04/0020, 0000/0434, requested mode1, RPDO4 type255, 261C=0. Volatile configuration requested mode7 and RPDO4 type1; targeted NMT START; existing cache 087A1E34 repeated once as RPDO4. TPDO4 received before any SYNC, request-to-observation 9980 us, position142220851, status0434. Subsequent pre-request guard failed (exact index unknown). Controller heartbeat stopped. Last observed heartbeat05; no subsequent physical safe-state evidence from that run.
+- Diagnostic build 48abee6: stopped at entry, reason PDO_OUTSIDE_OPERATIONAL, last observed state04, zero SDO/RPDO/heartbeat TX, zero CAN errors/drops. This was an entry observation failure, not a new RPDO experiment.
+- Entry capture build 1aceff6 (operator full console): PASS for read-only evidence collection; active probe intentionally stopped ALARM_PDO_CAPTURED_NO_RECOVERY. 20 heartbeat observations, 38 recognized unsolicited TPDO1/3 frames, first32 retained, 14/14 valid SDO uploads; zero application RPDO, controller HB, controlword, NMT, SYNC, configuration writes or save during this run. CAN state0, TEC0, REC0, bus errors0, RX drops0, TX blocked NO. Stored trace is capped, not a full bus capture.
+
+### Raw register evidence (hexadecimal unless noted)
+| Object | Value | Interpretation |
+|---|---|---|
+| 2615:00 | 0002 | Selected node confirmed |
+| 6040:00 | 002F | Unexpected controlword, differs from earlier 0000 |
+| 6041:00 | 0437 | Vendor raw status; generic CiA402 decoder would call operation enabled |
+| 260E:00 | 0020 | Communication-loss alarm |
+| 1017:00 | 0064 | Producer heartbeat100 ms |
+| 1016:01 | 007F07D0 | Consumer node127, timeout2000 ms |
+| 6081:00 | 00000000 | Profile speed reset to zero |
+| 60FF:00 | 00000000 | Velocity target zero |
+| 6060:00 | 07 | Requested interpolation mode, not actual-mode verification |
+| 1403:02 | 01 | Synchronous RPDO4 transmission type retained |
+| 261C:00 | 0000 | Vendor internal synchronization setting off |
+| 607A:00 | 087A1E34 | Cache142220852, unchanged relative to previous probe |
+| 6064:00 | 087A1E32 | Actual142220850, two counts below cache |
+| 606C:00 | 0001 | Raw velocity sample; no physical torque conclusion |
+
+### Frame evidence
+- Heartbeat 702 reports 04 throughout capture. Despite this, TPDO1 182 DLC6 and TPDO3 382 DLC8 continue in repeated pairs. First pair at 2330410/2330424 us, last stored pair at 3830397/3830421 us. Sixteen retained pairs across approximately1.5 s, each stream nominal100 ms apart (software dequeue timestamps).
+- Example TPDO1 182#321E7A083704: little-endian position 087A1E32, status0437 consistent with SDO6041. Alternating position 087A1E32/33 (142220850/851), one count span in retained PDO positions.
+- Example TPDO3 382#331E7A0800000000: raw payload recorded, trailing fields not interpreted here without per-unit mapping verification.
+- No TPDO4 receipt reported in this passive entry capture. Do not substitute TPDO1/3 for qualified TPDO4 or use continued feedback as proof of operational state.
+
+### Interpretation / uncertainty
+1. Communication loss does not necessarily suppress TPDO1/3 on this unit. Earlier pre-operational alarm tests had quiet PDO traffic; this alarm followed an operational-state RPDO probe. Behavior may be path dependent. NMT STOP command behavior and vendor alarm heartbeat04 must not be conflated.
+2. 6040 now reads002F despite the first D07 source having no explicit 6040 write. Source inspection shows only volatile 6060=7 and 1403:02=1 SDO downloads, targeted NMT, heartbeat and repeated existing-cache RPDO4. Timing of the controlword transition was not captured; internal side effect of RPDO reception/mode entry or another cause remains a hypothesis. Cannot attribute causation, claim the exact failed guard, or assume no other controller solely from this log.
+3. Manual v1.6 p15 and p17: 002F sets bits0,1,2,3,5, leaves bit4 and relative bit6 clear; vendor describes absolute/immediate behavior for 002F. Mode1 example is not proof of mode7 semantics. Raw status0437 and low velocity, stable encoder counts, zero speed/cache proximity are NOT evidence of physical torque removal, brake engagement or safe motion state.
+4. D07 pre-SYNC response observed once; repeatability, actual mode, timing at 500 Hz, SYNC effect and stop response remain unqualified. The current diagnostic correctly refuses recovery with unexpected control/status. D07 full sequence not passed.
+
+### Production firmware change requirements — proposed, not implemented
+| ID | Requirement | Verification |
+|---|---|---|
+| FW-D07-01 | Separate raw vendor alarm04/0020, NMT STOP and heartbeat freshness from drive readiness. A fresh non-operational heartbeat is a fault/blocked state, never permission to stream. | Inject fresh 04 with valid PDO and 0437; supervisor latches fault, prevents new RPDO/SYNC and restart. |
+| FW-D07-02 | Keep TPDO1/3 diagnostic traffic separate from TPDO4 freshness and request association. Handle expected unsolicited frames without marking feedback ready or clearing alarms; unknown/malformed traffic still diagnosed. | Replay paired 182/382 at100 ms with 702#04, stale/missing TPDO4; no freshness substitution. Verify RX capacity under combined traffic. |
+| FW-D07-03 | Qualify vendor controlword side effects before freezing enable/stop state transitions. Treat 002F/0437 under alarm as unauthorized irrespective of generic state decoder; no automatic 0007/000F/002F acceptance based on status alone. | Fault injection: expected cw0000, readback002F, status0437. Latch mismatch; suppress command stream; retain raw evidence. |
+| FW-D07-04 | Recovery must be explicit, with independent safe-state verification, approved vendor-specific stop/disable, cache/configuration revalidation, and separate authorization. Do not restart heartbeat into an unqualified retained controlword/target state. | Reproduce heartbeat loss/recovery with retained cache, alarm04, unexpected cw, and profile speed reset; verify no stale target/SYNC or autonomous enable. |
+| FW-D07-05 | Confirm actual-mode capability and synchronous PDO/SYNC behavior, including 261C separately from 1403:02. Keep actual-mode readback gate fail closed until validated alternative is reviewed. | Test actual-mode evidence; characterize staged vs applied cache, feedback response, recovery, and power-cycle defaults. |
+| FW-D07-06 | Measure TX completion-to-RX arrival and full cycle timing with hardware-appropriate timestamps, independent of console logging and task tick. | Single-node and group latency distribution and deadline misses; 2 ms budget not established by current 9.980 ms polling result. |
+
+### Disposition
+Maintain independent physical torque inhibition. Do not restore controller heartbeat, issue NMT START, SYNC, or enable in the present 002F/0437 alarm baseline. Next work: review approved inhibited disable procedure and isolate cause of unexpected controlword using complete time-correlated traces. No new motion authorization, no J4 evidence transfer, no production implementation or checklist promotion in this record. Earlier D05 controlword and D06 stationary reference results remain valid within their register-only scopes.
