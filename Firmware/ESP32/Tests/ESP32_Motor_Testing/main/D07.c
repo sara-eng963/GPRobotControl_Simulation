@@ -37,8 +37,23 @@ static unsigned mismatch_step;
 static uint16_t mismatch_idx;static uint8_t mismatch_sub;
 static uint32_t mismatch_expected,mismatch_actual;
 static bool mismatch_seen;
+static bool entry_observation;
+static unsigned entry_pdo_count,entry_hb_count;
+static int64_t entry_last_pdo;
+static struct {int64_t t;uint8_t state;CanFrame f;} entry_pdo[32];
+static unsigned entry_pdo_n;
+static struct {uint16_t idx;uint8_t sub,width;uint32_t raw;} entry_od[16];
+static unsigned entry_od_n;
+static CanFrame rejected_frame;
+static bool rejected_valid;
+static uint8_t rejected_state;
+static bool reject(const CanFrame *f,const char *why);
 static bool fail(const char *s){if(!strcmp(reason,"NONE"))reason=s;return false;}
 static int64_t now(void){return esp_timer_get_time();}
+static bool reject(const CanFrame *f,const char *why){
+    if(!rejected_valid){rejected_frame=*f;rejected_state=state;rejected_valid=true;}
+    return fail(why);
+}
 static bool send_frame(const CanFrame *f){return can_backend_send(&bus,f)==CAN_BACKEND_OK||fail("TX_FAILED");}
 static bool heartbeat_service(void){
     if(!hb_on)return true;
@@ -52,19 +67,28 @@ static bool heartbeat_service(void){
 }
 static bool observe(const CanFrame *f){
     if(f->id==canopen_heartbeat_id(NODE)){
-        if(f->dlc!=1U||(f->data[0]!=allowed_a&&f->data[0]!=allowed_b))return fail("UNEXPECTED_HEARTBEAT");
+        if(f->dlc!=1U||(f->data[0]!=allowed_a&&f->data[0]!=allowed_b))return reject(f,"UNEXPECTED_HEARTBEAT");
         if(state==allowed_b&&allowed_a!=allowed_b&&f->data[0]==allowed_a)return fail("HEARTBEAT_REVERSION");
-        state=f->data[0];last_hb=now();return true;
+        state=f->data[0];last_hb=now();if(entry_observation)++entry_hb_count;return true;
     }
     if((f->id==0x180U+NODE&&f->dlc==6U)||(f->id==0x380U+NODE&&f->dlc==8U)){
-        if(state!=5U&&allowed_b!=5U&&allowed_a!=5U)return fail("PDO_OUTSIDE_OPERATIONAL");
+        if(entry_observation){
+            ++entry_pdo_count;entry_last_pdo=now();
+            if(entry_pdo_n<sizeof entry_pdo/sizeof entry_pdo[0]){
+                entry_pdo[entry_pdo_n].t=entry_last_pdo;
+                entry_pdo[entry_pdo_n].state=state;
+                entry_pdo[entry_pdo_n++].f=*f;
+            }
+            return true;
+        }
+        if(state!=5U&&allowed_b!=5U&&allowed_a!=5U)return reject(f,"PDO_OUTSIDE_OPERATIONAL");
         ++other_pdo;return true;
     }
     if(f->id==canopen_tpdo4_id(NODE)){
-        if(!reply_window||f->dlc!=6U||reply_count)return fail("UNSOLICITED_OR_DUPLICATE_TPDO4");
+        if(!reply_window||f->dlc!=6U||reply_count)return reject(f,"UNSOLICITED_OR_DUPLICATE_TPDO4");
         reply=*f;reply_time=now();++reply_count;return true;
     }
-    return fail("UNEXPECTED_BUS_FRAME");
+    return reject(f,"UNEXPECTED_BUS_FRAME");
 }
 static bool drain(void){
     int64_t end=now()+20000;
@@ -85,6 +109,7 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool
     last_idx=idx;last_sub=sub;
     if(!drain())return false;
     if(write){
+        if(entry_observation)return fail("ENTRY_READ_ONLY");
         /* Only requested mode and RPDO4 transmission type; no controlword. */
         if((idx!=0x6060U||sub!=0U||*value!=7U)&&(idx!=0x1403U||sub!=2U||*value!=1U))return fail("WRITE_ALLOWLIST");
         if(!canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f))return fail("SDO_BUILD");
@@ -130,8 +155,36 @@ static bool switch_state(CanopenNmtCommand cmd,uint8_t to){
     allowed_a=allowed_b=to;return true;
 }
 static bool near_cache(int32_t pos){int64_t d=(int64_t)pos-cache_signed;return d>=-8&&d<=8;}
+/* Entry observation never restores heartbeat or changes a register.
+ * A known PDO while in alarm is evidence, not permission to recover.
+ * If any such frame is observed, collect the complete read-only snapshot
+ * and end this run without recovery/NMT/PDO writes. */
+static bool entry_capture(void){
+    static const struct {uint16_t idx;uint8_t sub,width;} od[]={
+        {0x2615,0,2},{0x6040,0,2},{0x6041,0,2},{0x260E,0,2},
+        {0x1017,0,2},{0x1016,1,4},{0x6081,0,4},{0x60FF,0,4},
+        {0x6060,0,1},{0x1403,2,1},{0x261C,0,2},{0x607A,0,4},
+        {0x6064,0,4},{0x606C,0,2}
+    };
+    entry_observation=true;
+    if(!wait_ms(1500)||state!=4U||entry_hb_count<3U)
+        return fail("ENTRY_HEARTBEAT_NOT_STABLE");
+    for(unsigned i=0;i<sizeof od/sizeof od[0];i++){
+        uint32_t v=0;
+        if(!rd(od[i].idx,od[i].sub,od[i].width,&v))return false;
+        entry_od[entry_od_n].idx=od[i].idx;entry_od[entry_od_n].sub=od[i].sub;
+        entry_od[entry_od_n].width=od[i].width;entry_od[entry_od_n++].raw=v;
+        if(i==0&&v!=NODE)return fail("ENTRY_NODE_MISMATCH");
+    }
+    if(!wait_ms(300))return false;
+    entry_observation=false;
+    if(entry_pdo_count)return fail("ALARM_PDO_CAPTURED_NO_RECOVERY");
+    return true;
+}
+
 static bool probe(void){
-    if(!wait_ms(1200)||state!=4U||!baseline(0x20U))return fail("ENTRY_ALARM_BASELINE");
+    if(!entry_capture())return false;
+    if(state!=4U||!baseline(0x20U))return fail("ENTRY_ALARM_BASELINE");
     if(!rd(0x6060,0,1,&initial_mode)||(initial_mode!=1U&&initial_mode!=7U)||
        !rd(0x1403,2,1,&initial_type)||(initial_type!=1U&&initial_type!=255U)||
        !rd(0x261C,0,2,&sync_setting))return fail("ENTRY_CONFIG");
@@ -195,6 +248,19 @@ void app_main(void){
     can_twai_init(&bus);
     bool ok=can_backend_valid(&bus)&&probe();hb_on=false;reply_window=false;
     if(can_backend_valid(&bus))can_twai_print_status();
+    printf("D07_ENTRY_CAPTURE,hb=%u,pdo=%u,stored_pdo=%u,valid_registers=%u\n",entry_hb_count,entry_pdo_count,entry_pdo_n,entry_od_n);
+    for(unsigned i=0;i<entry_pdo_n;i++){
+        const CanFrame *f=&entry_pdo[i].f;
+        printf("D07_ENTRY_PDO,%" PRId64 ",state=%02X,id=%03X,dlc=%u,data=",entry_pdo[i].t,(unsigned)entry_pdo[i].state,(unsigned)f->id,(unsigned)f->dlc);
+        for(unsigned j=0;j<f->dlc&&j<8U;j++)printf("%02X",(unsigned)f->data[j]);
+        putchar('\n');
+    }
+    for(unsigned i=0;i<entry_od_n;i++)printf("D07_ENTRY_OD,%04X,%u,%u,%08" PRIX32 "\n",(unsigned)entry_od[i].idx,(unsigned)entry_od[i].sub,(unsigned)entry_od[i].width,entry_od[i].raw);
+    if(rejected_valid){
+        printf("D07_REJECTED_FRAME,state=%02X,id=%03X,dlc=%u,data=",(unsigned)rejected_state,(unsigned)rejected_frame.id,(unsigned)rejected_frame.dlc);
+        for(unsigned j=0;j<rejected_frame.dlc&&j<8U;j++)printf("%02X",(unsigned)rejected_frame.data[j]);
+        putchar('\n');
+    }
     printf("D07_GUARD_COLUMNS,requests_sent,index,sub,width,expected_hex,actual_hex\n");
     for(unsigned i=0;i<check_n;i++)printf("D07_GUARD,%u,%04X,%u,%u,%08" PRIX32 ",%08" PRIX32 "\n",checks[i].step,(unsigned)checks[i].idx,(unsigned)checks[i].sub,(unsigned)checks[i].width,checks[i].expected,checks[i].actual);
     if(mismatch_seen)printf("D07_MISMATCH,stage=%s,requests_sent=%u,index=%04X,sub=%u,expected=%08" PRIX32 ",actual=%08" PRIX32 "\n",stage,mismatch_step,(unsigned)mismatch_idx,(unsigned)mismatch_sub,mismatch_expected,mismatch_actual);
