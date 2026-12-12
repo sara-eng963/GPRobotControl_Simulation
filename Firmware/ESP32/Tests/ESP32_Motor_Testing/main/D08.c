@@ -773,6 +773,9 @@ static void w_console_stop(void *arg){
 static int32_t w_speed_limit(void){return w_manual?1500:500;}
 static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
 static uint32_t w_sync_entry,w_sync_final,w_entry_cw,w_entry_sw;
+static uint32_t w_stationary_vel[3],w_stationary_pos[3];
+static unsigned w_stationary_n,w_stationary_sets;
+static int32_t w_stationary_peak;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
 static bool w_abort_attempt,w_abort_tx;
 static int64_t w_cmd_time[8];
@@ -986,6 +989,38 @@ static bool u_eq(uint16_t idx,uint8_t sub,uint8_t w,uint32_t expected){
 static bool u_write(uint16_t idx,uint8_t sub,uint8_t w,uint32_t value){
     return u_sdo(idx,sub,w,&value,true)&&u_eq(idx,sub,w,value);
 }
+/* D08-W observed zero-demand encoder speed noise up to +/-0.3 rpm.
+ * Use three spaced samples, <=2 raw-count position span and exact
+ * CW/SW/zero target checks. A speed outside the observed noise band
+ * or any displacement beyond the existing span fails immediately.
+ * This is a diagnostic, not safety-rated standstill detection. */
+static bool w_stationary_sample(uint32_t *pos,uint32_t *vel){
+    w_stationary_n=0;++w_stationary_sets;
+    memset(w_stationary_vel,0,sizeof w_stationary_vel);
+    memset(w_stationary_pos,0,sizeof w_stationary_pos);
+    for(unsigned i=0;i<3U;++i){
+        uint32_t v=0,p=0;
+        if(!u_read(0x606C,0,2,&v))return false;
+        w_stationary_vel[i]=v;
+        int32_t speed=w_signed16(v);
+        int32_t mag=speed<0?-speed:speed;
+        if(mag>w_stationary_peak)w_stationary_peak=mag;
+        if(!u_read(0x6064,0,4,&p))return false;
+        w_stationary_pos[i]=p;w_stationary_n=i+1U;
+        if(mag>3){failed_index=0x606CU;bad_value=v;return fail("W_STATIONARY_SPEED");}
+        if(u_neutral_valid&&raw_diff(p,u_neutral)>8){
+            bad_value=p;return fail("W_STATIONARY_CACHE_DRIFT");
+        }
+        for(unsigned j=0;j<i;++j){
+            if(raw_diff(p,w_stationary_pos[j])>2){
+                bad_value=p;return fail("W_STATIONARY_POSITION_SPAN");
+            }
+        }
+        if(i<2U&&!u_wait(now()+10000LL))return false;
+    }
+    *pos=w_stationary_pos[2];*vel=w_stationary_vel[2];
+    return true;
+}
 static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
     uint32_t pos=0,vel=0,voltage=0,sw=0;
     if(!u_eq(0x6040,0,2,2U)||!u_read(0x6041,0,2,&sw))return false;
@@ -995,12 +1030,20 @@ static bool u_state(uint32_t mode,uint32_t target,uint32_t profile){
        !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,mode)||
        !u_eq(0x607A,0,4,target)||!u_eq(0x60FF,0,4,0U)||
        !u_eq(0x6081,0,4,profile)||!u_eq(0x6083,0,4,100U)||
-       !u_eq(0x261D,0,2,7003U)||!u_read(0x6079,0,2,&voltage)||
-       voltage*10U<324U*327U||voltage*10U>396U*327U||
-       !u_read(0x606C,0,2,&vel)||(vel!=0U&&vel!=1U&&vel!=65535U)||
-       !u_read(0x6064,0,4,&pos)||(u_neutral_valid&&raw_diff(pos,u_neutral)>8)||
-       !u_read(0x6078,0,2,&u_last_current))
+       !u_eq(0x261D,0,2,7003U)||!u_read(0x6079,0,2,&voltage))
         return fail("U_STATE_OR_LIMIT");
+    if(voltage*10U<324U*327U||voltage*10U>396U*327U){
+        bad_value=voltage;return fail("U_STATE_VOLTAGE");
+    }
+    if(w_mode){
+        if(!w_stationary_sample(&pos,&vel))return false;
+    }else{
+        if(!u_read(0x606C,0,2,&vel))return false;
+        if(vel!=0U&&vel!=1U&&vel!=65535U){bad_value=vel;return fail("U_STATE_SPEED");}
+        if(!u_read(0x6064,0,4,&pos))return false;
+        if(u_neutral_valid&&raw_diff(pos,u_neutral)>8){bad_value=pos;return fail("U_STATE_POSITION");}
+    }
+    if(!u_read(0x6078,0,2,&u_last_current))return false;
     u_last_voltage=voltage;u_last_velocity=vel;
     return true;
 }
@@ -1039,7 +1082,7 @@ static bool u_rpdo_once(int64_t deadline){
  * Unknown alarms or stale interpolation demand fail before recovery.
  * No NMT reset or fault-reset controlword. */
 static bool w_entry_snapshot(uint32_t expected_alarm){
-    uint32_t v=0,pos[3]={0},voltage=0,current=0;
+    uint32_t v=0,pos=0,voltage=0,current=0;
     if(!u_eq(0x2615,0,2,NODE)||!u_read(0x6040,0,2,&w_entry_cw)||
        !u_read(0x6041,0,2,&w_entry_sw))return false;
     if(w_entry_cw!=2U){bad_value=w_entry_cw;return fail("W_ENTRY_CONTROLWORD");}
@@ -1060,16 +1103,10 @@ static bool w_entry_snapshot(uint32_t expected_alarm){
        (w_entry_type!=1U&&w_entry_type!=255U)||
        voltage*10U<324U*327U||voltage*10U>396U*327U||current>4000U)
         return fail("W_ENTRY_PROFILE");
-    for(unsigned i=0;i<3U;++i){
-        if(!u_read(0x606C,0,2,&v)||(v!=0U&&v!=1U&&v!=65535U)||
-           !u_read(0x6064,0,4,&pos[i]))return fail("W_ENTRY_NOT_STATIONARY");
-        for(unsigned j=0;j<i;++j){
-            if(raw_diff(pos[i],pos[j])>2)return fail("W_ENTRY_POS_CHANGED");
-        }
-    }
-    if(w_entry_mode==7U&&raw_diff(w_entry_cache,pos[2])>8)
+    if(!w_stationary_sample(&pos,&v))return false;
+    if(w_entry_mode==7U&&raw_diff(w_entry_cache,pos)>8)
         return fail("W_ENTRY_STALE_INTERPOLATION_CACHE");
-    if(w_entry_mode==1U&&raw_diff(w_entry_cache,pos[2])>8&&
+    if(w_entry_mode==1U&&raw_diff(w_entry_cache,pos)>8&&
        !(w_entry_cache==0U&&expected_alarm==0U&&w_entry_period==1000U))
         return fail("W_ENTRY_STALE_POSITION_CACHE");
     return true;
@@ -1139,10 +1176,16 @@ static bool u_prepare(void){
     u_fresh_limit=350000LL;
     if(!u_fresh()||!u_write(0x1403,2,1,1U)||!u_state(mode,existing,0U))return false;
     uint32_t pos[3]={0},speed=0;
-    for(unsigned i=0;i<3U;++i){
-        if(!u_read(0x606C,0,2,&speed)||(speed!=0U&&speed!=1U&&speed!=65535U)||
-           !u_read(0x6064,0,4,&pos[i]))return fail("U_NEUTRAL_SAMPLE");
-        for(unsigned j=0;j<i;++j)if(raw_diff(pos[i],pos[j])>2)return fail("U_NOT_STATIONARY");
+    if(w_mode){
+        if(!w_stationary_sample(&pos[2],&speed))return false;
+    }else{
+        for(unsigned i=0;i<3U;++i){
+            if(!u_read(0x606C,0,2,&speed)||(speed!=0U&&speed!=1U&&speed!=65535U)||
+               !u_read(0x6064,0,4,&pos[i]))return fail("U_NEUTRAL_SAMPLE");
+            for(unsigned j=0;j<i;++j){
+                if(raw_diff(pos[i],pos[j])>2)return fail("U_NOT_STATIONARY");
+            }
+        }
     }
     u_neutral=pos[2];u_neutral_valid=true;
     if(!u_write(0x607A,0,4,u_neutral)||!u_state(mode,u_neutral,0U)||
@@ -1380,6 +1423,12 @@ static void w_test(void){
     printf("D08_W_ENTRY,warm=%u,mode=%" PRIu32 ",alarm=%04" PRIX32 ",cache=%08" PRIX32 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 "\n",
         (unsigned)w_warm,w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_period,w_entry_type);
     printf("D08_W_ENTRY_STATE,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",w_entry_cw,w_entry_sw);
+    printf("D08_W_STATIONARY,sets=%u,n=%u,peak_raw=%" PRId32
+           ",vel_raw=%04" PRIX32 "/%04" PRIX32 "/%04" PRIX32
+           ",pos_raw=%08" PRIX32 "/%08" PRIX32 "/%08" PRIX32 "\n",
+        w_stationary_sets,w_stationary_n,w_stationary_peak,
+        w_stationary_vel[0],w_stationary_vel[1],w_stationary_vel[2],
+        w_stationary_pos[0],w_stationary_pos[1],w_stationary_pos[2]);
     printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
     printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u\n",
         (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop);
