@@ -94,6 +94,7 @@ static uint8_t node;
 static unsigned seq, good, unsupported, errors, pdo_seen, other;
 static bool discrepancy;
 static int64_t response_timeout_us=RESPONSE_US;
+static bool last_sdo_timeout;
 
 static void hex_bytes(const CanFrame *f) {
     for (unsigned i=0; i<f->dlc && i<8; ++i) printf("%02X", (unsigned)f->data[i]);
@@ -140,6 +141,7 @@ static Result read_object(CanBackend *b, Object o, uint32_t *value) {
     int64_t start=esp_timer_get_time(),done=0,observed=0;
     bool received=false;
     ++seq;
+    last_sdo_timeout=false;
     if(!idle(b,start+1000)) goto finish;
     if(!canopen_sdo_build_read(node,o.index,o.sub,&tx)) goto finish;
     start=esp_timer_get_time();
@@ -167,6 +169,7 @@ static Result read_object(CanBackend *b, Object o, uint32_t *value) {
         *value=p.value; result="OK"; out=OK; break;
     }
 finish:
+    last_sdo_timeout=done!=0 && !received && !strcmp(result,"TIMEOUT");
     if(tx.dlc) trace("TX_REQUEST",&tx,start);
     if(done) trace("TX_DONE_OBSERVED",&tx,done);
     if(received) trace("RX_OBSERVED",&rx,observed);
@@ -234,7 +237,7 @@ void app_main(void) {
     if(end==input||*end||n<1||n>127) {printf("D03 BLOCKED: invalid node\n");return;}
     node=(uint8_t)n;
     printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep, cold for startup readback, p for D05 preflight.\n",(unsigned)node);
-    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620, extra=remaining manual OD reads, abort=one read-only invalid identity subindex probe, modes=read supported drive modes 6502.\n");
+    printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620, extra=remaining manual OD reads, abort=one read-only invalid identity subindex probe, modes=read supported drive modes 6502, recover=read-only post-timeout transaction recovery.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
     const bool mode_probe=!strcmp(input,"mode");
     const bool limit_probe=!strcmp(input,"limit");
@@ -243,9 +246,10 @@ void app_main(void) {
     const bool extra = !strcmp(input,"extra");
     const bool abort_probe = !strcmp(input,"abort");
     const bool modes_probe = !strcmp(input,"modes");
+    const bool recovery_probe = !strcmp(input,"recover");
     const bool cold = !strcmp(input,"cold");
     const bool preflight = !strcmp(input,"p");
-    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep && !cold && !preflight && !extra && !abort_probe && !modes_probe) {printf("D03 BLOCKED\n");return;}
+    if(strcmp(input,"r") && strcmp(input,"a") && strcmp(input,"s") && !single && !sweep && !cold && !preflight && !extra && !abort_probe && !modes_probe && !recovery_probe) {printf("D03 BLOCKED\n");return;}
     const bool snapshot = !strcmp(input,"s");
     const bool all_pdos = !strcmp(input,"a");
     can_twai_init(&b);
@@ -253,7 +257,43 @@ void app_main(void) {
     printf("FRAME,seq,t_us,event,id,dlc,data_hex\n");
     printf("OBJECT,seq,node,index,subindex,name,result,width,reply_hex,value_hex,unsigned_raw,signed_raw,units,abort_code\n");
     bool ok=true;
-    if(modes_probe) {
+    if(recovery_probe) {
+        /* Application timeout must not poison a later distinct transaction.
+         * No retry of the timed-out request, no writes, no reset or NMT. */
+        const Object identity={0x1018,1,4,true,"vendor_id","raw"};
+        const Object invalid_sub={0x1018,5,0,false,"identity_subindex_5","raw"};
+        const Object requested_mode={0x6060,0,1,true,"requested_mode","code"};
+        uint32_t vendor=0,mode=0;
+        unsigned hb_before=0;
+        ok=idle(&b,esp_timer_get_time()+1500000);
+        if(!hb_count||hb_last!=0x7FU)ok=false;
+        if(ok)ok=read_object(&b,objects[0],&v)==OK && v==0x0414U &&
+                 read_object(&b,objects[1],&v)==OK &&
+                 read_object(&b,identity,&vendor)==OK && vendor==0x331U &&
+                 read_object(&b,requested_mode,&mode)==OK && mode==7U;
+        if(ok){
+            hb_before=hb_count;
+            response_timeout_us=250000LL;
+            Result result=read_object(&b,invalid_sub,&v);
+            bool timed_out=result==STOP&&last_sdo_timeout;
+            printf("D03_RECOVER_PROBE,timeout=%u,hb_during=%u\n",
+                (unsigned)timed_out,hb_count-hb_before);
+            /* A 250ms quarantine is a bench diagnostic, not a proven
+             * production response bound. Any orphan SDO stops recovery. */
+            ok=timed_out&&hb_count>hb_before&&hb_last==0x7FU;
+            hb_before=hb_count;
+            if(ok)ok=idle(&b,esp_timer_get_time()+250000LL)&&
+                hb_count>hb_before&&hb_last==0x7FU;
+            response_timeout_us=RESPONSE_US;
+            if(ok)ok=read_object(&b,objects[0],&v)==OK && v==0x0414U &&
+                     read_object(&b,objects[1],&v)==OK &&
+                     read_object(&b,identity,&v)==OK && v==vendor &&
+                     read_object(&b,requested_mode,&v)==OK && v==mode &&
+                     hb_last==0x7FU;
+        }
+        printf("D03_RECOVER_END,%s,valid=%u,expected_timeout_errors=%u\n",
+            ok&&good==8U&&errors==1U?"COMPLETE_READ_ONLY":"STOPPED",good,errors);
+    } else if(modes_probe) {
         /* Optional standard capability query, not listed in vendor OD table.
          * A reply is evidence of advertised capabilities, not active mode. */
         const Object requested_mode={0x6060,0,1,true,"requested_mode","code"};
@@ -377,10 +417,11 @@ void app_main(void) {
         }
     }
     if(ok) ok=idle(&b,esp_timer_get_time()+1000000);
+    const bool acquisition_pass=ok&&errors==(recovery_probe?1U:0U)&&(!recovery_probe||good==8U);
     can_twai_print_status();
     printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
-    printf("D03 ACQUISITION: %s\n",ok&&!errors?"PASS":"FAIL/STOPPED");
-    printf("D03 DEFAULT MAP CHECK: %s\n",(snapshot||single||sweep||preflight||extra||abort_probe||modes_probe)?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
-    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",modes_probe?"SUPPORTED DRIVE MODES QUERY":abort_probe?"SDO INVALID SUBINDEX CHARACTERIZATION":extra?"MANUAL OD EXTENSION":preflight?"D05 PREFLIGHT":cold?"COLD START READBACK":(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
-    printf("D03 LAB ACCEPTANCE: %s\n",ok&&!errors?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
+    printf("D03 ACQUISITION: %s\n",acquisition_pass?"PASS":"FAIL/STOPPED");
+    printf("D03 DEFAULT MAP CHECK: %s\n",(snapshot||single||sweep||preflight||extra||abort_probe||modes_probe||recovery_probe)?"NOT RUN":(!ok||errors)?"INCOMPLETE":discrepancy?"MISMATCH - RECONCILE":"PDO4 MATCH (other PDOs require manual comparison)");
+    printf("D03 SCOPE: %s; PDO timers and functional behavior not qualified.\n",recovery_probe?"POST TIMEOUT RECOVERY":modes_probe?"SUPPORTED DRIVE MODES QUERY":abort_probe?"SDO INVALID SUBINDEX CHARACTERIZATION":extra?"MANUAL OD EXTENSION":preflight?"D05 PREFLIGHT":cold?"COLD START READBACK":(single||sweep)?"SUPPLEMENTAL OD":snapshot?"SNAPSHOT":all_pdos?"ALL PDO MAPPINGS":"PRODUCTION PDO4");
+    printf("D03 LAB ACCEPTANCE: %s\n",acquisition_pass?"PENDING 2A COMPARISON - NO MOTION AUTHORIZED":"BLOCKED");
 }
