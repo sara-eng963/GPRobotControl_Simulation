@@ -755,6 +755,10 @@ static D2dBusInfo u_bus;
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
 static bool k_stress,g_fault,g_passive,g_silent,a_position_readonly;
+static bool r_disable_authorized,r_disable_attempted;
+#if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
+static bool r_disable_ack;
+#endif
 static unsigned g_passive_state,g_passive_hb;
 static int64_t g_silent_start,g_silent_end,g_last_app_tx;
 static unsigned g_samples,g_state;
@@ -977,7 +981,15 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
     }
     if(write){
         if(a_position_readonly)return fail("A_WRITE_FORBIDDEN");
-        if(g_fault)return fail("G_WRITE_FORBIDDEN");
+        if(g_fault){
+            /* Isolated reviewed recovery experiment: one disable-only SDO.
+             * Never permit this in the original watchdog observation tests. */
+            if(!r_disable_authorized||r_disable_attempted||g_state!=4U||u_hb_due||
+               idx!=0x6040U||sub!=0U||width!=2U||*value!=2U)
+                return fail("G_WRITE_FORBIDDEN");
+            r_disable_attempted=true;
+            if(!canopen_sdo_build_write_u16(NODE,idx,sub,2U,&f))return fail("R_DISABLE_BUILD");
+        }else{
         if(u_phase!=U_PREOP)return fail("U_WRITE_STATE");
         bool built=false;
         if(u_config==0U&&idx==0x6081U&&sub==0U&&width==4U&&*value==0U)
@@ -995,6 +1007,7 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
             built=canopen_sdo_build_write_u16(NODE,idx,sub,0U,&f);
         if(!built)return fail("U_WRITE_ALLOWLIST");
         ++u_config;
+        }
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("U_SDO_BUILD");
     int64_t end=now()+sdo_budget;
     if(w_live&&end>w_end)end=w_end;
@@ -1517,6 +1530,98 @@ static bool g_run(void){
         return fail("G_WATCHDOG_TIMING");
     return u_clean();
 }
+/* R: gate recovery on exact observed disabled fault baseline. The
+ * independent fixture flag is a test input, NOT a hardware sensor.
+ * This predicate does not certify torque removal or emergency stopping. */
+typedef struct {
+    bool fixture_ok,transport_ok,stationary,feedback_fresh,configuration_ok;
+    unsigned state;
+    uint32_t cw,sw,alarm,target,mode;
+} RecoveryEvidence;
+static bool r_may_restore(const RecoveryEvidence *e){
+    return e->fixture_ok&&e->transport_ok&&e->stationary&&e->feedback_fresh&&
+        e->configuration_ok&&e->state==4U&&e->cw==2U&&
+        w_stationary_status(e->sw)&&e->alarm==0x20U&&e->target==0U&&e->mode==3U;
+}
+static void r_case(const char *name,RecoveryEvidence e,bool expected,unsigned *pass,unsigned *failures){
+    bool got=r_may_restore(&e);
+    bool ok=got==expected;
+    if(ok)++*pass;else ++*failures;
+    printf("R_CASE,%s,expected=%u,actual=%u,%s\n",name,(unsigned)expected,(unsigned)got,ok?"PASS":"FAIL");
+}
+static void r_offline_test(void){
+    unsigned pass=0,failures=0;
+    RecoveryEvidence base={true,true,true,true,true,4U,2U,0x0434U,0x20U,0U,3U},e;
+    r_case("DISABLED_KNOWN_FAULT",base,true,&pass,&failures);
+    e=base;e.sw=0x0414U;r_case("DISABLED_ALT_STATUS",e,true,&pass,&failures);
+    e=base;e.cw=0x000FU;e.sw=0x0437U;r_case("OBSERVED_GP_ENABLED_FAULT",e,false,&pass,&failures);
+    e=base;e.cw=0x000FU;r_case("STALE_ENABLED_CONTROLWORD",e,false,&pass,&failures);
+    e=base;e.sw=0x0437U;r_case("ENABLE_LIKE_STATUS",e,false,&pass,&failures);
+    e=base;e.fixture_ok=false;r_case("NO_INDEPENDENT_INHIBITION",e,false,&pass,&failures);
+    e=base;e.transport_ok=false;r_case("CAN_TRANSPORT_FAULT",e,false,&pass,&failures);
+    e=base;e.stationary=false;r_case("MOVEMENT",e,false,&pass,&failures);
+    e=base;e.feedback_fresh=false;r_case("STALE_FEEDBACK",e,false,&pass,&failures);
+    e=base;e.configuration_ok=false;r_case("UNVERIFIED_CONFIGURATION",e,false,&pass,&failures);
+    e=base;e.state=5U;r_case("UNEXPECTED_NMT_STATE",e,false,&pass,&failures);
+    e=base;e.alarm=0U;r_case("ALARM_ALREADY_CLEARED",e,false,&pass,&failures);
+    e=base;e.alarm=0x40U;r_case("UNKNOWN_ALARM",e,false,&pass,&failures);
+    e=base;e.target=100U;r_case("NONZERO_DEMAND",e,false,&pass,&failures);
+    e=base;e.mode=7U;r_case("WRONG_MODE",e,false,&pass,&failures);
+    printf("D08_R_END,%s,pass=%u,fail=%u,physical_can_tx=0\n",failures?"FAIL":"PASS",pass,failures);
+}
+/* Hardware candidate is deliberately excluded from ordinary bench builds.
+ * Requires a separately reviewed, independently inhibited fixture.
+ * Never run this candidate with only a power-supply plug as a stop.
+ * No enable after fault recovery, no nonzero command, no reset/retry. */
+#if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
+static bool r_hardware_run(void){
+    /* Reproduce the exact G-P fault with verified zero demand under
+     * independent torque inhibition, then attempt the one disable SDO. */
+    g_passive=true;
+    if(!g_run())return false;
+    if(g_state!=4U||g_cw!=0x000FU||g_sw!=0x0437U||g_alarm!=0x20U||
+       g_target||w_signed16(g_vel)<-3||w_signed16(g_vel)>3||
+       raw_diff(g_pos,g_anchor)>8||!u_clean()||!u_fresh())return fail("R_FAULT_ENTRY");
+    if(!u_eq(0x6060,0,1,3U)||!u_eq(0x6040,0,2,0x000FU)||
+       !u_eq(0x6041,0,2,0x0437U)||!u_eq(0x260E,0,2,0x20U)||
+       !u_eq(0x60FF,0,4,0U)||!u_eq(0x1016,1,4,0x007F07D0U)||
+       !u_eq(0x261C,0,2,0U)||!w_stationary_sample(&g_pos,&g_vel))return false;
+    if(g_state!=4U||u_hb_due||!u_clean()||!u_fresh())return fail("R_ENTRY_CHANGED");
+    r_disable_authorized=true;
+    uint32_t disable=2U;
+    r_disable_ack=u_sdo(0x6040,0,2,&disable,true);
+    r_disable_authorized=false;
+    if(!r_disable_ack)return fail("R_DISABLE_ACK");
+    /* Before recovery, read the same complete W entry profile three
+     * times. No heartbeat TX until the disable and alarm are confirmed. */
+    for(unsigned i=0;i<3U;++i){
+        if(!w_entry_snapshot(0x20U)||!u_eq(0x261C,0,2,0U))return false;
+        RecoveryEvidence e={true,u_clean(),true,u_fresh(),true,g_state,
+            w_entry_cw,w_entry_sw,0x20U,0U,w_entry_mode};
+        if(!r_may_restore(&e))return fail("R_RECOVERY_GATE");
+        if(i<2U&&!u_wait(now()+100000LL))return false;
+    }
+    /* Existing W recovery verifies disabled/zero state before and after
+     * restoring heartbeat, then selects PRE-OP. It does NOT enable. */
+    g_fault=false;u_phase=U_COLD;u_cold_state=4U;u_transition=false;
+    if(!w_entry())return false;
+    if(u_phase!=U_PREOP||!u_state(3U,w_entry_cache,0U)||
+       !u_eq(0x261C,0,2,0U)||!u_clean())return fail("R_FINAL_STATE");
+    return true;
+}
+static void r_hardware_test(void){
+    w_mode=true;
+    if(!d2d_bus_init()){printf("D08_R_HW_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&r_hardware_run();
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_R_HW_END,%s,disable_attempted=%u,disable_ack=%u,phase=%u,reason=%s\n",
+       ok?"RECOVERED_DISABLED_REGISTER_ONLY":"STOPPED",(unsigned)r_disable_attempted,(unsigned)r_disable_ack,u_phase,reason);
+    printf("Maintain independent torque inhibition and switch off motor power. No restart or motion authorization. Heartbeat cessation after exit may relatch alarm.\n");
+}
+#endif
+
 static void g_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_G_END,STOPPED,reason=INIT\n");return;}
@@ -1694,7 +1799,7 @@ static void w_test(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; a = cold read-only position interface; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -1708,6 +1813,20 @@ void app_main(void){
     if(c=='l'){d2d_hil_controller(false);return;}
     if(c=='f'){d2d_hil_controller(true);return;}
     if(c=='m'){d2d_run(8);return;}
+    if(c=='r'){r_offline_test();return;}
+    if(c=='R'){
+#if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_R_HW_BLOCKED_JOINT\n");return;}
+        printf("D08-R hardware candidate: independent physical torque inhibition throughout and verified independent emergency cutoff mandatory. Zero-demand watchdog reproduction, single disable-only SDO, verify disabled state, then heartbeat recovery to PRE-OP. Never run on an unreviewed fixture. Confirm R only after independent fixture verification.\n");
+        fflush(stdout);
+        unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='R')r_hardware_test();else printf("D08_R_HW_CANCELLED\n");
+#else
+        printf("D08_R_HW_BLOCKED: independent recovery fixture not reviewed; no CAN initialized.\n");
+#endif
+        return;
+    }
     if(c=='a'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_A_BLOCKED_JOINT\n");return;}
         printf("D08-A: cold disabled J2 position interface SDO uploads only. No NMT, heartbeat TX, downloads, RPDO, SYNC or enable. Motor must be safely power-cycled from previous fault with secured unloaded fixture, rated supply, clear area and sole controller. Do not handle the actuator while powered. Enter A only with verified safe stationary bench state; otherwise cancel.\n");
