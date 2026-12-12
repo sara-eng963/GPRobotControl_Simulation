@@ -3,4 +3,5 @@
 void d2d_run(unsigned test);
 void d2d_simulate(void);
 void d2d_simulate_heartbeat(void);
+void d2d_simulate_trajectory(void);
 #endif
