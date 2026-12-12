@@ -31,14 +31,21 @@ typedef struct {
     bool motion,full_trace;
     D2dMotor motor[D2D_MAX_NODES];
 } D2dProfile;
-/* All six profiles intentionally locked. Fill only actual reviewed lab values.
- * No guessed controlwords, gains, targets, IDs or motion limits. */
-static const volatile D2dProfile lab_profiles[6]={
-    [0]={.approved=false,.count=1,.cycles=100,.full_trace=true}, /* D07 */
-    [1]={.approved=false,.count=1,.cycles=100,.full_trace=true}, /* D08 */
-    [2]={.approved=false,.count=2,.cycles=100,.full_trace=true}, /* D09 */
-    [3]={.approved=false,.count=3,.cycles=100,.full_trace=true}, /* D10: then six */
-    [4]={.approved=false,.count=1,.cycles=100,.full_trace=true}, /* D11 */
-    [5]={.approved=false,.count=1,.cycles=100,.full_trace=true} /* D12 */
+/* Joint-specific single-axis profiles: columns D07, D08, D11, D12.
+ * All entries intentionally locked. Populate only reviewed lab evidence.
+ * Multi-actuator profiles are separately qualified. */
+#define D2D_LOCKED_SINGLE { .approved=false,.count=1,.cycles=100,.full_trace=true }
+static const volatile D2dProfile lab_single_profiles[6][4]={
+    [0]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE},
+    [1]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE},
+    [2]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE},
+    [3]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE},
+    [4]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE},
+    [5]={D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE,D2D_LOCKED_SINGLE}
+};
+#undef D2D_LOCKED_SINGLE
+static const volatile D2dProfile lab_group_profiles[2]={
+    [0]={.approved=false,.count=2,.cycles=100,.full_trace=true}, /* D09 */
+    [1]={.approved=false,.count=3,.cycles=100,.full_trace=true}  /* D10 */
 };
 #endif
