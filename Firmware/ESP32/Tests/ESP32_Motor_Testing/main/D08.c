@@ -1,6 +1,7 @@
-/* D08-T: read-only timing characterization, independent of locked streaming.
- * SDO uploads only. No heartbeat, NMT, PDO demand, SYNC, or downloads.
- * Software timestamps characterize this ESP32 backend, not wire latency. */
+/* D08-T: read-only timing; D08-N: isolated inhibited cache initialization.
+ * N allows one 607A download of freshly observed actual position only.
+ * Neither path sends heartbeat, NMT, RPDO or SYNC. Streaming remains locked.
+ * Raw register checks are not physical torque or motion assurance. */
 #include "d2d_stream.h"
 #include "test_console.h"
 #include "can_backend_twai.h"
@@ -28,6 +29,12 @@ static uint16_t bad_id;
 static uint8_t bad_dlc,bad_data[8];
 static uint16_t failed_index;
 static uint32_t bad_value;
+static bool neutral_only,neutral_attempted,neutral_ack;
+static uint32_t neutral_old,neutral_value;
+static int64_t neutral_tx_us,neutral_ack_us;
+static unsigned neutral_n;
+static struct {const char *stage;int64_t t;uint32_t cw,sw,alarm,target,pos,vel;} neutral_trace[13];
+static CanFrame neutral_tx,neutral_rx;
 static bool fail(const char *s){if(!strcmp(reason,"NONE"))reason=s;return false;}
 static int64_t now(void){return esp_timer_get_time();}
 static bool reject(const CanFrame *f,const char *s){
@@ -67,7 +74,7 @@ static bool wait_idle(unsigned ms){
 static bool fresh(void){
     return (last_hb&&now()-last_hb<=350000)||fail("ALARM_HEARTBEAT_NOT_FRESH");
 }
-/* No other application TX function exists in this test path. */
+/* Both T and N use the same guarded upload path. */
 static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
                     int64_t deadline,int64_t *start,int64_t *done,int64_t *received){
     CanFrame f={0};CanopenSdoResponse reply={0};
@@ -115,6 +122,113 @@ static bool baseline(void){
            eq(0x6060,0,1,7U)&&eq(0x1403,2,1,1U)&&eq(0x261C,0,2,0U)&&
            read_slow(0x607A,0,4,&cache)&&read_slow(0x6064,0,4,&actual);
 }
+
+/* One SDO download while the independently inhibited drive is already in
+ * the known alarm state. The caller must keep physical inhibition effective
+ * throughout; never use these register checks as a physical stop. */
+static int64_t raw_diff(uint32_t a,uint32_t b){
+    int32_t x,y;memcpy(&x,&a,4);memcpy(&y,&b,4);
+    int64_t d=(int64_t)x-y;return d<0?-d:d;
+}
+static bool neutral_sample(const char *stage){
+    if(neutral_n>=sizeof neutral_trace/sizeof neutral_trace[0])return fail("N_TRACE_FULL");
+    unsigned i=neutral_n;
+    neutral_trace[i].stage=stage;
+    if(!read_slow(0x6040,0,2,&neutral_trace[i].cw)||
+       !read_slow(0x6041,0,2,&neutral_trace[i].sw)||
+       !read_slow(0x260E,0,2,&neutral_trace[i].alarm)||
+       !read_slow(0x607A,0,4,&neutral_trace[i].target)||
+       !read_slow(0x606C,0,2,&neutral_trace[i].vel)||
+       !read_slow(0x6064,0,4,&neutral_trace[i].pos))return false;
+    neutral_trace[i].t=now();++neutral_n;
+    if(neutral_trace[i].cw!=0U||neutral_trace[i].sw!=0x0434U||
+       neutral_trace[i].alarm!=0x20U||
+       (neutral_trace[i].vel!=0U&&neutral_trace[i].vel!=1U&&neutral_trace[i].vel!=0xFFFFU))
+        return fail("N_REGISTER_STATE_CHANGED");
+    uint32_t expect=neutral_attempted?neutral_value:neutral_old;
+    if(neutral_trace[i].target!=expect)return fail("N_CACHE_MISMATCH");
+    if(neutral_attempted&&raw_diff(neutral_trace[i].pos,neutral_value)>8)
+        return fail("N_POSITION_DIAGNOSTIC_LIMIT");
+    return fresh();
+}
+static bool neutral_write_once(void){
+    if(!neutral_only||TEST_JOINT!=2U||NODE!=2U||neutral_attempted||
+       neutral_n!=5U||!drain()||!fresh())return fail("N_WRITE_PRECHECK");
+    /* Last sample included current cw/sw/alarm, old cache, velocity and
+     * actual position. No operator-selected demand; no rounding or scaling. */
+    if(now()-neutral_trace[4].t>20000)return fail("N_SAMPLE_STALE");
+    neutral_value=neutral_trace[4].pos;
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,neutral_value,&neutral_tx)||
+       neutral_tx.id!=canopen_sdo_rx_id(NODE)||neutral_tx.dlc!=8U||
+       neutral_tx.data[0]!=0x23U||neutral_tx.data[1]!=0x7AU||
+       neutral_tx.data[2]!=0x60U||neutral_tx.data[3]!=0U||
+       neutral_tx.data[4]!=(uint8_t)neutral_value||
+       neutral_tx.data[5]!=(uint8_t)(neutral_value>>8)||
+       neutral_tx.data[6]!=(uint8_t)(neutral_value>>16)||
+       neutral_tx.data[7]!=(uint8_t)(neutral_value>>24))
+        return fail("N_WRITE_ALLOWLIST");
+    neutral_attempted=true;neutral_tx_us=now();
+    failed_index=0x607AU;
+    if(can_backend_send(&bus,&neutral_tx)!=CAN_BACKEND_OK)return fail("N_TX_FAILED");
+    int64_t deadline=now()+50000;
+    while(now()<deadline){
+        CanFrame f={0};
+        CanBackendResult q=can_backend_receive(&bus,&f);
+        if(q==CAN_BACKEND_WOULD_BLOCK)continue;
+        if(q!=CAN_BACKEND_OK)return fail("N_RX_BACKEND");
+        if(f.id!=canopen_sdo_tx_id(NODE)){
+            if(!observe(&f))return false;
+            continue;
+        }
+        CanopenSdoResponse p={0};neutral_rx=f;neutral_ack_us=now();
+        if(!canopen_sdo_parse_response(NODE,&f,&p)||p.index!=0x607AU||
+           p.subindex!=0U||p.type!=CANOPEN_SDO_RESPONSE_WRITE_OK)
+            return reject(&f,"N_WRITE_NOT_ACKED");
+        neutral_ack=true;return true;
+    }
+    return fail("N_WRITE_TIMEOUT");
+}
+static bool neutral_initialize(void){
+    if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("N_ENTRY");
+    neutral_old=cache;
+    /* This specific J2 experiment starts from the retained cache observed
+     * in D07/D08-T, not from an arbitrary or repowered configuration. */
+    if(neutral_old!=0x087A1E34U)return fail("N_OLD_CACHE_CHANGED");
+    for(unsigned i=0;i<5U;i++){
+        if(!neutral_sample("BEFORE"))return false;
+        for(unsigned j=0;j<i;j++)
+            if(raw_diff(neutral_trace[i].pos,neutral_trace[j].pos)>2)
+                return fail("N_BASELINE_NOT_STATIONARY");
+        if(i<4U&&!wait_idle(100))return false;
+    }
+    if(!neutral_write_once())return false;
+    for(unsigned i=0;i<8U;i++){
+        if(!neutral_sample("AFTER")||!wait_idle(250))return false;
+    }
+    if(!baseline()||cache!=neutral_value||raw_diff(actual,neutral_value)>8)
+        return fail("N_FINAL_BASELINE");
+    return true;
+}
+static void neutral_report(bool ok){
+    if(neutral_attempted){
+        printf("D08_N_TX,%" PRId64 ",%03X,%u,",neutral_tx_us,(unsigned)neutral_tx.id,(unsigned)neutral_tx.dlc);
+        for(unsigned i=0;i<8U;i++)printf("%02X",(unsigned)neutral_tx.data[i]);
+        putchar('\n');
+    }
+    if(neutral_ack_us){
+        printf("D08_N_REPLY,%" PRId64 ",%03X,%u,",neutral_ack_us,(unsigned)neutral_rx.id,(unsigned)neutral_rx.dlc);
+        for(unsigned i=0;i<neutral_rx.dlc&&i<8U;i++)printf("%02X",(unsigned)neutral_rx.data[i]);
+        putchar('\n');
+    }
+    for(unsigned i=0;i<neutral_n;i++)printf("D08_N_SAMPLE,%u,%s,%" PRId64 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",target=%08" PRIX32 ",pos=%08" PRIX32 ",vel=%04" PRIX32 "\n",
+        i+1U,neutral_trace[i].stage,neutral_trace[i].t,neutral_trace[i].cw,neutral_trace[i].sw,
+        neutral_trace[i].alarm,neutral_trace[i].target,neutral_trace[i].pos,neutral_trace[i].vel);
+    printf("D08_N_END,%s,attempted=%u,ack=%u,samples=%u,old_cache=%08" PRIX32 ",initialized_cache=%08" PRIX32 ",last_cache=%08" PRIX32 ",last_actual=%08" PRIX32 ",reason=%s\n",
+        ok?"COMPLETE_REGISTER_ONLY":"STOPPED",(unsigned)neutral_attempted,(unsigned)neutral_ack,
+        neutral_n,neutral_old,neutral_value,cache,actual,reason);
+    printf("No automatic recovery or streaming. Keep independent torque inhibition; cache may be retained even on failure. No physical safe-state inference.\n");
+}
+
 static bool benchmark(void){
     if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
@@ -152,7 +266,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); n = inhibited one-shot cache initialization; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -160,8 +274,19 @@ void app_main(void){
     if(n!=1U)return;
     if(c=='s'){d2d_simulate();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t')return;
-    if(TEST_JOINT!=2U||NODE!=2U){printf("D08_T_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    if(c!='t'&&c!='n')return;
+    if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    neutral_only=c=='n';
+    if(neutral_only){
+        printf("D08-N: one 607A download of freshly read actual position under exact disabled alarm baseline. A register write may have internal effects. Do not proceed without independently verified continuous physical torque inhibition, secured unloaded fixture, rated supply, independent stop/brake and no other controller. No heartbeat, NMT, RPDO, SYNC, enable or mode writes.\n");
+        printf("Enter N only if all physical prerequisites are independently verified; any other non-newline key cancels.\n");
+        fflush(stdout);
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n')continue;if(ch!='N'){printf("D08_N_CANCELLED\n");return;}break;}
+        can_twai_init(&bus);
+        bool ok=can_backend_valid(&bus)&&neutral_initialize();
+        can_twai_print_status();neutral_report(ok);
+        return;
+    }
     can_twai_init(&bus);
     bool ok=can_backend_valid(&bus)&&benchmark();
     can_twai_print_status();
