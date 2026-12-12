@@ -344,13 +344,15 @@ static bool hardware_send_hb(int64_t release,int64_t deadline){
     ++hardware_hb_attempts;
     if(!d2d_send(&f,deadline,&done))return fail("B_HB_TX_DEADLINE");
     hardware_hb_times[hardware_hb_done]=done;
+    bool interval_ok=true;
     if(hardware_hb_done){
         int64_t gap=done-hardware_last_tx;
         if(hardware_hb_done==1U||gap<hardware_gap_min)hardware_gap_min=gap;
         if(gap>hardware_gap_max)hardware_gap_max=gap;
-        if(gap>102000LL||gap<98000LL)return fail("B_HB_INTERVAL");
+        interval_ok=gap<=102000LL&&gap>=98000LL;
     }
     hardware_last_tx=done;++hardware_hb_done;
+    if(!interval_ok)return fail("B_HB_INTERVAL");
     return hardware_bus_clean();
 }
 static bool hardware_register_value(uint16_t idx,uint32_t v){
