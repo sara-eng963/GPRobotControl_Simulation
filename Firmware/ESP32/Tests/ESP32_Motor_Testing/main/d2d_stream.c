@@ -50,7 +50,8 @@ static bool stop_sent,disable_verified,sdo_ambiguous;
  * inputs, not measured latency. All production lab profiles stay locked. */
 typedef enum { SIM_OK, SIM_MISSING, SIM_DUPLICATE, SIM_BAD_STATUS,
     SIM_TX_FAIL, SIM_LATE, SIM_FOREIGN_SYNC, SIM_BUS_ERROR, SIM_STALE_HB,
-    SIM_HB_OK, SIM_HB_TX_FAIL, SIM_HB_LATE, SIM_HB_NODE_LOSS, SIM_HB_SLOW } SimCase;
+    SIM_HB_OK, SIM_HB_TX_FAIL, SIM_HB_LATE, SIM_HB_NODE_LOSS, SIM_HB_SLOW,
+    SIM_MOVE_OK, SIM_MOVE_STUCK, SIM_MOVE_PARTIAL } SimCase;
 static bool sim_active;
 static SimCase sim_case;
 static int64_t sim_us;
@@ -66,7 +67,10 @@ static bool controller_hb_active;
 static int64_t controller_hb_due,controller_hb_last,controller_hb_max_gap;
 static unsigned controller_hb_sent,sim_hb_attempts,sim_hb_completed;
 static int64_t sim_motor_hb_due[D2D_MAX_NODES];
-static bool sim_hb_case(void){return sim_case>=SIM_HB_OK;}
+static int32_t sim_staged_pos[D2D_MAX_NODES],sim_applied_pos[D2D_MAX_NODES];
+static unsigned sim_move_peak[D2D_MAX_NODES];
+static bool sim_move_case(void){return sim_case>=SIM_MOVE_OK;}
+static bool sim_hb_case(void){return sim_case>=SIM_HB_OK&&sim_case<=SIM_HB_SLOW;}
 static unsigned sim_next_motor_hb(void){
     unsigned best=D2D_MAX_NODES;
     if(sim_hb_case())for(unsigned i=0;i<p.count;i++)
@@ -129,20 +133,31 @@ static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
     if(f->id==0x80U&&f->dlc==0U){
         unsigned mask=(1U<<p.count)-1U;
         if(sim_tx_mask!=mask||sim_rx_mask!=mask){++sim_bad_sync;return false;}
+        if(sim_move_case()){
+            for(unsigned i=0;i<p.count;i++){
+                if(sim_case!=SIM_MOVE_STUCK||i!=2U)sim_applied_pos[i]=sim_staged_pos[i];
+                unsigned d=(unsigned)abs(sim_applied_pos[i]-1000);
+                if(d>sim_move_peak[i])sim_move_peak[i]=d;
+            }
+        }
         ++sim_syncs;sim_tx_mask=sim_rx_mask=0;
         sim_us+=60;*done=sim_us;return true;
     }
     if(f->id<0x501U||f->id>=0x501U+p.count||f->dlc!=4U)return false;
     unsigned id=f->id-0x500U;
-    if(sim_case==SIM_TX_FAIL&&id==3U)return false;
+    if((sim_case==SIM_TX_FAIL||(sim_case==SIM_MOVE_PARTIAL&&cycle==8U))&&id==3U)return false;
     int32_t target_pos=0;
-    if(!avatar_m_parse_rpdo4((uint8_t)id,f,&target_pos)||target_pos!=1000)return false;
+    if(!avatar_m_parse_rpdo4((uint8_t)id,f,&target_pos))return false;
+    if(sim_move_case()){
+        if(target_pos<900||target_pos>1100)return false;
+        sim_staged_pos[id-1U]=target_pos;
+    }else if(target_pos!=1000)return false;
     ++sim_rpdo;sim_tx_mask|=1U<<(id-1U);
     sim_us+=120;*done=sim_us;
     if(sim_case==SIM_MISSING&&id==3U)return true;
     CanFrame feedback={0};
     uint16_t status=(sim_case==SIM_BAD_STATUS&&id==3U)?0x043FU:0x0437U;
-    if(!avatar_m_build_tpdo4((uint8_t)id,1000,status,&feedback))return false;
+    if(!avatar_m_build_tpdo4((uint8_t)id,sim_move_case()?sim_applied_pos[id-1U]:1000,status,&feedback))return false;
     int64_t arrival=sim_case==SIM_LATE&&id==3U?deadline+10:sim_us+100;
     if(!sim_enqueue(&feedback,arrival))return false;
     if(sim_case==SIM_DUPLICATE&&id==3U&&!sim_enqueue(&feedback,arrival+1))return false;
@@ -345,6 +360,7 @@ static void simulate_cases(const SimSpec *cases,unsigned count,bool heartbeat){
         if(sim_case==SIM_HB_LATE)controller_hb_due-=3000;
         memset(&sim_bus,0,sizeof sim_bus);memset(&before,0,sizeof before);
         memset(&p,0,sizeof p);p.count=6;p.cycles=c->cycles;p.period_us=2000;
+        if(sim_move_case()){p.motion=true;p.hold_cycles=3;p.move_cycles=20;}
         p.release_jitter_us=100;p.feedback_timeout_us=4000;
         for(unsigned i=0;i<p.count;i++){
             D2dMotor *m=&p.motor[i];m->id=(uint8_t)(i+1);
@@ -352,6 +368,12 @@ static void simulate_cases(const SimSpec *cases,unsigned count,bool heartbeat){
             m->neutral_cmd=m->reference_feedback=1000;
             m->lower_cmd=m->lower_feedback=900;m->upper_cmd=m->upper_feedback=1100;
             m->neutral_tolerance_raw=m->tracking_tolerance_raw=8;
+            sim_staged_pos[i]=sim_applied_pos[i]=1000;sim_move_peak[i]=0;
+            if(sim_move_case()){
+                /* Synthetic trajectory values only; not physical motor limits. */
+                m->command_counts_per_rad=m->feedback_counts_per_rad=1000;
+                m->amplitude_rad=(i%2U)?-0.1:0.1;
+            }
             hb[i]=sim_us;fb_us[i]=0;previous_expected[i]=1000;peak_error[i]=0;
             sim_motor_hb_due[i]=sim_us+CONTROLLER_HB_PERIOD_US;
         }
@@ -373,7 +395,18 @@ static void simulate_cases(const SimSpec *cases,unsigned count,bool heartbeat){
         if(heartbeat&&(sim_case==SIM_HB_TX_FAIL||sim_case==SIM_HB_SLOW||
            sim_case==SIM_HB_LATE)&&sim_rpdo!=c->completed*6U)pass=false;
         if(heartbeat&&controller_hb_sent>1U&&controller_hb_max_gap!=CONTROLLER_HB_PERIOD_US)pass=false;
-        if(heartbeat)
+        if(sim_move_case()){
+            if(nominal)for(unsigned i=0;i<p.count;i++)
+                if(sim_applied_pos[i]!=1000||sim_move_peak[i]!=100U||peak_error[i]!=0)pass=false;
+            if(sim_case==SIM_MOVE_STUCK&&(sim_applied_pos[2]!=1000||peak_error[2]<=8))pass=false;
+            if(sim_case==SIM_MOVE_PARTIAL&&(sim_rpdo!=c->completed*6U+2U||
+                sim_applied_pos[0]==sim_staged_pos[0]))pass=false;
+            printf("D08_Q_CASE,%s,%s,completed=%u,sync=%u,rpdo=%u,invalid_sync=%u,peak_error_node3=%" PRId64 ",reason=%s\n",
+                c->name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_bad_sync,peak_error[2],reason);
+            for(unsigned i=0;i<p.count;i++)
+                printf("D08_Q_NODE,%u,applied=%" PRId32 ",staged=%" PRId32 ",peak=%u\n",
+                    i+1U,sim_applied_pos[i],sim_staged_pos[i],sim_move_peak[i]);
+        }else if(heartbeat)
             printf("D08_H_CASE,%s,%s,cycles=%u,sync=%u,rpdo=%u,hb_attempts=%u,hb_completed=%u,max_gap_us=%" PRId64 ",invalid_sync=%u,reason=%s\n",
                 c->name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_hb_attempts,controller_hb_sent,controller_hb_max_gap,sim_bad_sync,reason);
         else
@@ -382,7 +415,7 @@ static void simulate_cases(const SimSpec *cases,unsigned count,bool heartbeat){
         if(pass)++passed;
         controller_hb_active=false;sim_active=false;
     }
-    printf("D08_%c_END,%s,passed=%u,total=%u,physical_can_tx=0\n",heartbeat?'H':'S',
+    printf("D08_%c_END,%s,passed=%u,total=%u,physical_can_tx=0\n",cases[0].kind>=SIM_MOVE_OK?'Q':(heartbeat?'H':'S'),
         passed==count?"PASS":"FAIL",passed,count);
     printf("Deterministic virtual-time scheduler evidence only; not physical timing or actuator qualification.\n");
 }
@@ -409,4 +442,13 @@ void d2d_simulate_heartbeat(void){
         {"midstream_node_heartbeat_loss",SIM_HB_NODE_LOSS,"heartbeat_timeout",200,174,4,4}
     };
     simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),true);
+}
+
+void d2d_simulate_trajectory(void){
+    static const SimSpec cases[]={
+        {"bidirectional_synthetic_trajectory",SIM_MOVE_OK,"none",28,28,0,0},
+        {"stuck_feedback_node3",SIM_MOVE_STUCK,"tracking_limit",28,6,0,0},
+        {"mid_trajectory_partial_stage",SIM_MOVE_PARTIAL,"tx_failure_or_deadline",28,7,0,0}
+    };
+    simulate_cases(cases,(unsigned)(sizeof cases/sizeof cases[0]),false);
 }
