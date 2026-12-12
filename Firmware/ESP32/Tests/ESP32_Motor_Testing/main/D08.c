@@ -446,8 +446,25 @@ static void preflight(void){
         {0x607A,4,"position_cache"},
         {0x6064,4,"actual_position"}
     };
-    bool ok=can_backend_valid(&bus)&&wait_idle(1200)&&hb>=3U&&fresh()&&
-        eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,0U)&&
+    bool ok=can_backend_valid(&bus);
+    if(!ok)fail("P_BACKEND_INVALID");
+    /* Receive only until the existing exact alarm-state entry is observed.
+     * Allow slower startup, but never accept missing/stale heartbeat. */
+    if(ok){
+        int64_t end=now()+3500000LL;
+        while(hb<3U&&now()<end){
+            if(!drain()){ok=false;break;}
+            if(hb<3U)vTaskDelay(1);
+        }
+        if(ok)ok=drain();
+        if(ok&&hb<3U)ok=fail("P_INSUFFICIENT_HEARTBEAT");
+        if(ok)ok=fresh();
+    }
+    printf("D08_P_ENTRY,hb=%u,tpdo1=%u,tpdo3=%u,last_hb_us=%" PRId64 ",bad_id=%03X,bad_dlc=%u,data=",
+        hb,pdo1,pdo3,last_hb,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;i++)printf("%02X",(unsigned)bad_data[i]);
+    putchar('\n');
+    if(ok)ok=eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,0U)&&
         eq(0x6041,0,2,0x0434U)&&eq(0x260E,0,2,0x20U)&&
         eq(0x6060,0,1,7U);
     unsigned count=0;
