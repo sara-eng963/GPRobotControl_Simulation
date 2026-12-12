@@ -351,7 +351,7 @@ static bool readiness(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
-    printf("AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)NODE);
+    printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No NMT START, SYNC, mode change, setpoint trigger or save.\n");
     printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only).\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
@@ -361,7 +361,7 @@ void app_main(void){
     /* Reviewed experimental controlword response profile: J2 only.
      * Do not infer another unit's identity or enable behavior from node ID.
      * Source-controlled qualification, never a command-line bypass. */
-    if(choice=='t'&&NODE!=2U){
+    if(choice=='t'&&(TEST_JOINT!=2U||NODE!=2U)){
         printf("D05_CONTROL_BLOCKED,node=%u,reason=JOINT_PROFILE_NOT_REVIEWED; use d and submit evidence to shared firmware owner. No CAN initialized.\n",(unsigned)NODE);
         return;
     }
