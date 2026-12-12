@@ -54,15 +54,13 @@ typedef struct {
 
 /* Replace all placeholders with reviewed 2A values. Set approved last.
  * Volatile source prevents build-time removal of the locked test path. */
-static const volatile Profile lab_profile = {
-    .approved = false,
-    .node = 0, .mode = 0,
-    .initial_control = 0, .initial_mask = 0, .initial_status = 0,
-    .neutral_index = 0, .neutral_sub = 0, .neutral_raw = 0,
-    .reference_raw = 0, .lower_raw = 0, .upper_raw = 0,
-    .max_displacement_raw = 0, .hold_ms = 0,
-    .enable_n = 0, .stop_n = 0, .disable_n = 0,
-    .enable = {{0}}, .stop = {{0}}, .disable = {{0}}
+static const volatile Profile lab_profiles[6] = {
+    [0]={.approved=false}, /* J1 */
+    [1]={.approved=false}, /* J2 */
+    [2]={.approved=false}, /* J3 */
+    [3]={.approved=false}, /* J4 */
+    [4]={.approved=false}, /* J5 */
+    [5]={.approved=false}  /* J6 */
 };
 
 static Profile p;
@@ -295,8 +293,11 @@ static bool move(unsigned i) {
 
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
-    p=lab_profile;
     printf("\n===== D06: BOUNDED POSITION MOVES =====\n");
+    unsigned joint=TEST_JOINT;
+    printf("Physical joint J%u, selected node %u\n",joint,(unsigned)TEST_NODE);
+    if(joint<1U||joint>6U){printf("D06 BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
+    p=lab_profiles[joint-1U];
     if (!valid_profile() || !calculate_targets()) {
         printf("D06 BLOCKED: review 2A profile and selected TEST_NODE; no CAN initialized or commands sent.\n"); return;
     }
