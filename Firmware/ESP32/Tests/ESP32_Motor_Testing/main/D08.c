@@ -9,6 +9,7 @@
 #include "canopen_sdo.h"
 #include "canopen_ids.h"
 #include "canopen_heartbeat.h"
+#include "canopen_nmt.h"
 #include "esp_timer.h"
 #include <inttypes.h>
 #include <stdint.h>
@@ -47,6 +48,10 @@ static int64_t hardware_release_max,hardware_cycle_max,hardware_hb_release_max;
 static int64_t hardware_hb_times[10];
 static D2dBusInfo hardware_before,hardware_after;
 static bool hardware_final_info,hardware_quiet;
+/* I: cold configuration only; never a motion/readiness authorization. */
+static bool init_only,init_preop_requested,init_preop_seen,init_fast_hb;
+static unsigned init_preop_hb,init_writes,init_acks,init_verified;
+static int64_t init_previous_hb,init_gap_min,init_gap_max;
 static CanBackendResult receive_frame(CanFrame *f){
     if(!hardware_hb)return can_backend_receive(&bus,f);
     if(!d2d_transport_ok())return CAN_BACKEND_ERROR;
@@ -63,7 +68,17 @@ static bool reject(const CanFrame *f,const char *s){
 static bool observe(const CanFrame *f){
     if(f->id==canopen_heartbeat_id(NODE)&&f->dlc==1U){
         uint8_t state=f->data[0];
-        if(!hardware_hb){
+        if(init_only){
+            if(state==0x7FU&&init_preop_requested){
+                init_preop_seen=true;++init_preop_hb;
+                if(init_fast_hb&&init_previous_hb){
+                    int64_t gap=now()-init_previous_hb;
+                    if(!init_gap_min||gap<init_gap_min)init_gap_min=gap;
+                    if(gap>init_gap_max)init_gap_max=gap;
+                }
+                if(init_fast_hb)init_previous_hb=now();
+            }else if(state!=5U||init_preop_seen)return reject(f,"I_HEARTBEAT_STATE");
+        }else if(!hardware_hb){
             if(state!=4U)return reject(f,"UNEXPECTED_FRAME");
         }else{
             if(state!=4U&&state!=5U)return reject(f,"B_HEARTBEAT_STATE");
@@ -82,10 +97,12 @@ static bool observe(const CanFrame *f){
         }
         ++hb;last_hb=now();return true;
     }
+    if(init_only&&init_preop_seen&&(f->id==0x180U+NODE||f->id==0x280U+NODE||
+        f->id==0x380U+NODE||f->id==0x480U+NODE))return reject(f,"I_PDO_IN_PREOP");
     if(f->id==0x180U+NODE&&f->dlc==6U){
         ++pdo1;
         uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
-        if(sw!=0x0434U)return reject(f,"PDO_STATUS_CHANGED");
+        if(sw!=(init_only?0x0414U:0x0434U))return reject(f,"PDO_STATUS_CHANGED");
         return true;
     }
     if(f->id==0x380U+NODE&&f->dlc==8U){++pdo3;return true;}
@@ -109,7 +126,7 @@ static bool wait_idle(unsigned ms){
     return drain();
 }
 static bool fresh(void){
-    return (last_hb&&now()-last_hb<=350000)||fail("ALARM_HEARTBEAT_NOT_FRESH");
+    return (last_hb&&now()-last_hb<=(init_only&&!init_fast_hb?1350000LL:350000LL))||fail("HEARTBEAT_NOT_FRESH");
 }
 /* Both T and N use the same guarded upload path. */
 static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
@@ -486,6 +503,113 @@ static void preflight(void){
         ok?"COMPLETE_READ_ONLY":"STOPPED",count,(unsigned)failed_index,reason);
     printf("Configured current value is raw encoded data; review vendor semantics before choosing limits. No motion authorization.\n");
 }
+/* Cold-start configuration experiment. Only the three previously
+ * characterized volatile writes are allowed. No 6040/607A/6081 writes,
+ * no controller heartbeat, NMT Start, RPDO, SYNC, save, or retry. */
+static bool init_cold_state(uint32_t mode){
+    return eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,2U)&&
+        eq(0x6041,0,2,0x0414U)&&eq(0x260E,0,2,0U)&&eq(0x6060,0,1,mode)&&
+        eq(0x1016,0,1,1U)&&eq(0x1016,1,4,0x007F07D0U)&&
+        eq(0x60FF,0,4,0U)&&eq(0x607A,0,4,0U);
+}
+static bool init_profile(uint32_t producer,uint32_t type){
+    return eq(0x1017,0,2,producer)&&eq(0x1005,0,4,0x80U)&&
+        eq(0x1403,1,4,0x500U+NODE)&&eq(0x1403,2,1,type)&&
+        eq(0x1603,0,1,1U)&&eq(0x1603,1,4,0x607A0020U)&&
+        eq(0x1803,1,4,0x480U+NODE)&&eq(0x1803,2,1,255U)&&
+        eq(0x1A03,0,1,2U)&&eq(0x1A03,1,4,0x60640020U)&&
+        eq(0x1A03,2,4,0x60410010U)&&eq(0x261C,0,2,0U);
+}
+static bool init_limits(void){
+    uint32_t voltage=0,current=0,speed=0,profile_speed=0;
+    if(!read_slow(0x6079,0,2,&voltage)||!read_slow(0x261D,0,2,&current)||
+       !read_slow(0x606C,0,2,&speed)||!read_slow(0x6081,0,4,&profile_speed)||
+       !read_slow(0x6064,0,4,&actual))return false;
+    printf("D08_I_LIMITS,voltage=%.3f,current_encoded=%" PRIu32 ",speed_raw=%04" PRIX32
+        ",profile_speed=%" PRIu32 ",actual=%08" PRIX32 "\n",
+        (double)voltage/327.0,current,speed,profile_speed,actual);
+    /* Model rating check only; not a motion limit. Exact previously observed
+     * current setting and cold profile are required, not rewritten. */
+    if(voltage*10U<324U*327U||voltage*10U>396U*327U)
+        return fail("I_VOLTAGE");
+    if(current!=7003U||profile_speed!=1500U)return fail("I_LIMIT_CONFIG_CHANGED");
+    if(speed!=0U&&speed!=1U&&speed!=0xFFFFU)return fail("I_VELOCITY_GUARD");
+    return true;
+}
+static bool init_wait_preop(unsigned required,int64_t timeout){
+    unsigned start=init_preop_hb;
+    int64_t end=now()+timeout;
+    while(now()<end&&init_preop_hb-start<required){
+        if(!drain())return false;
+        vTaskDelay(1);
+    }
+    return (drain()&&init_preop_seen&&init_preop_hb-start>=required&&fresh())||
+        fail("I_PREOP_TIMEOUT");
+}
+static bool init_config_write(uint16_t idx,uint8_t sub,uint32_t value){
+    CanFrame tx={0},rx={0};CanopenSdoResponse reply={0};
+    if(!init_only||!init_preop_seen||init_writes>=3U||!drain()||!fresh())
+        return fail("I_WRITE_PRECHECK");
+    bool allowed=false;uint8_t width=0;
+    if(init_writes==0U&&idx==0x6060U&&sub==0U&&value==7U){
+        width=1;allowed=canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)value,&tx);
+    }else if(init_writes==1U&&idx==0x1017U&&sub==0U&&value==100U){
+        width=2;allowed=canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)value,&tx);
+    }else if(init_writes==2U&&idx==0x1403U&&sub==2U&&value==1U){
+        width=1;allowed=canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)value,&tx);
+    }
+    if(!allowed||tx.id!=canopen_sdo_rx_id(NODE)||tx.dlc!=8U||
+       tx.data[0]!=(width==1U?0x2FU:0x2BU)||tx.data[1]!=(uint8_t)idx||
+       tx.data[2]!=(uint8_t)(idx>>8)||tx.data[3]!=sub||
+       tx.data[4]!=(uint8_t)value||tx.data[5]!=(uint8_t)(value>>8)||
+       tx.data[6]!=0U||tx.data[7]!=0U)return fail("I_WRITE_ALLOWLIST");
+    ++init_writes;failed_index=idx;
+    if(can_backend_send(&bus,&tx)!=CAN_BACKEND_OK)return fail("I_WRITE_TX");
+    int64_t deadline=now()+50000;
+    while(now()<deadline){
+        CanBackendResult q=receive_frame(&rx);
+        if(q==CAN_BACKEND_WOULD_BLOCK)continue;
+        if(q!=CAN_BACKEND_OK)return fail("I_WRITE_RX");
+        if(rx.id!=canopen_sdo_tx_id(NODE)){
+            if(!observe(&rx))return false;
+            continue;
+        }
+        if(!canopen_sdo_parse_response(NODE,&rx,&reply)||reply.index!=idx||
+           reply.subindex!=sub||reply.type!=CANOPEN_SDO_RESPONSE_WRITE_OK)
+            return reject(&rx,"I_WRITE_ACK");
+        ++init_acks;
+        if(!eq(idx,sub,width,value))return false;
+        ++init_verified;
+        printf("D08_I_CONFIG,%04X,%u,%" PRIu32 ",ACK_READBACK_PASS\n",(unsigned)idx,(unsigned)sub,value);
+        return true;
+    }
+    return fail("I_WRITE_TIMEOUT");
+}
+static bool init_configuration(void){
+    if(!init_only||!can_backend_valid(&bus))return fail("I_BACKEND");
+    if(!wait_idle(3500)||hb<3U||!fresh()||!init_cold_state(1U)||
+       !init_profile(1000U,255U)||!init_limits())return fail("I_COLD_ENTRY");
+    printf("D08_I_COLD,VERIFIED,cw=0002,sw=0414,mode=1,cache=00000000\n");
+    CanFrame tx={0};
+    if(!drain()||!fresh()||!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL,NODE,&tx)||
+       tx.id!=0U||tx.dlc!=2U||tx.data[0]!=0x80U||tx.data[1]!=NODE)
+        return fail("I_PREOP_ALLOWLIST");
+    init_preop_requested=true;
+    if(can_backend_send(&bus,&tx)!=CAN_BACKEND_OK)return fail("I_PREOP_TX");
+    if(!init_wait_preop(3U,3500000LL)||!init_cold_state(1U)||
+       !init_profile(1000U,255U)||!init_limits())return false;
+    if(!init_config_write(0x6060,0,7U)||!init_cold_state(7U)||
+       !init_config_write(0x1017,0,100U))return false;
+    /* Observe new cadence first, without assuming the previous 1s producer
+     * switches at the write ACK. No further writes if it fails. */
+    if(!init_wait_preop(3U,1500000LL))return false;
+    init_fast_hb=true;init_previous_hb=0;
+    if(!init_wait_preop(6U,1000000LL)||init_gap_min<80000LL||init_gap_max>120000LL)
+        return fail("I_HEARTBEAT_CADENCE");
+    if(!init_cold_state(7U)||!init_config_write(0x1403,2,1U)||
+       !init_profile(100U,1U)||!init_cold_state(7U)||!init_limits())return false;
+    return true;
+}
 static bool benchmark(void){
     if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
@@ -523,7 +647,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -532,8 +656,20 @@ void app_main(void){
     if(c=='s'){d2d_simulate();return;}
     if(c=='h'){d2d_simulate_heartbeat();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p')return;
+    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    if(c=='i'){
+        printf("D08-I: configuration ONLY. Three volatile writes after verified PRE-OP. No target/controlword/enable, heartbeat TX, NMT START, RPDO, SYNC or save. Independent physical torque inhibition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller required. If any prerequisite is unverified cancel. Enter I only if independently verified.\n");
+        fflush(stdout);
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n')continue;if(ch!='I'){printf("D08_I_CANCELLED\n");return;}break;}
+        init_only=true;can_twai_init(&bus);
+        bool ok=init_configuration();
+        can_twai_print_status();
+        printf("D08_I_END,%s,attempted=%u,ack=%u,verified=%u,preop_hb=%u,hb_gap_min_us=%" PRId64 ",hb_gap_max_us=%" PRId64 ",last_index=%04X,bad_value=%08" PRIX32 ",reason=%s\n",
+            ok?"CONFIG_READBACK_ONLY":"STOPPED",init_writes,init_acks,init_verified,init_preop_hb,
+            init_gap_min,init_gap_max,(unsigned)failed_index,bad_value,reason);
+        printf("Target remains uninitialized; actual mode and motion readiness NOT VERIFIED. No automatic recovery or advance. Maintain independent inhibition and verify state after any failure.\n");return;
+    }
     if(c=='p'){
         printf("D08-P: read-only configured limits and feedback; maintain secured fixture, rated supply, independent stop and isolated controller. No heartbeat recovery or writes.\n");
         can_twai_init(&bus);preflight();return;
