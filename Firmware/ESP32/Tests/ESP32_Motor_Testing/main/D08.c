@@ -50,6 +50,8 @@ static D2dBusInfo hardware_before,hardware_after;
 static bool hardware_final_info,hardware_quiet;
 /* I: cold configuration only; never a motion/readiness authorization. */
 static bool init_only,init_preop_requested,init_preop_seen,init_fast_hb;
+static bool cold_cache_only,cold_cache_attempted,cold_cache_ack;
+static unsigned cold_cache_samples;
 static unsigned init_preop_hb,init_writes,init_acks,init_verified;
 static int64_t init_previous_hb,init_gap_min,init_gap_max;
 static CanBackendResult receive_frame(CanFrame *f){
@@ -69,6 +71,7 @@ static bool observe(const CanFrame *f){
     if(f->id==canopen_heartbeat_id(NODE)&&f->dlc==1U){
         uint8_t state=f->data[0];
         if(init_only){
+            if(cold_cache_only&&state!=0x7FU)return reject(f,"C_NMT_NOT_PREOP");
             if(state==0x7FU&&init_preop_requested){
                 init_preop_seen=true;++init_preop_hb;
                 if(init_fast_hb&&init_previous_hb){
@@ -97,7 +100,7 @@ static bool observe(const CanFrame *f){
         }
         ++hb;last_hb=now();return true;
     }
-    if(init_only&&init_preop_seen&&(f->id==0x180U+NODE||f->id==0x280U+NODE||
+    if(init_only&&(init_preop_seen||cold_cache_only)&&(f->id==0x180U+NODE||f->id==0x280U+NODE||
         f->id==0x380U+NODE||f->id==0x480U+NODE))return reject(f,"I_PDO_IN_PREOP");
     if(f->id==0x180U+NODE&&f->dlc==6U){
         ++pdo1;
@@ -506,12 +509,13 @@ static void preflight(void){
 /* Cold-start configuration experiment. Only the three previously
  * characterized volatile writes are allowed. No 6040/607A/6081 writes,
  * no controller heartbeat, NMT Start, RPDO, SYNC, save, or retry. */
-static bool init_cold_state(uint32_t mode){
+static bool init_cold_state_cache(uint32_t mode,uint32_t target){
     return eq(0x2615,0,2,NODE)&&eq(0x6040,0,2,2U)&&
         eq(0x6041,0,2,0x0414U)&&eq(0x260E,0,2,0U)&&eq(0x6060,0,1,mode)&&
         eq(0x1016,0,1,1U)&&eq(0x1016,1,4,0x007F07D0U)&&
-        eq(0x60FF,0,4,0U)&&eq(0x607A,0,4,0U);
+        eq(0x60FF,0,4,0U)&&eq(0x607A,0,4,target);
 }
+static bool init_cold_state(uint32_t mode){return init_cold_state_cache(mode,0U);}
 static bool init_profile(uint32_t producer,uint32_t type){
     return eq(0x1017,0,2,producer)&&eq(0x1005,0,4,0x80U)&&
         eq(0x1403,1,4,0x500U+NODE)&&eq(0x1403,2,1,type)&&
@@ -610,6 +614,86 @@ static bool init_configuration(void){
        !init_profile(100U,1U)||!init_cold_state(7U)||!init_limits())return false;
     return true;
 }
+/* C is a distinct guarded powered-bench experiment, not the older
+ * independently torque-inhibited alarm-state N test. No motion intended.
+ * A physical cutoff must be available to the local operator; PRE-OP is not STO.
+ * Only one neutral SDO cache write, no enable, heartbeat, NMT, RPDO or SYNC.
+ * All prior streaming locks remain unchanged. */
+static bool cold_cache_sample(uint32_t target,uint32_t *pos,const char *stage){
+    uint32_t velocity=0,current=0;
+    if(!init_cold_state_cache(7U,target)||
+       !read_slow(0x6078,0,2,&current)||!read_slow(0x606C,0,2,&velocity)||
+       !read_slow(0x6064,0,4,pos))return false;
+    ++cold_cache_samples;
+    printf("D08_C_SAMPLE,%u,%s,target=%08" PRIX32 ",pos=%08" PRIX32
+        ",vel=%04" PRIX32 ",current_raw=%" PRIu32 "\n",
+        cold_cache_samples,stage,target,*pos,velocity,current);
+    if(velocity!=0U&&velocity!=1U&&velocity!=0xFFFFU)
+        return fail("C_VELOCITY_GUARD");
+    return fresh();
+}
+static bool cold_cache_write(uint32_t value,int64_t sampled){
+    CanFrame tx={0},rx={0};CanopenSdoResponse reply={0};
+    if(!cold_cache_only||!init_preop_seen||cold_cache_attempted||
+       cold_cache_samples!=5U||!drain()||!fresh()||now()-sampled>20000LL)
+        return fail("C_WRITE_PRECHECK");
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,value,&tx)||
+       tx.id!=canopen_sdo_rx_id(NODE)||tx.dlc!=8U||
+       tx.data[0]!=0x23U||tx.data[1]!=0x7AU||tx.data[2]!=0x60U||
+       tx.data[3]!=0U||tx.data[4]!=(uint8_t)value||tx.data[5]!=(uint8_t)(value>>8)||
+       tx.data[6]!=(uint8_t)(value>>16)||tx.data[7]!=(uint8_t)(value>>24))
+        return fail("C_WRITE_ALLOWLIST");
+    cold_cache_attempted=true;failed_index=0x607AU;
+    printf("D08_C_TX,%03X,%08" PRIX32 "\n",(unsigned)tx.id,value);
+    if(can_backend_send(&bus,&tx)!=CAN_BACKEND_OK)return fail("C_WRITE_TX");
+    int64_t end=now()+50000LL;
+    while(now()<end){
+        CanBackendResult q=receive_frame(&rx);
+        if(q==CAN_BACKEND_WOULD_BLOCK)continue;
+        if(q!=CAN_BACKEND_OK)return fail("C_WRITE_RX");
+        if(rx.id!=canopen_sdo_tx_id(NODE)){
+            if(!observe(&rx))return false;
+            continue;
+        }
+        if(!canopen_sdo_parse_response(NODE,&rx,&reply)||reply.index!=0x607AU||
+           reply.subindex!=0U||reply.type!=CANOPEN_SDO_RESPONSE_WRITE_OK)
+            return reject(&rx,"C_WRITE_ACK");
+        cold_cache_ack=true;
+        return eq(0x607A,0,4,value);
+    }
+    return fail("C_WRITE_TIMEOUT");
+}
+static bool cold_cache_initialize(void){
+    uint32_t positions[5]={0},pos=0;
+    if(!can_backend_valid(&bus))return fail("C_BACKEND");
+    if(!init_wait_preop(5U,1500000LL)||init_gap_min<80000LL||init_gap_max>120000LL||
+       !init_profile(100U,1U)||!init_cold_state(7U)||!init_limits())
+        return fail("C_ENTRY");
+    for(unsigned i=0;i<5U;i++){
+        if(!cold_cache_sample(0U,&positions[i],"BEFORE"))return false;
+        for(unsigned j=0;j<i;j++)
+            if(raw_diff(positions[i],positions[j])>2)
+                return fail("C_STATIONARY_GUARD");
+        if(i<4U&&!wait_idle(100))return false;
+    }
+    /* Take an additional fresh sample immediately before constructing demand.
+     * Never use the last session's encoder count or a user-entered position. */
+    if(!read_slow(0x6064,0,4,&pos))return false;
+    int64_t sampled=now();
+    if(raw_diff(pos,positions[4])>2)return fail("C_POSITION_CHANGED");
+    neutral_value=pos;
+    if(!cold_cache_write(pos,sampled))return false;
+    for(unsigned i=0;i<8U;i++){
+        if(!cold_cache_sample(neutral_value,&pos,"AFTER"))return false;
+        if(raw_diff(pos,neutral_value)>8)return fail("C_POSITION_DIAGNOSTIC");
+        if(!wait_idle(250))return false;
+    }
+    if(!init_profile(100U,1U)||!init_cold_state_cache(7U,neutral_value)||
+       !init_limits()||!read_slow(0x607A,0,4,&cache)||
+       !read_slow(0x6064,0,4,&actual))return false;
+    return (cache==neutral_value&&raw_diff(actual,neutral_value)<=8&&fresh())||
+        fail("C_FINAL");
+}
 static bool benchmark(void){
     if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
@@ -647,7 +731,7 @@ static void stats(const char *label,const int64_t *a,unsigned n){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -656,8 +740,21 @@ void app_main(void){
     if(c=='s'){d2d_simulate();return;}
     if(c=='h'){d2d_simulate_heartbeat();return;}
     if(c=='m'){d2d_run(8);return;}
-    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i')return;
+    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i'&&c!='c')return;
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
+    if(c=='c'){
+        printf("D08-C: one neutral-cache SDO write from fresh actual position, exact PRE-OP D08-I state only. No movement intended; unexpected torque/motion possible. Only secured unloaded actuator, no attached arm/load, clear exclusion area and locally accessible independent motor power cutoff. Operator remains at cutoff; disconnect immediately on unexpected motion. No enable, heartbeat TX, NMT, RPDO, SYNC or save. Enter C only if these conditions are verified; otherwise cancel.\n");
+        fflush(stdout);
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n')continue;if(ch!='C'){printf("D08_C_CANCELLED\n");return;}break;}
+        init_only=true;cold_cache_only=true;init_preop_requested=true;init_fast_hb=true;
+        can_twai_init(&bus);
+        bool ok=cold_cache_initialize();
+        can_twai_print_status();
+        printf("D08_C_END,%s,attempted=%u,ack=%u,samples=%u,initialized=%08" PRIX32 ",last_cache=%08" PRIX32 ",last_actual=%08" PRIX32 ",last_index=%04X,reason=%s\n",
+            ok?"COMPLETE_REGISTER_ONLY":"STOPPED",(unsigned)cold_cache_attempted,(unsigned)cold_cache_ack,
+            cold_cache_samples,neutral_value,cache,actual,(unsigned)failed_index,reason);
+        printf("No motion authorization, no automatic retry/recovery. Cache may be changed on failure. Actual mode and physical motion limits not qualified. Do not start streaming.\n");return;
+    }
     if(c=='i'){
         printf("D08-I: configuration ONLY. Three volatile writes after verified PRE-OP. No target/controlword/enable, heartbeat TX, NMT START, RPDO, SYNC or save. Independent physical torque inhibition, rated supply, secured unloaded fixture, independent stop/brake and isolated controller required. If any prerequisite is unverified cancel. Enter I only if independently verified.\n");
         fflush(stdout);
