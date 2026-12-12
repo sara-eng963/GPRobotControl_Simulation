@@ -753,9 +753,9 @@ static D2dBusInfo u_bus;
 /* D08-W: separate low-speed mode3 bench experiment, not a production
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
-static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop;
+static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
 #define W_MANUAL_RPM 100
-#define W_MANUAL_MS 5000U
+#define W_MANUAL_MS 10000U
 static bool w_stop(void){return __atomic_load_n(&w_stop_requested,__ATOMIC_ACQUIRE);}
 static void w_console_stop(void *arg){
     (void)arg;
@@ -1337,23 +1337,24 @@ static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duratio
     w_end=now()+(int64_t)duration_ms*1000LL+120000LL;
     if(!w_command(cw,target))return false;
     int64_t start=now(),end=start+(int64_t)duration_ms*1000LL;
-    unsigned consecutive=0;bool attained=false;
+    unsigned consecutive=0;bool attained=false,key_stop=false;
     /* Initial settle is bounded; command and all subsequent samples remain
      * in one absolute segment budget. No serial output while energized. */
     if(!u_wait(start+30000LL))return false;
     while(now()+85000LL<end){
-        if(w_manual&&target!=0&&w_stop())break;
+        if(w_manual&&target!=0&&w_stop()){key_stop=true;break;}
         bool zero=false,reached=false;
         if(!w_sample(&zero,&reached))return false;
         if(target==0)consecutive=zero?consecutive+1U:0U;
         else if(reached)attained=true;
-        if(w_manual&&target!=0&&w_stop())break;
+        if(w_manual&&target!=0&&w_stop()){key_stop=true;break;}
         int64_t next=now()+(w_manual?25000LL:10000LL);
         if(next<end&&!u_wait(next))return false;
     }
     if(target==0&&consecutive<3U)return fail("W_ZERO_NOT_CONFIRMED");
     if(w_manual&&target!=0){
-        w_timeout_stop=!w_stop();
+        w_manual_early_stop=key_stop;
+        w_timeout_stop=!key_stop;
         /* A user stop before reaching speed is a normal stop request,
          * not evidence of achieved speed. Always continue to zero demand. */
         return true;
@@ -1430,8 +1431,9 @@ static void w_test(void){
         w_stationary_vel[0],w_stationary_vel[1],w_stationary_vel[2],
         w_stationary_pos[0],w_stationary_pos[1],w_stationary_pos[2]);
     printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
-    printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u\n",
-        (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop);
+    printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u,early_stop=%u,max_ms=%u\n",
+        (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop,
+        (unsigned)w_manual_early_stop,(unsigned)W_MANUAL_MS);
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -1463,7 +1465,7 @@ void app_main(void){
     if(c=='m'){d2d_run(8);return;}
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 5 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
