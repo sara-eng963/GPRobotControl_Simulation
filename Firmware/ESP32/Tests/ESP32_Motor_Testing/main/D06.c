@@ -70,6 +70,8 @@ static bool fault_latched;
 static int32_t baseline;
 static int64_t last_heartbeat;
 static bool heartbeat_seen;
+static bool calibration_read_only;
+static uint8_t calibration_state;
 static int32_t command_target[3], feedback_target[3]; /* reference, +, - */
 static struct { int32_t target, expected, start, actual; int64_t peak_error;
     unsigned settled; bool ok; } moves[8];
@@ -131,7 +133,11 @@ static bool valid_profile(void) {
 static bool heartbeat_frame(const CanFrame *f) {
     if (f->id!=canopen_heartbeat_id(p.node)) return true;
     record("HEARTBEAT",f);
-    if (f->dlc!=1 || f->data[0]!=5U) return false; /* approved operational state */
+    if(calibration_read_only){
+        if(f->dlc!=1 || (f->data[0]!=4U&&f->data[0]!=0x7FU&&f->data[0]!=5U))return false;
+        if(calibration_state&&calibration_state!=f->data[0])return false;
+        calibration_state=f->data[0];
+    }else if (f->dlc!=1 || f->data[0]!=5U) return false; /* approved operational state */
     heartbeat_seen=true; last_heartbeat=esp_timer_get_time(); return true;
 }
 static bool heartbeat_fresh(void) {
@@ -140,7 +146,8 @@ static bool heartbeat_fresh(void) {
 /* Reject orphan replies before a request. No retries after ambiguity. */
 static bool exchange(CanFrame *tx, uint16_t index, bool write, uint8_t width, uint32_t *value) {
     CanFrame rx={0}; CanopenSdoResponse r={0};
-    if (!communication_ok) return false;
+    if (!communication_ok || (calibration_read_only && (write || tx->id!=canopen_sdo_rx_id(TEST_NODE) ||
+        tx->dlc!=8U || tx->data[0]!=0x40U))) return false;
     int64_t deadline=esp_timer_get_time()+10000;
     for (;;) {
         CanBackendResult rc=can_backend_receive(&bus,&rx);
@@ -167,7 +174,8 @@ static bool exchange(CanFrame *tx, uint16_t index, bool write, uint8_t width, ui
     }
 fail:
     communication_ok=false; fault_latched=true;
-    printf("D06 TRANSPORT FAULT: use independent stop NOW; command effect unknown.\n");
+    if(calibration_read_only)printf("D06 CALIBRATION READ FAILED; no writes sent. Maintain physical inhibition.\n");
+    else printf("D06 TRANSPORT FAULT: use independent stop NOW; command effect unknown.\n");
     return false;
 }
 static bool read_object(uint16_t index,uint8_t width,uint32_t *value) {
@@ -291,12 +299,97 @@ static bool move(unsigned i) {
     return ok;
 }
 
+/* Read-only stationary reference capture. Never moves the actuator.
+ * Repeat at independently established, externally measured reference poses
+ * only under an approved physical positioning procedure. No brake release
+ * or repositioning is authorized by this test. */
+static void calibration_capture(void){
+    const unsigned count=16U;
+    struct RefSample {int32_t pos;uint32_t velocity,cw,sw,alarm;} samples[16]={0};
+    uint32_t id=0,num=0,den=0,mode=0,target=0,cw=0,sw=0,alarm=0;
+    unsigned n=0;
+    bool ok=false;
+    calibration_read_only=true;
+    p.node=TEST_NODE;
+    can_twai_init(&bus);
+    if(!can_backend_valid(&bus))goto done;
+    /* Wait for a selected-node heartbeat without sending any application frame. */
+    int64_t end=esp_timer_get_time()+3500000;
+    while(esp_timer_get_time()<end&&!heartbeat_seen){
+        CanFrame f={0};CanBackendResult rc=can_backend_receive(&bus,&f);
+        if(rc==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(rc!=CAN_BACKEND_OK||f.id==canopen_sdo_tx_id(p.node)||!heartbeat_frame(&f))goto done;
+    }
+    if(!heartbeat_seen||!read_object(0x2615,2,&id)||id!=TEST_NODE||
+       !read_object(0x6040,2,&cw)||!read_object(0x6041,2,&sw)||
+       !read_object(0x260E,2,&alarm)||!read_object(0x6060,1,&mode)||
+       !read_object(0x260A,2,&num)||!read_object(0x260B,2,&den)||
+       !read_object(0x607A,4,&target))goto done;
+    if(!num||!den)goto done;
+    /* Only previously observed inhibited raw baselines. These do not prove
+     * actual torque inhibition; the independent physical condition is mandatory. */
+    if(!((cw==0U||cw==2U)&&(sw==0x0414U||sw==0x0434U))||
+       (calibration_state==4U?alarm!=0x20U:alarm!=0U))goto done;
+    for(unsigned i=0;i<count;i++){
+        uint32_t raw=0;
+        struct RefSample *s=&samples[n];
+        if(!read_object(0x6064,4,&raw)||
+           !read_object(0x606C,2,&s->velocity)||
+           !read_object(0x6040,2,&s->cw)||
+           !read_object(0x6041,2,&s->sw)||
+           !read_object(0x260E,2,&s->alarm))goto done;
+        memcpy(&s->pos,&raw,sizeof raw);
+        ++n;
+        if(s->cw!=cw||s->sw!=sw||s->alarm!=alarm)goto done;
+        /* Drain incoming traffic during the short intersample interval. */
+        end=esp_timer_get_time()+40000;
+        while(esp_timer_get_time()<end){
+            CanFrame f={0};CanBackendResult rc=can_backend_receive(&bus,&f);
+            if(rc==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+            if(rc!=CAN_BACKEND_OK||f.id==canopen_sdo_tx_id(p.node)||!heartbeat_frame(&f))goto done;
+        }
+    }
+    ok=!trace_overflow;
+done:
+    printf("D06_REFERENCE_CONFIG,joint=%u,node=%u,state=%02X,gear_num=%" PRIu32 ",gear_den=%" PRIu32 ",requested_mode=%" PRIu32 ",cache_raw=%08" PRIX32 "\n",
+        (unsigned)TEST_JOINT,(unsigned)TEST_NODE,(unsigned)calibration_state,num,den,mode,target);
+    printf("CAL_SAMPLE,index,position_signed,velocity_raw,cw,sw,alarm\n");
+    int32_t low=0,high=0;int64_t sum=0;
+    for(unsigned i=0;i<n;i++){
+        struct RefSample *s=&samples[i];
+        if(!i||s->pos<low)low=s->pos;
+        if(!i||s->pos>high)high=s->pos;
+        sum+=s->pos;
+        printf("CAL_SAMPLE,%u,%" PRId32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 "\n",i+1,s->pos,s->velocity,s->cw,s->sw,s->alarm);
+    }
+    if(can_backend_valid(&bus))can_twai_print_status();
+    printf("D06_REFERENCE,%s,samples=%u,mean_raw=%.3f,span_counts=%" PRId64 ",trace_overflow=%u\n",
+        ok?"CAPTURE_COMPLETE_REVIEW_REQUIRED":"STOPPED",n,n?(double)sum/n:0.0,(int64_t)high-low,(unsigned)trace_overflow);
+    printf("No angle or command scaling certified. Record independently measured output angle and measurement uncertainty with this log. No writes, no heartbeat TX, no movement authorized.\n");
+    if(!ok)dump();
+}
+static int d06_choice(void){
+    unsigned count=0;int first=0;fflush(stdout);
+    for(;;){
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){if(!count)continue;return count==1U?first:0;}
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
+
 void app_main(void) {
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D06: BOUNDED POSITION MOVES =====\n");
     unsigned joint=TEST_JOINT;
     printf("Physical joint J%u, selected node %u\n",joint,(unsigned)TEST_NODE);
     if(joint<1U||joint>6U){printf("D06 BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
+    printf("c = stationary read-only reference capture; m = reviewed physical motion profile.\n");
+    printf("For c: correct rated supply, independently verified physical torque inhibition, secured unloaded fixture, no other controller. No repositioning or brake release authorized.\n");
+    int choice=d06_choice();
+    if(choice=='c'){calibration_capture();return;}
+    if(choice!='m'){printf("D06 CANCELLED\n");return;}
     p=lab_profiles[joint-1U];
     if (!valid_profile() || !calculate_targets()) {
         printf("D06 BLOCKED: review 2A profile and selected TEST_NODE; no CAN initialized or commands sent.\n"); return;
