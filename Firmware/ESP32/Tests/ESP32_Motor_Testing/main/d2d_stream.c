@@ -43,8 +43,81 @@ static int32_t previous_expected[D2D_MAX_NODES];
 static int64_t peak_error[D2D_MAX_NODES];
 static uint32_t bin_width;
 static bool stop_sent,disable_verified,sdo_ambiguous;
+
+/* Deterministic scheduler test transport. No TWAI init or hardware send.
+ * The actual run_cycles() logic below is exercised; virtual times are
+ * inputs, not measured latency. All production lab profiles stay locked. */
+typedef enum { SIM_OK, SIM_MISSING, SIM_DUPLICATE, SIM_BAD_STATUS,
+    SIM_TX_FAIL, SIM_LATE, SIM_FOREIGN_SYNC, SIM_BUS_ERROR, SIM_STALE_HB } SimCase;
+static bool sim_active;
+static SimCase sim_case;
+static int64_t sim_us;
+static unsigned sim_tx_mask,sim_rx_mask,sim_syncs,sim_bad_sync,sim_rpdo;
+static D2dBusInfo sim_bus;
+static D2dRx sim_queue[16];
+static unsigned sim_n;
+static bool sim_enqueue(const CanFrame *f,int64_t t){
+    if(sim_n>=sizeof sim_queue/sizeof sim_queue[0])return false;
+    unsigned j=sim_n++;
+    while(j&&sim_queue[j-1].us>t){sim_queue[j]=sim_queue[j-1];--j;}
+    sim_queue[j]=(D2dRx){.us=t,.frame=*f};
+    return true;
+}
+static bool scheduler_pop(D2dRx *r){
+    if(!sim_active)return d2d_pop(r);
+    if(!sim_n||sim_queue[0].us>sim_us)return false;
+    *r=sim_queue[0];--sim_n;
+    memmove(sim_queue,sim_queue+1,sim_n*sizeof sim_queue[0]);
+    if(r->frame.id>=0x481U&&r->frame.id<=0x486U)
+        sim_rx_mask|=1U<<(r->frame.id-0x481U);
+    return true;
+}
+static bool scheduler_wait(int64_t deadline){
+    if(!sim_active)return d2d_wait(deadline);
+    if(sim_us>=deadline)return false;
+    sim_us=sim_n&&sim_queue[0].us<deadline?sim_queue[0].us:deadline;
+    return sim_us<deadline;
+}
+static bool scheduler_info(D2dBusInfo *out){
+    if(!sim_active)return d2d_info(out);
+    *out=sim_bus;return true;
+}
+static bool scheduler_ok(void){
+    return sim_active?sim_bus.drops==0U:d2d_transport_ok();
+}
+static bool scheduler_send(const CanFrame *f,int64_t deadline,int64_t *done){
+    if(!sim_active)return d2d_send(f,deadline,done);
+    if(sim_us+120>=deadline)return false;
+    if(f->id==0x80U&&f->dlc==0U){
+        unsigned mask=(1U<<p.count)-1U;
+        if(sim_tx_mask!=mask||sim_rx_mask!=mask){++sim_bad_sync;return false;}
+        ++sim_syncs;sim_tx_mask=sim_rx_mask=0;
+        sim_us+=60;*done=sim_us;return true;
+    }
+    if(f->id<0x501U||f->id>=0x501U+p.count||f->dlc!=4U)return false;
+    unsigned id=f->id-0x500U;
+    if(sim_case==SIM_TX_FAIL&&id==3U)return false;
+    int32_t target_pos=0;
+    if(!avatar_m_parse_rpdo4((uint8_t)id,f,&target_pos)||target_pos!=1000)return false;
+    ++sim_rpdo;sim_tx_mask|=1U<<(id-1U);
+    sim_us+=120;*done=sim_us;
+    if(sim_case==SIM_MISSING&&id==3U)return true;
+    CanFrame feedback={0};
+    uint16_t status=(sim_case==SIM_BAD_STATUS&&id==3U)?0x043FU:0x0437U;
+    if(!avatar_m_build_tpdo4((uint8_t)id,1000,status,&feedback))return false;
+    int64_t arrival=sim_case==SIM_LATE&&id==3U?deadline+10:sim_us+100;
+    if(!sim_enqueue(&feedback,arrival))return false;
+    if(sim_case==SIM_DUPLICATE&&id==3U&&!sim_enqueue(&feedback,arrival+1))return false;
+    if(sim_case==SIM_FOREIGN_SYNC&&id==3U){
+        CanFrame foreign={0};avatar_m_build_sync(&foreign);
+        if(!sim_enqueue(&foreign,arrival+1))return false;
+    }
+    if(sim_case==SIM_BUS_ERROR&&id==3U)sim_bus.errors=1U;
+    return true;
+}
+
 static bool error(const char *why){if(!failed)reason=why;failed=true;return false;}
-static int64_t now(void){return esp_timer_get_time();}
+static int64_t now(void){return sim_active?sim_us:esp_timer_get_time();}
 static int64_t absdiff(int32_t a,int32_t b){return llabs((long long)a-b);}
 static void stat(Stat *s,int64_t v){if(v<0)v=0;if(!s->n||v<s->min)s->min=v;if(!s->n||v>s->max)s->max=v;s->n++;s->sum+=v;uint64_t b=(uint64_t)v/bin_width;if(b>=HIST)b=HIST-1;s->bin[b]++;}
 static void stats(const char *label,unsigned id,const Stat *s){if(!s->n)return;uint32_t n=0,q50=(s->n+1)/2,q99=(s->n*99+99)/100;unsigned b50=0,b99=0;bool found=false;for(unsigned b=0;b<HIST;b++){n+=s->bin[b];if(!found&&n>=q50){b50=b;found=true;}if(n>=q99){b99=b;break;}}printf("STAT,%s,%u,%u,%" PRId64 ",%.2f,%u,%u,%" PRId64 "\n",label,id,(unsigned)s->n,s->min,(double)s->sum/s->n,(unsigned)((b50+1)*bin_width),(unsigned)((b99+1)*bin_width),s->max);}
@@ -80,8 +153,8 @@ static bool arm(void){
     printf("Type r then Enter only after independent stop and approved fixture/limits are verified.\n");
     return test_confirm_run();
 }
-static bool transport(void){return d2d_transport_ok()||error("transport_failure");}
-static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!d2d_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
+static bool transport(void){return scheduler_ok()||error("transport_failure");}
+static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!scheduler_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
 static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f,r->us);if(trace_overflow&&!cleanup)return false;for(unsigned i=0;i<p.count;i++){
     const D2dMotor *m=&p.motor[i];if(f->id==canopen_rpdo4_id(m->id)||f->id==canopen_sdo_rx_id(m->id))return error("foreign_controller_command");
     if(f->id==canopen_heartbeat_id(m->id)){if(f->dlc!=1||f->data[0]!=5)return error("heartbeat_state");hb[i]=r->us;return true;}
@@ -89,8 +162,8 @@ static bool observe(const D2dRx *r){const CanFrame *f=&r->frame;record(KIND_RX,f
     if(f->id==canopen_tpdo4_id(m->id)){AvatarMFeedback v;if(f->dlc!=6||!avatar_m_parse_tpdo4(m->id,f,&v))return error("malformed_tpdo");if((v.statusword&FAULT)||!in_range(v.actual_position,m->lower_feedback,m->upper_feedback))return error("feedback_fault_or_limit");if(streaming){if((v.statusword&m->run_mask)!=m->run_status||!staged[i]||seen[i]||r->us<rpdo_done[i])return error("unmatched_tpdo");int64_t e=absdiff(v.actual_position,previous_expected[i]);if(e>peak_error[i])peak_error[i]=e;if(e>m->tracking_tolerance_raw||((!p.motion||cycle<=p.hold_cycles||cycle>p.hold_cycles+p.move_cycles+2)&&absdiff(v.actual_position,m->reference_feedback)>m->neutral_tolerance_raw))return error("tracking_limit");seen[i]=true;stat(&feedback_stat[i],r->us-rpdo_done[i]);}fb[i]=v;fb_us[i]=r->us;return true;}
     }if(f->id==0x80)return error("foreign_sync");other_frames++;return true;}
 static bool fresh(int64_t t,bool check_fb){for(unsigned i=0;i<p.count;i++){if(!hb[i]||t-hb[i]>p.motor[i].heartbeat_timeout_us)return error("heartbeat_timeout");if(check_fb&&(!fb_us[i]||t-fb_us[i]>p.feedback_timeout_us))return error("feedback_timeout");}return true;}
-static bool drain(void){D2dRx r;unsigned n=0;while(d2d_pop(&r)){if(++n>128)return error("rx_backlog");if(!observe(&r)&&!cleanup)return false;for(unsigned i=0;i<p.count;i++)if(r.frame.id==canopen_sdo_tx_id(p.motor[i].id))return error("orphan_sdo");}return transport();}
-static bool sdo_inner(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){CanFrame f;D2dRx r;CanopenSdoResponse q={0};uint8_t id=p.motor[i].id;int64_t t=0,deadline=now()+SDO_US;if(deadline>limit)deadline=limit;if(!drain()||now()>=deadline)return false;if(write){if(idx!=0x6040||width!=2||!canopen_sdo_build_write_u16(id,idx,sub,(uint16_t)*value,&f))return error("write_not_allowed");}else if(!canopen_sdo_build_read(id,idx,sub,&f))return false;if(!send(&f,deadline,&t))return false;do{while(d2d_pop(&r)){bool observed=observe(&r);if(!observed&&!cleanup)return false;if(r.frame.id!=canopen_sdo_tx_id(id)){for(unsigned j=0;j<p.count;j++)if(r.frame.id==canopen_sdo_tx_id(p.motor[j].id))return error("unexpected_sdo");continue;}if(r.us<t||now()>=deadline||!canopen_sdo_parse_response(id,&r.frame,&q)||q.index!=idx||q.subindex!=sub)return error("sdo_mismatch");if(write)return q.type==CANOPEN_SDO_RESPONSE_WRITE_OK||error("sdo_write_abort");if(q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)return error("sdo_read_abort_or_width");*value=q.value;return true;}}while(d2d_wait(deadline));return error("sdo_timeout");}
+static bool drain(void){D2dRx r;unsigned n=0;while(scheduler_pop(&r)){if(++n>128)return error("rx_backlog");if(!observe(&r)&&!cleanup)return false;for(unsigned i=0;i<p.count;i++)if(r.frame.id==canopen_sdo_tx_id(p.motor[i].id))return error("orphan_sdo");}return transport();}
+static bool sdo_inner(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){CanFrame f;D2dRx r;CanopenSdoResponse q={0};uint8_t id=p.motor[i].id;int64_t t=0,deadline=now()+SDO_US;if(deadline>limit)deadline=limit;if(!drain()||now()>=deadline)return false;if(write){if(idx!=0x6040||width!=2||!canopen_sdo_build_write_u16(id,idx,sub,(uint16_t)*value,&f))return error("write_not_allowed");}else if(!canopen_sdo_build_read(id,idx,sub,&f))return false;if(!send(&f,deadline,&t))return false;do{while(scheduler_pop(&r)){bool observed=observe(&r);if(!observed&&!cleanup)return false;if(r.frame.id!=canopen_sdo_tx_id(id)){for(unsigned j=0;j<p.count;j++)if(r.frame.id==canopen_sdo_tx_id(p.motor[j].id))return error("unexpected_sdo");continue;}if(r.us<t||now()>=deadline||!canopen_sdo_parse_response(id,&r.frame,&q)||q.index!=idx||q.subindex!=sub)return error("sdo_mismatch");if(write)return q.type==CANOPEN_SDO_RESPONSE_WRITE_OK||error("sdo_write_abort");if(q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)return error("sdo_read_abort_or_width");*value=q.value;return true;}}while(scheduler_wait(deadline));return error("sdo_timeout");}
 static bool sdo(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool write,int64_t limit){bool ok=sdo_inner(i,idx,sub,width,value,write,limit);if(!ok)sdo_ambiguous=true;return ok;}
 static bool expect(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected,uint32_t mask,int64_t end){uint32_t v=0;if(!sdo(i,idx,sub,width,&v,false,end))return false;return ((v&mask)==expected)||error("precheck_or_status_mismatch");}
 #define EX(idx,sub,w,val) expect(i,idx,sub,w,(uint32_t)(val),UINT32_MAX,end)
@@ -104,15 +177,15 @@ static bool precheck(unsigned i){D2dMotor *m=&p.motor[i];int64_t end=now()+20000
     return true;
 }
 #undef EX
-static bool await_hb(void){int64_t end=now()+5000000;do{if(!drain())return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!hb[i]||now()-hb[i]>p.motor[i].heartbeat_timeout_us)all=false;if(all)return true;}while(d2d_wait(end));return error("initial_heartbeat_timeout");}
+static bool await_hb(void){int64_t end=now()+5000000;do{if(!drain())return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!hb[i]||now()-hb[i]>p.motor[i].heartbeat_timeout_us)all=false;if(all)return true;}while(scheduler_wait(end));return error("initial_heartbeat_timeout");}
 static bool sample_neutral(unsigned i,int64_t end){uint32_t v=0;int32_t pos;if(!sdo(i,0x6064,0,4,&v,false,end))return false;memcpy(&pos,&v,4);return (absdiff(pos,p.motor[i].reference_feedback)<=p.motor[i].neutral_tolerance_raw&&in_range(pos,p.motor[i].lower_feedback,p.motor[i].upper_feedback))||error("enable_displacement");}
-static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,bool enabling){for(unsigned k=0;k<n;k++){uint32_t word=s[k].word;if(now()>=end||(!cleanup&&!fresh(now(),false)))return false;control_written=true;if(!sdo(i,0x6040,0,2,&word,true,end))return false;int64_t settle=now()+(int64_t)s[k].settle_ms*1000;if(settle>end)return false;while(now()<settle){if(!drain()&&!cleanup)return false;if(enabling&&!sample_neutral(i,end))return false;if(now()<settle)(void)d2d_wait(settle);if(!transport())return false;}if(!expect(i,0x6041,0,2,s[k].expected,s[k].mask,end))return false;if(enabling&&!sample_neutral(i,end))return false;}return true;}
+static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,bool enabling){for(unsigned k=0;k<n;k++){uint32_t word=s[k].word;if(now()>=end||(!cleanup&&!fresh(now(),false)))return false;control_written=true;if(!sdo(i,0x6040,0,2,&word,true,end))return false;int64_t settle=now()+(int64_t)s[k].settle_ms*1000;if(settle>end)return false;while(now()<settle){if(!drain()&&!cleanup)return false;if(enabling&&!sample_neutral(i,end))return false;if(now()<settle)(void)scheduler_wait(settle);if(!transport())return false;}if(!expect(i,0x6041,0,2,s[k].expected,s[k].mask,end))return false;if(enabling&&!sample_neutral(i,end))return false;}return true;}
 static bool target(unsigned i,unsigned k,int32_t *cmd,int32_t *expected){D2dMotor *m=&p.motor[i];double a=0;if(p.motion&&k>=p.hold_cycles&&k<=p.hold_cycles+p.move_cycles){double x=(double)(k-p.hold_cycles)/p.move_cycles;a=m->amplitude_rad*0.5*(1-cos(2*PI*x));}double c=m->neutral_cmd+m->command_counts_per_rad*a,e=m->reference_feedback+m->feedback_counts_per_rad*a;if(!isfinite(c)||!isfinite(e)||c<INT32_MIN||c>INT32_MAX||e<INT32_MIN||e>INT32_MAX)return false;*cmd=(int32_t)llround(c);*expected=(int32_t)llround(e);return in_range(*cmd,m->lower_cmd,m->upper_cmd)&&in_range(*expected,m->lower_feedback,m->upper_feedback);}
-static bool bus_clean(void){D2dBusInfo b;if(!d2d_info(&b)||b.drops||b.tec||b.rec||b.errors!=before.errors||b.state!=before.state)return error("can_error_counters");return true;}
-static bool run_cycles(void){int64_t release=now()+p.period_us;streaming=true;for(cycle=1;cycle<=p.cycles;cycle++,release+=p.period_us){while(now()<release){if(!drain()||!fresh(now(),cycle>1))return false;if(now()<release)(void)d2d_wait(release);if(!transport())return false;}int64_t actual=now(),end=release+p.period_us;CanFrame marker={0};record(3,&marker,release);record(4,&marker,actual);if(trace_overflow)return false;stat(&release_stat,actual-release);if(last_release)stat(&period_stat,actual-last_release);last_release=actual;if(actual-release>p.release_jitter_us||actual>=end||!fresh(actual,cycle>1)||!bus_clean())return error("release_or_bus_deadline");
+static bool bus_clean(void){D2dBusInfo b;if(!scheduler_info(&b)||b.drops||b.tec||b.rec||b.errors!=before.errors||b.state!=before.state)return error("can_error_counters");return true;}
+static bool run_cycles(void){int64_t release=now()+p.period_us;streaming=true;for(cycle=1;cycle<=p.cycles;cycle++,release+=p.period_us){while(now()<release){if(!drain()||!fresh(now(),cycle>1))return false;if(now()<release)(void)scheduler_wait(release);if(!transport())return false;}int64_t actual=now(),end=release+p.period_us;CanFrame marker={0};record(3,&marker,release);record(4,&marker,actual);if(trace_overflow)return false;stat(&release_stat,actual-release);if(last_release)stat(&period_stat,actual-last_release);last_release=actual;if(actual-release>p.release_jitter_us||actual>=end||!fresh(actual,cycle>1)||!bus_clean())return error("release_or_bus_deadline");
         memset(staged,0,sizeof staged);memset(seen,0,sizeof seen);int32_t next[D2D_MAX_NODES];
         for(unsigned i=0;i<p.count;i++){CanFrame f;int32_t cmd;if(!target(i,cycle-1,&cmd,&next[i])||!avatar_m_build_rpdo4(p.motor[i].id,cmd,&f))return error("target_limit");if(!send(&f,end,&rpdo_done[i]))return false;staged[i]=true;if(!drain())return false;}
-        for(;;){if(!drain()||!fresh(now(),false))return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!seen[i])all=false;if(all)break;if(!d2d_wait(end))return error("missing_tpdo_before_sync");}
+        for(;;){if(!drain()||!fresh(now(),false))return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!seen[i])all=false;if(all)break;if(!scheduler_wait(end))return error("missing_tpdo_before_sync");}
         if(now()>=end||!bus_clean())return error("pre_sync_deadline");
         for(unsigned i=0;i<p.count;i++){
             int64_t a=now()-fb_us[i];
@@ -159,11 +232,11 @@ void d2d_run(unsigned test){
     printf("Count=%u period=%u us cycles=%u motion=%u. No serial output during active cycles.\n",p.count,(unsigned)p.period_us,p.cycles,p.motion);
     if(!arm()){free(trace);printf("CANCELLED\n");return;}
     if(!d2d_bus_init()){free(trace);printf("BLOCKED: TWAI initialization\n");park();return;}
-    if(!d2d_info(&before)||before.tec||before.rec||before.drops){printf("BLOCKED: bus baseline\n");(void)d2d_bus_quiet();free(trace);park();return;}
+    if(!scheduler_info(&before)||before.tec||before.rec||before.drops){printf("BLOCKED: bus baseline\n");(void)d2d_bus_quiet();free(trace);park();return;}
     bool ok=true;
     for(unsigned i=0;i<p.count&&ok;i++)ok=precheck(i);
     if(ok)ok=await_hb()&&bus_clean();
-    if(!ok){error("precheck_failed");(void)d2d_info(&after);(void)d2d_bus_quiet();dump();free(trace);park();return;}
+    if(!ok){error("precheck_failed");(void)scheduler_info(&after);(void)d2d_bus_quiet();dump();free(trace);park();return;}
     /* Enable individually at an externally verified neutral cache. No new
      * motion demands until every motor has passed the enable/status gate. */
     for(unsigned i=0;i<p.count&&ok;i++){D2dMotor *m=&p.motor[i];ok=execute_steps(i,m->enable,m->enable_n,now()+2000000,true);}
@@ -174,15 +247,66 @@ void d2d_run(unsigned test){
     /* A partial group staging is never followed by SYNC. A TX timeout may
      * have left a frame in flight; independent stop is mandatory on fault.
      * Do not attempt SDO recovery when an earlier SDO is ambiguous. */
-    if(control_written&&d2d_transport_ok()&&!sdo_ambiguous){
+    if(control_written&&scheduler_ok()&&!sdo_ambiguous){
         int64_t limit=now()+p.stop_budget_us;bool st=true,dis=true;
-        for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->stop,m->stop_n,limit,false)){st=false;if(sdo_ambiguous||!d2d_transport_ok()||now()>=limit)break;}}
-        if(!sdo_ambiguous&&d2d_transport_ok()){for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->disable,m->disable_n,limit,false)){dis=false;if(sdo_ambiguous||!d2d_transport_ok()||now()>=limit)break;}}}else dis=false;
+        for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->stop,m->stop_n,limit,false)){st=false;if(sdo_ambiguous||!scheduler_ok()||now()>=limit)break;}}
+        if(!sdo_ambiguous&&scheduler_ok()){for(unsigned i=0;i<p.count;i++){D2dMotor *m=&p.motor[i];if(!execute_steps(i,m->disable,m->disable_n,limit,false)){dis=false;if(sdo_ambiguous||!scheduler_ok()||now()>=limit)break;}}}else dis=false;
         stop_sent=st;disable_verified=dis;
     }
     if(!stop_sent||!disable_verified)error("stop_unverified");
-    if(!d2d_info(&after)||after.errors!=before.errors||after.tec||after.rec||after.drops||after.state!=before.state||trace_overflow)error("final_bus_or_trace_error");
+    if(!scheduler_info(&after)||after.errors!=before.errors||after.tec||after.rec||after.drops||after.state!=before.state||trace_overflow)error("final_bus_or_trace_error");
     if(!d2d_bus_quiet())error("twai_disable_failed");
     if(failed)printf("FAULT: USE INDEPENDENT STOP. Confirm safe state and clear staged targets using approved recovery. No restart.\n");
     dump();free(trace);park();
+}
+
+
+/* Only called from D08 s. Never initializes real CAN or calls d2d_run().
+ * Synthetic profile is private to this run and is not motion authorization. */
+void d2d_simulate(void){
+    static const struct {const char *name;SimCase kind;const char *expected;} cases[]={
+        {"six_joint_nominal",SIM_OK,"none"},
+        {"missing_tpdo",SIM_MISSING,"missing_tpdo_before_sync"},
+        {"duplicate_tpdo",SIM_DUPLICATE,"unmatched_tpdo"},
+        {"feedback_fault",SIM_BAD_STATUS,"feedback_fault_or_limit"},
+        {"partial_tx_failure",SIM_TX_FAIL,"tx_failure_or_deadline"},
+        {"late_tpdo",SIM_LATE,"missing_tpdo_before_sync"},
+        {"foreign_sync",SIM_FOREIGN_SYNC,"foreign_sync"},
+        {"bus_error",SIM_BUS_ERROR,"can_error_counters"},
+        {"stale_heartbeat",SIM_STALE_HB,"heartbeat_timeout"}
+    };
+    unsigned passed=0;
+    for(unsigned j=0;j<sizeof cases/sizeof cases[0];j++){
+        sim_active=true;sim_case=cases[j].kind;sim_us=1000000;
+        sim_n=sim_syncs=sim_bad_sync=sim_rpdo=sim_tx_mask=sim_rx_mask=0;
+        memset(&sim_bus,0,sizeof sim_bus);memset(&before,0,sizeof before);
+        memset(&p,0,sizeof p);p.count=6;p.cycles=20;p.period_us=2000;
+        p.release_jitter_us=100;p.feedback_timeout_us=4000;
+        for(unsigned i=0;i<p.count;i++){
+            D2dMotor *m=&p.motor[i];m->id=(uint8_t)(i+1);
+            m->heartbeat_timeout_us=350000;m->run_mask=0xFFFFU;m->run_status=0x0437U;
+            m->neutral_cmd=m->reference_feedback=1000;
+            m->lower_cmd=m->lower_feedback=900;m->upper_cmd=m->upper_feedback=1100;
+            m->neutral_tolerance_raw=m->tracking_tolerance_raw=8;
+            hb[i]=sim_us;fb_us[i]=0;previous_expected[i]=1000;peak_error[i]=0;
+        }
+        if(sim_case==SIM_STALE_HB)hb[2]=sim_us-350001;
+        failed=streaming=trace_overflow=cleanup=false;
+        reason="none";cycle=complete=frames=other_frames=emcy=0;
+        last_release=0;trace=NULL;trace_n=trace_cap=0;bin_width=10;
+        memset(&release_stat,0,sizeof release_stat);memset(&period_stat,0,sizeof period_stat);
+        memset(&cycle_stat,0,sizeof cycle_stat);memset(age_stat,0,sizeof age_stat);
+        memset(feedback_stat,0,sizeof feedback_stat);
+        bool ok=run_cycles();
+        bool nominal=sim_case==SIM_OK;
+        bool pass=nominal?(ok&&!failed&&complete==20U&&sim_syncs==20U&&sim_rpdo==120U&&!sim_bad_sync):
+            (!ok&&failed&&!complete&&!sim_syncs&&!sim_bad_sync&&!strcmp(reason,cases[j].expected));
+        printf("D08_S_CASE,%s,%s,cycles=%u,sync=%u,rpdo=%u,invalid_sync=%u,reason=%s\n",
+               cases[j].name,pass?"PASS":"FAIL",complete,sim_syncs,sim_rpdo,sim_bad_sync,reason);
+        if(pass)++passed;
+        sim_active=false;
+    }
+    printf("D08_S_END,%s,passed=%u,total=%u,physical_can_tx=0\n",
+        passed==sizeof cases/sizeof cases[0]?"PASS":"FAIL",passed,(unsigned)(sizeof cases/sizeof cases[0]));
+    printf("Deterministic virtual-time scheduler evidence only; not physical timing or actuator qualification.\n");
 }
