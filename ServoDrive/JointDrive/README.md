@@ -87,6 +87,19 @@ release blocker. Requested-mode failure has its own BOOT error and cannot be
 converted into a successful mode check. No automatic fallback or motion
 permission is introduced.
 
+### AVATAR statusword discrepancy (F04)
+
+Inhibited J2 tests observed 0000/0414, 0006/0434, 0007/0437,
+000F/0437, 0002/0434 and 0000/0434. The generic CiA-402 decoder is
+unchanged: 0414 and 0434 are unknown and 0437 decodes as operation
+enabled. BOOT rejects ambiguous pre-enable states and rejects an enabled
+indication unless the last acknowledged command was explicitly enable
+operation. A 0007/0437 observation is a fault, not successful commissioning.
+Do not use generic switch-on as a validated AVATAR disable command.
+Register observations do not qualify torque inhibition, braking, physical
+stop, or an alternative AVATAR enable sequence. No powered motion approval
+or vendor-specific state remapping is introduced.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

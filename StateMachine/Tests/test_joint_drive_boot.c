@@ -32,6 +32,8 @@ typedef struct {
     unsigned transactions;
     unsigned commands;
     unsigned controlword_writes;
+    uint16_t premature_enable_controlword;
+    unsigned explicit_enable_writes;
     unsigned neutral_writes,neutral_reads,neutral_failure;
     uint32_t actual_raw[JOINT_DRIVE_AXES],target_raw[JOINT_DRIVE_AXES];
     uint16_t statusword[JOINT_DRIVE_AXES];
@@ -252,7 +254,10 @@ static DriveOperationResult result(void *ctx)
             /* Test-only CiA-402 transitions on actual requested controlword.
              * An invalid order is rejected, never silently enabled. */
             uint16_t *status=&f->statusword[f->operation_axis];
-            if(*status==0x0040U && f->operation_arg==0x0006U) *status=0x0021U;
+            if(f->operation_arg==0x000FU) ++f->explicit_enable_writes;
+            if(f->operation_axis==1U && f->premature_enable_controlword!=0U &&
+               f->operation_arg==f->premature_enable_controlword) *status=0x0437U;
+            else if(*status==0x0040U && f->operation_arg==0x0006U) *status=0x0021U;
             else if(*status==0x0021U && f->operation_arg==0x0007U) *status=0x0023U;
             else if(*status==0x0023U && f->operation_arg==0x000FU) *status=0x0027U;
             else { r.status=DRIVE_OPERATION_ABORT; break; }
@@ -442,6 +447,43 @@ int main(void)
           boot.error==BOOT_ERROR_DRIVE_STATE && boot.failed_axis==3 &&
           fake.controlword_writes==0U && fake.commands==0U,
           "BOOT rejects an already-enabled axis before authorization");
+
+    /* F04: observed raw states are not canonical disabled evidence. */
+    const uint16_t ambiguous_status[]={0x0414U,0x0434U,0xFFFFU,0x0000U};
+    for(unsigned i=0U;i<sizeof ambiguous_status/sizeof ambiguous_status[0];++i){
+        fake_init(&fake);
+        fake.statusword[1]=ambiguous_status[i];
+        state_boot_enter(&boot);
+        CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+              boot.error==BOOT_ERROR_DRIVE_STATE && boot.failed_axis==2 &&
+              !boot.preenable_status_checked && fake.neutral_writes==0U &&
+              fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT refuses ambiguous pre-enable state before authorization");
+    }
+    /* Replay J2's 0007/0437 anomaly and early enable after shutdown.
+     * Axis 1 may already have finished its canonical sequence; axis 2
+     * must not be accepted and no PDO cycle may start. */
+    const uint16_t premature[]={0x0006U,0x0007U};
+    for(unsigned i=0U;i<sizeof premature/sizeof premature[0];++i){
+        fake_init(&fake);
+        fake.premature_enable_controlword=premature[i];
+        state_boot_enter(&boot);
+        now=0U; status=STATE_STEP_RUNNING;
+        while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_RUNNING && boot.phase==BOOT_PHASE_WAIT_AUTHORIZATION,
+              "F04 fixture reaches explicit authorization gate");
+        boot.drive_enable_authorized=true;
+        while(now<2000U && status==STATE_STEP_RUNNING)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_DRIVE_STATE &&
+              boot.failed_axis==2 && fake.explicit_enable_writes==1U &&
+              fake.controlword_writes==4U+i && fake.commands==0U,
+              "BOOT rejects enabled status after a non-enable controlword");
+        CHECK(state_boot_step(&boot,&commissioning,&motion,2001U)==STATE_STEP_FAILED &&
+              fake.commands==0U && fake.explicit_enable_writes==1U,
+              "Unexpected enabled state cannot automatically advance or retry");
+    }
 
     fake_init(&fake);
     state_boot_enter(&boot);

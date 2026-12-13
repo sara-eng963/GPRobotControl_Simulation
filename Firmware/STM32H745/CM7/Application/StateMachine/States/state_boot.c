@@ -703,11 +703,15 @@ StateStepResult state_boot_step(
                                  (int)boot->axis_index + 1);
             const uint16_t drive_state = cia402_get_state(
                 (uint16_t)raw_statusword);
-            if (cia402_is_fault(drive_state) ||
-                cia402_is_quick_stop(drive_state) ||
-                drive_state == CIA402_STATE_OPERATION_ENABLED)
+            /* Noncanonical AVATAR observations (e.g. 0414/0434) are
+             * not independently verified disabled states. Never open the
+             * authorization window for unknown or already enabled states. */
+            if (!boot_disabled_state(drive_state)) {
+                printf("BOOT: pre-enable state rejected axis=%u sw=0x%04X\n",
+                       (unsigned)boot->axis_index + 1U, (unsigned)raw_statusword);
                 return boot_fail(boot, BOOT_ERROR_DRIVE_STATE,
                                  (int)boot->axis_index + 1);
+            }
             boot->axis_index++;
             return STATE_STEP_RUNNING;
         }
@@ -868,10 +872,20 @@ StateStepResult state_boot_step(
 
                 if (drive_state == CIA402_STATE_OPERATION_ENABLED)
                 {
-                    if (boot->drive_enable_attempts == 0U)
+                    /* F04: J2 reported 0437 after 0007. Do not silently
+                     * promote a switch-on command into an enable command,
+                     * or accept an already-enabled drive on restart. */
+                    if (boot->drive_enable_attempts == 0U ||
+                        boot->pending_controlword != CIA402_CONTROLWORD_ENABLE_OPERATION) {
+                        printf("BOOT: unexpected enabled state axis=%u cw=0x%04X sw=0x%04X\n",
+                               (unsigned)boot->axis_index + 1U,
+                               (unsigned)boot->pending_controlword,
+                               (unsigned)raw_statusword);
                         return boot_fail(boot, BOOT_ERROR_DRIVE_STATE, (int)boot->axis_index+1);
+                    }
                     boot->axis_index++;
                     boot->drive_enable_attempts = 0U;
+                    boot->pending_controlword = 0U;
                     return STATE_STEP_RUNNING;
                 }
 
