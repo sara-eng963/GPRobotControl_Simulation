@@ -502,7 +502,7 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_VERIFY_INTERPOLATION_MODE,
+                    BOOT_PHASE_VERIFY_REQUESTED_MODE,
                     now_ms
                 );
 
@@ -552,13 +552,19 @@ StateStepResult state_boot_step(
             return STATE_STEP_RUNNING;
         }
 
+        case BOOT_PHASE_VERIFY_REQUESTED_MODE:
         case BOOT_PHASE_VERIFY_INTERPOLATION_MODE:
         {
+            /* Requested mode is not independent evidence of the active mode. */
+            const bool requested = boot->phase == BOOT_PHASE_VERIFY_REQUESTED_MODE;
+            const BootError error = requested ? BOOT_ERROR_REQUESTED_MODE
+                                              : BOOT_ERROR_MODE_VERIFICATION;
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_CONFIGURE_RPDO4,
+                    requested ? BOOT_PHASE_VERIFY_INTERPOLATION_MODE
+                              : BOOT_PHASE_CONFIGURE_RPDO4,
                     now_ms
                 );
 
@@ -568,11 +574,13 @@ StateStepResult state_boot_step(
             if (!boot->transaction_started)
             {
                 if (!drive_commissioning_port_begin(commissioning,
-                        DRIVE_COMMISSION_READ_MODE_DISPLAY, boot->axis_index, 0U, now_ms))
+                        requested ? DRIVE_COMMISSION_READ_REQUESTED_MODE
+                                  : DRIVE_COMMISSION_READ_MODE_DISPLAY,
+                        boot->axis_index, 0U, now_ms))
                 {
                     return boot_fail(
                         boot,
-                        BOOT_ERROR_MODE_VERIFICATION,
+                        error,
                         (int)boot->axis_index + 1
                     );
                 }
@@ -599,12 +607,16 @@ StateStepResult state_boot_step(
 
             if (
                 sdo == BOOT_SDO_FAILED ||
-                (uint8_t)value != (uint8_t)commissioning->expected_mode_display
+                value != (uint32_t)commissioning->expected_mode_display
             )
             {
+                printf("BOOT: %s verification failed axis=%u value=%lu\n",
+                       requested ? "requested mode" : "active mode display",
+                       (unsigned)boot->axis_index + 1U,
+                       (unsigned long)value);
                 return boot_fail(
                     boot,
-                    BOOT_ERROR_MODE_VERIFICATION,
+                    error,
                     (int)boot->axis_index + 1
                 );
             }

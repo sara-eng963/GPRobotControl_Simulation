@@ -40,7 +40,8 @@ typedef enum {
     DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS,
     DRIVE_COMMISSION_READ_STARTUP_CHECK, /* argument: profile check index */
     DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET, /* argument: raw 6064 snapshot */
-    DRIVE_COMMISSION_READ_TARGET_POSITION
+    DRIVE_COMMISSION_READ_TARGET_POSITION,
+    DRIVE_COMMISSION_READ_REQUESTED_MODE
 } DriveCommissionOperation;
 
 typedef enum {
@@ -80,7 +81,7 @@ typedef struct {
     uint32_t expected_vendor_id;
     uint32_t expected_product_code;
     uint32_t expected_heartbeat_consumer;
-    uint8_t expected_mode_display;
+    uint8_t expected_mode_display; /* expected value for both requested and active mode */
     uint16_t required_heartbeat_period_ms;
     uint8_t startup_check_count;
     bool (*startup_requirement)(void *context, size_t axis, unsigned check,

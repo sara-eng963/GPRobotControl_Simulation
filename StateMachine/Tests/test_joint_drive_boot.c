@@ -23,6 +23,8 @@ typedef struct {
     unsigned rpdo4_writes;
     uint16_t heartbeat_period[JOINT_DRIVE_AXES];
     uint8_t rpdo4_type[JOINT_DRIVE_AXES];
+    unsigned requested_mode_case, requested_mode_reads;
+    uint8_t requested_mode[JOINT_DRIVE_AXES];
     unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
     bool faulted_statusword;
     bool feedback_valid;
@@ -166,6 +168,12 @@ static DriveOperationResult result(void *ctx)
         r.abort_code=0x06020000U;
         return r;
     }
+    if(f->operation==DRIVE_COMMISSION_READ_REQUESTED_MODE && f->operation_axis==1U &&
+       (f->requested_mode_case==1U || f->requested_mode_case==4U || f->requested_mode_case==5U)) {
+        r.status=f->requested_mode_case==1U ? DRIVE_OPERATION_TIMEOUT :
+                 f->requested_mode_case==4U ? DRIVE_OPERATION_ABORT : DRIVE_OPERATION_TRANSPORT_ERROR;
+        return r;
+    }
     if(f->operation==DRIVE_COMMISSION_READ_MODE_DISPLAY && f->operation_axis==1U && f->mode_display_case==1U){
         r.status=DRIVE_OPERATION_TIMEOUT;
         return r;
@@ -195,6 +203,7 @@ static DriveOperationResult result(void *ctx)
             /* Deliberate mock side effect: verify final configuration after mode
              * selection even if a future firmware changes its PDO defaults. */
             f->rpdo4_type[f->operation_axis]=255U;
+            f->requested_mode[f->operation_axis]=7U;
             r.is_write_ok=true;
             break;
         case DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS:
@@ -224,6 +233,13 @@ static DriveOperationResult result(void *ctx)
             }
             break;
         }
+        case DRIVE_COMMISSION_READ_REQUESTED_MODE:
+            ++f->requested_mode_reads;
+            r.is_read=true;
+            r.data_size=(f->operation_axis==1U && f->requested_mode_case==3U)?2U:1U;
+            r.value=(f->operation_axis==1U && f->requested_mode_case==2U)?1U:
+                f->requested_mode[f->operation_axis];
+            break;
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
             r.is_read=true; r.data_size=(f->operation_axis==1U && f->mode_display_case==3U)?2U:1U;
             r.value=(f->operation_axis==1U && f->mode_display_case==2U)?1U:7U;
@@ -371,6 +387,8 @@ int main(void)
     CHECK(fake.rpdo4_writes==JOINT_DRIVE_AXES &&
           fake.startup_reads==JOINT_DRIVE_AXES*AVATAR_M_STARTUP_CHECK_COUNT,
           "BOOT configures all RPDO4 types and verifies all startup checks");
+    CHECK(fake.requested_mode_reads==JOINT_DRIVE_AXES,
+          "BOOT independently reads back every requested mode");
     CHECK(fake.transactions>=50U,
           "BOOT performs per-drive identities, heartbeat and mode transactions");
 
@@ -458,6 +476,16 @@ int main(void)
         }
     }
 
+    for(unsigned c=1U;c<=5U;++c){
+        fake_init(&fake);
+        fake.requested_mode_case=c;
+        state_boot_enter(&boot);
+        CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+              boot.error==BOOT_ERROR_REQUESTED_MODE && boot.failed_axis==2 &&
+              !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT rejects requested-mode timeout/mismatch/width/abort/transport failure");
+    }
+
     /* Hardware audit F11: node 2 mode-display failure must stop commissioning
      * before any NMT Start, enable controlword or target cycle. */
     const char *mode_cases[]={"6061 timeout","6061 wrong mode","6061 wrong width"};
@@ -467,6 +495,7 @@ int main(void)
         state_boot_enter(&boot);
         bool rejected=simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
             boot.error==BOOT_ERROR_MODE_VERIFICATION && boot.failed_axis==2 &&
+            fake.requested_mode_reads==JOINT_DRIVE_AXES &&
             !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U;
         printf("MODE_AUDIT,%s,axis=%d,error=%d,controlwords=%u,targets=%u\n",
                mode_cases[c-1],boot.failed_axis,(int)boot.error,fake.controlword_writes,fake.commands);

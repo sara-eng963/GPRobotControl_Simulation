@@ -75,6 +75,18 @@ implicitly; reject missing responses, wrong widths and mismatched values. This
 implements the configuration contract, not the physical proof of mode 7 or SYNC
 latching. Existing operator authorization remains mandatory before drive enable.
 
+### AVATAR mode evidence (F11)
+
+BOOT separately verifies the one-byte requested-mode readback (6060) and
+active-mode display (6061). D04J demonstrated the former on J2 but no reply
+for the latter. A missing response is not proof that an object is unsupported.
+D08-AS/AT verify inhibited cache staging and SYNC behavior, not powered mode
+execution. No alternative active-mode acceptance mechanism is yet qualified;
+6061 timeout or any other failed active-mode verification remains a motion
+release blocker. Requested-mode failure has its own BOOT error and cannot be
+converted into a successful mode check. No automatic fallback or motion
+permission is introduced.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,
