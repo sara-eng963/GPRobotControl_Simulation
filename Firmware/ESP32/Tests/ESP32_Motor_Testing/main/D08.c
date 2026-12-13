@@ -1544,7 +1544,8 @@ static bool w_live_segment(void){
                     requested=0;
                     /* Require 0.5s confirmed acquisition plus another 5s
                      * continuously in tolerance. A transient resets the dwell. */
-                    if(stable_since&&t-stable_since>=5500000LL&&now()<run_end){
+                    if(stable_since&&t-stable_since>=5500000LL&&
+                       t-w_live_trace[j].settled_us>=5000000LL&&now()<run_end){
                         if(w_live_steps==4U){w_auto_complete=true;break;}
                         if(w_live_steps>4U)return fail("WL_AUTO_SEQUENCE");
                         requested=auto_targets[w_live_steps];
