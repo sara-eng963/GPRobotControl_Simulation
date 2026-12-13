@@ -776,6 +776,10 @@ static uint32_t g_cw,g_sw,g_alarm,g_vel,g_pos,g_target;
 static uint32_t g_anchor;
 static struct {int64_t us;uint32_t cw,sw,alarm,vel,pos,target;unsigned state;} g_log[160];
 static unsigned k_groups,k_reads;
+static bool ka_phase_probe;
+static int64_t ka_pdo_time,ka_pdo_prev;
+static unsigned ka_attempts,ka_pdo_count;
+static int64_t ka_period,ka_release_late_max,ka_release_late_min=INT64_MAX;
 static int64_t k_max_sdo_us,k_max_group_us;
 static uint16_t k_sdo_index;
 static int64_t k_sdo_start,k_sdo_reply;
@@ -928,6 +932,7 @@ static bool u_observe(const D2dRx *r){
     }
     if(op&&f->id==0x380U+NODE&&f->dlc==8U){
         if(early)++u_early_pdo3;
+        if(ka_phase_probe){ka_pdo_prev=ka_pdo_time;ka_pdo_time=r->us;++ka_pdo_count;}
         uint32_t v=u_le32(&f->data[4]);
         if(w_live){
             /* J2 physical W result: signed32 whole RPM, not SDO tenths. */
@@ -1971,6 +1976,75 @@ static void k_startup_probe(void){
     putchar('\n');
     printf("Passive startup observer only; no application TX or motion authorization.\n");
 }
+/* Cold, read-only phase-targeted SDO uploads. No configuration,
+ * heartbeat producer, recovery, NMT, PDO, SYNC or enable. Sweep a
+ * finite interval around the next observed periodic TPDO3 arrival.
+ * Callback timestamps are estimates, not wire-level trigger times. */
+static bool ka_phase_run(void){
+    int64_t end=now()+4000000LL;
+    while(now()<end&&u_hb_count<3U){
+        if(!u_drain()||!u_clean())return false;
+        if(u_hb_count<3U)(void)d2d_wait(end);
+    }
+    if(u_hb_count<3U||!u_fresh()||u_cold_state!=5U)
+        return fail("KA_PHASE_COLD_OPERATIONAL_REQUIRED");
+    uint32_t sw=0,pos=0,vel=0,cache=0;
+    if(!u_eq(0x2615,0,2,NODE)||!u_eq(0x6040,0,2,2U)||
+       !u_read(0x6041,0,2,&sw)||!w_stationary_status(sw)||
+       !u_eq(0x260E,0,2,0U)||!u_eq(0x6060,0,1,1U)||
+       !u_eq(0x1017,0,2,1000U)||!u_eq(0x60FF,0,4,0U)||
+       !u_read(0x607A,0,4,&cache)||!w_stationary_sample(&pos,&vel))
+        return fail("KA_PHASE_ENTRY");
+    u_neutral=pos;u_neutral_valid=true;
+    for(unsigned i=0;i<120U&&!d2d_arbitration_recovered();++i){
+        int64_t old=ka_pdo_time;
+        end=now()+250000LL;
+        while(now()<end&&ka_pdo_time==old){
+            if(!u_drain()||!u_fresh()||!u_clean())return false;
+            if(ka_pdo_time==old)(void)d2d_wait(end);
+        }
+        if(ka_pdo_time==old||!ka_pdo_prev)return fail("KA_PHASE_NO_PDO");
+        ka_period=ka_pdo_time-ka_pdo_prev;
+        if(ka_period<90000LL||ka_period>110000LL)return fail("KA_PHASE_PERIOD");
+        int64_t offset=-400LL+(int64_t)(i%41U)*20LL;
+        int64_t release=ka_pdo_time+ka_period+offset;
+        if(now()>=release||!u_wait(release))return fail("KA_PHASE_RELEASE");
+        int64_t lag=now()-release;
+        if(lag>ka_release_late_max)ka_release_late_max=lag;
+        if(lag<ka_release_late_min)ka_release_late_min=lag;
+        if(lag>1000LL)return fail("KA_PHASE_RELEASE_LATE");
+        uint32_t value=0;
+        ++ka_attempts;k_stress=true;
+        bool ok=u_read(0x6041,0,2,&value);
+        k_stress=false;
+        if(!ok||value!=sw||!u_clean())return fail("KA_PHASE_READ");
+    }
+    return u_eq(0x6040,0,2,2U)&&u_eq(0x6041,0,2,sw)&&
+        u_eq(0x260E,0,2,0U)&&u_eq(0x6060,0,1,1U)&&
+        u_eq(0x60FF,0,4,0U)&&u_eq(0x607A,0,4,cache)&&
+        w_stationary_sample(&pos,&vel)&&u_clean();
+}
+static void ka_phase_test(void){
+    a_position_readonly=true;ka_phase_probe=true;k_arb=true;
+    if(!d2d_bus_init()){printf("D08_KT_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&ka_phase_run();
+    k_stress=false;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.drops||
+       u_bus.errors!=d2d_arbitration_recovered()||u_config||u_hb_tx||u_rpdo||u_sync||
+       k_reads!=ka_attempts)ok=false;
+    printf("D08_KT_END,%s,attempts=%u,reads=%u,pdo3=%u,period_us=%" PRId64 ",release_late_min_us=%" PRId64 ",release_late_max_us=%" PRId64 ",max_sdo_us=%" PRId64 ",recovered=%" PRIu32 ",reason=%s\n",
+        !ok?"STOPPED":d2d_arbitration_recovered()?"PASS":"NO_ARBITRATION_OBSERVED",
+        ka_attempts,k_reads,ka_pdo_count,ka_period,ka_attempts?ka_release_late_min:0,
+        ka_release_late_max,k_max_sdo_us,d2d_arbitration_recovered(),reason);
+    printf("D08_KT_BUS,state=%02X,hb_rx=%u,config=%u,hb_tx=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,index=%04X,bad_id=%03X,bad_dlc=%u,data=",
+        (unsigned)u_cold_state,u_hb_count,u_config,u_hb_tx,u_rpdo,u_sync,(unsigned)u_bus.tec,
+        (unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,
+        (unsigned)failed_index,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
+    putchar('\n');d2d_print_errors();d2d_print_arbitration();
+    printf("Read-only arbitration test. No motion authorization. Switch off motor power safely.\n");
+}
 static void w_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_W_END,STOPPED,reason=INIT\n");return;}
@@ -2149,11 +2223,12 @@ void app_main(void){
     }
     if(c=='k'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_K_BLOCKED_JOINT\n");return;}
-        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. K = original 4000 reads; A = 16000 reads with phase sweep and one classified arbitration-only retry per read. P = passive startup observer only, no application TX. Confirm K, A or P only when all safeguards verified.\n");
+        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. K = original 4000 reads; A = 16000 reads with phase sweep and one classified arbitration-only retry per read. P = passive startup observer only, no application TX. T = cold read-only phase-targeted arbitration probe, no configuration or heartbeat TX. Confirm K, A, P or T only when all safeguards verified.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count==1U&&first=='P')k_startup_probe();
+        if(count==1U&&first=='T')ka_phase_test();
+        else if(count==1U&&first=='P')k_startup_probe();
         else if(count==1U&&(first=='K'||first=='A')){k_arb=first=='A';k_test();}else printf("D08_K_CANCELLED\n");
         return;
     }
