@@ -12,6 +12,8 @@
 #include "canopen_nmt.h"
 #include "avatar_m_pdo.h"
 #include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_attr.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -771,6 +773,9 @@ static bool k_stress,k_arb,g_fault,g_passive,g_silent,a_position_readonly;
 static bool position_pdo_probe,ap_heartbeat_authorized,as_probe;
 static unsigned as_steps;
 static bool at_probe;
+static bool ar_probe,ar_post;
+#define AR_MAGIC UINT32_C(0x41525253)
+static RTC_NOINIT_ATTR struct {uint32_t magic,neutral,marker,check;} ar_retained;
 static uint32_t as_entry_mode,as_entry_sync;
 #define AT_CYCLES 5000U
 static uint32_t at_last_target,at_cache_readback;
@@ -885,6 +890,8 @@ static bool u_observe(const D2dRx *r){
         }
         if(f->id==0x180U+NODE&&f->dlc==6U){
             u_last_sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+            if(ar_post&&!w_stationary_status(u_last_sw)&&u_last_sw!=0x0014U)
+                return reject(f,"AR_POST_TPDO1_STATUS");
             return raw_diff(u_le32(f->data),g_anchor)<=8||reject(f,"G_PDO_POSITION");
         }
         if(f->id==0x380U+NODE&&f->dlc==8U){
@@ -2022,7 +2029,8 @@ static bool as_entry(uint32_t alarm,uint32_t *cache,uint32_t *profile,uint32_t *
     const int64_t gap=raw_diff(*cache,pos);
     printf("D08_AS_ENTRY,state=%02X,cw=0002,sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",sync_control=%" PRIu32 ",cache=%08" PRIX32 ",actual=%08" PRIX32 ",cache_gap=%" PRId64 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 ",voltage_raw=%" PRIu32 ",current_raw=%" PRIu32 ",velocity_raw=%04" PRIX32 "\n",
         (unsigned)u_cold_state,sw,alarm,mode,sync,*cache,pos,gap,*profile,*period,type,v,current,vel);
-    if(!((mode==1U&&sync==0U)||(at_probe&&mode==7U&&sync<=1U&&*profile==0U&&type==1U&&gap<=8)))
+    if(!((mode==1U&&sync==0U)||(at_probe&&mode==7U&&sync<=1U&&*profile==0U&&type==1U&&gap<=8)||
+         (ar_probe&&mode==3U&&sync==0U&&*profile==0U&&type==1U&&gap<=8)))
         return fail("AS_PROFILE_MODE_SYNC");
     as_entry_mode=mode;as_entry_sync=sync;
     /* AP ended at profile100; actual warm NMT04 snapshot retained
@@ -2301,6 +2309,83 @@ static void af_test(void){
     for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
     putchar('\n');
     printf("Session ended; maintain independent torque inhibition and safely switch off motor supply. No extra SYNC or automatic restart. Physical fault-stop behavior not qualified.\n");
+}
+
+/* AR: intentional controller software reboot with an uncommitted
+ * diagnostic marker. Independent continuous torque inhibition is
+ * mandatory. Post-reboot branch is passive then SDO uploads ONLY;
+ * no automatic heartbeat restore, SYNC, NMT, RPDO or enable. */
+static void ar_before_reset(void){
+    as_probe=true;at_probe=true;ar_probe=true;
+    if(!d2d_bus_init()){printf("D08_AR_PRE,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&as_prepare();
+    int32_t anchor=0;memcpy(&anchor,&u_neutral,4);
+    if(ok&&anchor>INT32_MAX-16)ok=fail("AR_RAW_OVERFLOW");
+    uint32_t marker=ok?(uint32_t)(anchor+16):0U,held=0;
+    if(ok)ok=u_rpdo_target(marker,now()+8000LL)&&
+        u_wait(now()+20000LL)&&af_snapshot(u_neutral,&held)&&
+        u_rpdo==1U&&u_tpdo==1U&&u_sync==0U&&u_config==5U&&u_clean();
+    u_hb_due=0;
+    if(!ok){
+        bool quiet=d2d_bus_quiet();
+        printf("D08_AR_PRE,STOPPED,rpdo=%u,tpdo=%u,sync=%u,quiet=%u,reason=%s\n",u_rpdo,u_tpdo,u_sync,(unsigned)quiet,reason);
+        printf("Maintain inhibition and use independent shutdown; no extra SYNC or restart.\n");
+        return;
+    }
+    ar_retained.neutral=u_neutral;ar_retained.marker=marker;
+    ar_retained.check=AR_MAGIC^u_neutral^marker^UINT32_C(0xC3AC95E1);
+    ar_retained.magic=AR_MAGIC;
+    printf("D08_AR_PRE,RESETTING,neutral=%08" PRIX32 ",staged=%08" PRIX32 ",held=%08" PRIX32 ",rpdo=%u,tpdo=%u,sync=%u\n",u_neutral,marker,held,u_rpdo,u_tpdo,u_sync);
+    fflush(stdout);
+    esp_restart();
+}
+static void ar_after_reset(void){
+    const uint32_t neutral=ar_retained.neutral,marker=ar_retained.marker;
+    const int reset=(int)esp_reset_reason();
+    int32_t signed_neutral=0;memcpy(&signed_neutral,&neutral,4);
+    if(reset!=(int)ESP_RST_SW||signed_neutral>INT32_MAX-16||
+       marker!=(uint32_t)(signed_neutral+16)||
+       ar_retained.check!=(AR_MAGIC^neutral^marker^UINT32_C(0xC3AC95E1))){
+        printf("D08_AR_POST,STOPPED,reset_reason=%d,reason=RESET_RECORD_OR_CAUSE\n",reset);
+        printf("No CAN initialized. Maintain inhibition and use independent shutdown.\n");
+        return;
+    }
+    ar_post=true;g_fault=true;g_silent=true;g_state=5U;
+    g_anchor=neutral;u_neutral=neutral;u_neutral_valid=true;
+    u_fresh_limit=350000LL;a_position_readonly=true;
+    printf("D08_AR_BOOT,reset_reason=%d,neutral=%08" PRIX32 ",staged=%08" PRIX32 ",application_tx=0\n",reset,neutral,marker);
+    if(!d2d_bus_init()){printf("D08_AR_POST,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean();
+    int64_t end=now()+1500000LL;
+    while(ok&&!u_hb_count&&now()<end){
+        ok=u_drain()&&u_clean();
+        if(ok&&!u_hb_count)(void)d2d_wait(end);
+    }
+    if(ok&&!u_hb_count)ok=fail("AR_NO_HEARTBEAT");
+    if(ok)ok=u_wait(now()+3200000LL);
+    D2dTxDiagnostic silent_tx=d2d_last_tx();
+    const unsigned passive_state=g_state,passive_hb=u_hb_count;
+    if(ok&&(!g_first_fault_hb||g_state!=4U||silent_tx.start_us||u_hb_tx||u_sync||u_rpdo))
+        ok=fail("AR_PASSIVE_TIMEOUT_OR_TX");
+    g_silent=false;
+    uint32_t cw=0,sw=0,alarm=0,mode=0,cache=0,profile=0,vel_target=0,pos=0,vel=0,sync_control=0;
+    if(ok)ok=u_read(0x6040,0,2,&cw)&&u_read(0x6041,0,2,&sw)&&
+        u_read(0x260E,0,2,&alarm)&&u_read(0x6060,0,1,&mode)&&
+        u_read(0x607A,0,4,&cache)&&u_read(0x6081,0,4,&profile)&&
+        u_read(0x60FF,0,4,&vel_target)&&u_read(0x261C,0,2,&sync_control)&&
+        w_stationary_sample(&pos,&vel);
+    if(ok&&(cw!=2U||(!w_stationary_status(sw)&&sw!=0x0014U)||
+       alarm!=0x20U||mode!=7U||cache!=neutral||profile||vel_target||
+       sync_control>1U||g_state!=4U||u_hb_due||u_hb_tx||u_sync||u_rpdo||u_config))
+        ok=fail("AR_POST_STATE_OR_CACHE");
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_AR_POST,%s,reset_reason=%d,passive_state=%02X,passive_hb=%u,passive_tx=%u,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",neutral=%08" PRIX32 ",staged=%08" PRIX32 ",cache=%08" PRIX32 ",actual=%08" PRIX32 ",velocity=%04" PRIX32 ",profile=%" PRIu32 ",velocity_target=%" PRIu32 ",sync_control=%" PRIu32 ",hb_tx=%u,rpdo=%u,sync=%u,config=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"PASS_RESET_CACHE_ONLY":"STOPPED",reset,passive_state,passive_hb,(unsigned)(silent_tx.start_us!=0),
+        cw,sw,alarm,mode,neutral,marker,cache,pos,vel,profile,vel_target,sync_control,u_hb_tx,u_rpdo,u_sync,u_config,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
+    if(ok)ar_retained.magic=0U;
+    printf("Maintain independent inhibition and switch off motor supply. The staged target may remain pending even if active cache is unchanged. No further SYNC, automatic recovery or motion release.\n");
 }
 
 /* D08-Z: sustained paired feedback uploads, no actuation-capable
@@ -2794,8 +2879,9 @@ static void o_peer(void){
 
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
+    if(ar_retained.magic==AR_MAGIC){ar_after_reset();return;}
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; T = inhibited 500Hz changed-cache stream; F = inhibited missing/duplicate SYNC cache regression; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; T = inhibited 500Hz changed-cache stream; F = inhibited missing/duplicate SYNC cache regression; U = inhibited controller-reset containment; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -2848,6 +2934,14 @@ void app_main(void){
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='Z')z_test();else printf("D08_Z_CANCELLED\n");
+        return;
+    }
+    if(c=='U'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_AR_BLOCKED_JOINT\n");return;}
+        printf("D08-AR: continuous independently verified physical torque inhibition with CAN alive mandatory throughout, including controller reboot. Secured unloaded fixture, rated supply, sole controller, independent cutoff. Stage one +16 raw target without SYNC, deliberately restart ESP32, observe passive watchdog and read-only cache/state; no automatic heartbeat restoration or enable. Keep inhibition until safe shutdown. Enter U to authorize entire two-stage test; otherwise cancel.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='U')ar_before_reset();else printf("D08_AR_CANCELLED\n");
         return;
     }
     if(c=='F'){
