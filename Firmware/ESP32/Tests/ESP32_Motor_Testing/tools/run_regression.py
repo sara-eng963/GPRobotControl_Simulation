@@ -219,6 +219,8 @@ def main():
     if args.plan:
         for c in cases:
             print(f'{c["id"]:24} {c["mode"]:8} {c["scope"]} | {c["reason"]}')
+            if c.get("stage"):
+                print(f'  Stage: {c["stage"]} | Entry: {c["entry"]} | Exit: {c["exit"]} | Power: {c["power"]}')
         return 0
     if args.batch!=1:
         print("This batch is inventoried but NOT automated or authorized. Use --plan; original tests remain available.")
