@@ -2012,10 +2012,15 @@ static bool as_entry(uint32_t alarm,uint32_t *cache,uint32_t *profile,uint32_t *
        !u_read(0x6079,0,2,&v)||!u_read(0x6078,0,2,&current)||
        !w_stationary_sample(&pos,&vel))
         return fail("AS_ENTRY_READ");
-    if((*profile!=100U&&*profile!=1500U)||(*period!=100U&&*period!=1000U)||
-       (type!=1U&&type!=255U)||v*10U<324U*327U||v*10U>396U*327U||
-       current>4000U||(raw_diff(*cache,pos)>8&&!(alarm==0U&&*cache==0U)))
-        return fail("AS_ENTRY_PROFILE");
+    const int64_t gap=raw_diff(*cache,pos);
+    printf("D08_AS_ENTRY,state=%02X,cw=0002,sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=1,cache=%08" PRIX32 ",actual=%08" PRIX32 ",cache_gap=%" PRId64 ",profile=%" PRIu32 ",period=%" PRIu32 ",type=%" PRIu32 ",voltage_raw=%" PRIu32 ",current_raw=%" PRIu32 ",velocity_raw=%04" PRIX32 "\n",
+        (unsigned)u_cold_state,sw,alarm,*cache,pos,gap,*profile,*period,type,v,current,vel);
+    if(*profile!=100U&&*profile!=1500U){bad_value=*profile;return fail("AS_PROFILE_SPEED");}
+    if(*period!=100U&&*period!=1000U){bad_value=*period;return fail("AS_PROFILE_HEARTBEAT");}
+    if(type!=1U&&type!=255U){bad_value=type;return fail("AS_PROFILE_RPDO4_TYPE");}
+    if(v*10U<324U*327U||v*10U>396U*327U){bad_value=v;return fail("AS_PROFILE_VOLTAGE");}
+    if(current>4000U){bad_value=current;return fail("AS_PROFILE_CURRENT");}
+    if(gap>8&&!(alarm==0U&&*cache==0U)){bad_value=*cache;return fail("AS_PROFILE_CACHE_GAP");}
     if(!u_neutral_valid){u_neutral=pos;u_neutral_valid=true;}
     return true;
 }
