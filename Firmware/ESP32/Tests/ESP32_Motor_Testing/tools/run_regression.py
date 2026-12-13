@@ -106,6 +106,17 @@ class Bench:
             if l.startswith("REG_READY,"):
                 raise RuntimeError("Wrong firmware version, joint or node: "+l)
 
+    def restart(self):
+        self.send("NEXT")
+        deadline=time.monotonic()+10
+        while True:
+            l=self.line(deadline)
+            if l=="REG_RESTART":
+                break
+            if l.startswith(("REG_READY,","rst:","Guru Meditation","assert failed:","REG_REJECTED")):
+                raise RuntimeError("Uncommanded reset before requested restart")
+        self.wait_ready()
+
     def run(self, case, args):
         image=case["image"]
         self.send(image)
@@ -258,8 +269,7 @@ def main():
                     continue
                 current=c["id"]
                 if need_restart:
-                    bench.send("NEXT")
-                    bench.wait_ready()
+                    bench.restart()
                 lines=bench.run(c,args)
                 (folder/(current+".log")).write_text("\n".join(lines)+"\n",encoding="utf-8")
                 status,reason=assess(c,lines)
@@ -289,7 +299,7 @@ def main():
     print("Evidence directory:",folder)
     for c in cases:
         print(f'{c["id"]:24} {results[c["id"]][0]}')
-    return 1 if any(s in ("FAIL","NOT RUN") for s,_ in results.values()) else 0
+    return 1 if any(s != "PASS" for s,_ in results.values()) else 0
 
 if __name__=="__main__":
     raise SystemExit(main())
