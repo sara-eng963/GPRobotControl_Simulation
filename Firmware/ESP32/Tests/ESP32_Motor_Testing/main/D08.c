@@ -2227,6 +2227,82 @@ static void at_test(void){
     printf("Session ended; maintain independent torque inhibition and safely switch off motor supply. A failed stream may leave a staged target. No extra SYNC or restart. No physical tracking qualification.\n");
 }
 
+/* AF: characterize inhibited cache handling with a withheld SYNC,
+ * replacement of a staged target, and a duplicate SYNC. No drive
+ * enable, no fault recovery after a failed check, no motion claim.
+ * The duplicate is intentional only in this diagnostic path. */
+static unsigned af_checks;
+static uint32_t af_held,af_replaced,af_applied,af_duplicate,af_restored;
+static bool af_snapshot(uint32_t expected,uint32_t *observed){
+    if(!u_read(0x607A,0,4,observed))return false;
+    if(*observed!=expected){bad_value=*observed;return fail("AF_CACHE_MISMATCH");}
+    return u_state(7U,expected,0U)&&u_fresh()&&u_clean();
+}
+static bool af_sync(void){
+    CanFrame f={0};int64_t done=0;
+    if(u_phase!=U_OP||!u_neutral_valid||u_pending||
+       !u_drain()||!u_fresh()||!u_clean()||!u_service(now()+8000LL))
+        return fail("AF_SYNC_GUARD");
+    avatar_m_build_sync(&f);
+    if(!d2d_send(&f,now()+8000LL,&done))return fail("AF_SYNC_TX");
+    ++u_sync;
+    return u_wait(now()+10000LL);
+}
+static bool af_run(void){
+    if(!as_prepare())return false;
+    int32_t anchor=0;memcpy(&anchor,&u_neutral,4);
+    if(anchor>INT32_MAX-16)return fail("AF_RAW_OVERFLOW");
+    const uint32_t first=(uint32_t)(anchor+16),replacement=(uint32_t)(anchor+8);
+    uint32_t ignored=0;
+    if(!af_snapshot(u_neutral,&ignored)||
+       !u_rpdo_target(first,now()+8000LL)||
+       !u_wait(now()+100000LL)||!af_snapshot(u_neutral,&af_held))
+        return fail("AF_MISSING_SYNC");
+    ++af_checks;
+    /* Replace the staged first target before any SYNC is transmitted.
+     * Require a fresh TPDO4 for this replacement. */
+    if(!u_rpdo_target(replacement,now()+8000LL)||
+       !u_wait(now()+20000LL)||!af_snapshot(u_neutral,&af_replaced))
+        return fail("AF_REPLACEMENT_STAGING");
+    ++af_checks;
+    if(u_rpdo!=2U||u_tpdo!=2U||u_sync!=0U||
+       !af_sync()||!af_snapshot(replacement,&af_applied))
+        return fail("AF_REPLACEMENT_SYNC");
+    ++af_checks;
+    /* Deliberately send one additional SYNC without a new RPDO.
+     * Check visible cache only, not internal execution/idempotence. */
+    if(!af_sync()||!af_snapshot(replacement,&af_duplicate))
+        return fail("AF_DUPLICATE_SYNC");
+    ++af_checks;
+    if(!as_marker(u_neutral,replacement,0U)||
+       !af_snapshot(u_neutral,&af_restored))
+        return fail("AF_RESTORE");
+    ++af_checks;
+    return u_read(0x261C,0,2,&as_sync_control)&&as_sync_control==1U&&
+        u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL)&&
+        u_state(7U,u_neutral,0U)&&u_clean();
+}
+static void af_test(void){
+    as_probe=true;at_probe=true;
+    if(!d2d_bus_init()){printf("D08_AF_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&af_run();
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops||
+       af_checks!=5U||u_rpdo!=3U||u_tpdo!=3U||u_sync!=3U||
+       u_config!=5U||u_phase!=U_FINAL||!u_hb_tx||u_hb_gap>102000LL)ok=false;
+    printf("D08_AF_CACHE,neutral=%08" PRIX32 ",held=%08" PRIX32 ",replaced_before_sync=%08" PRIX32 ",applied=%08" PRIX32 ",duplicate=%08" PRIX32 ",restored=%08" PRIX32 "\n",
+        u_neutral,af_held,af_replaced,af_applied,af_duplicate,af_restored);
+    printf("D08_AF_END,%s,checks=%u,expected=5,rpdo=%u,tpdo=%u,sync=%u,config=%u,phase=%u,hb=%u,hb_max_gap_us=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"PASS_CACHE_ONLY":"STOPPED",af_checks,u_rpdo,u_tpdo,u_sync,u_config,u_phase,u_hb_tx,u_hb_gap,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
+    printf("D08_AF_RX,state=%02X,last_index=%04X,bad_value=%08" PRIX32 ",last_sw=%04X,bad_id=%03X,bad_dlc=%u,data=",
+        (unsigned)u_cold_state,(unsigned)failed_index,bad_value,(unsigned)u_last_sw,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
+    putchar('\n');
+    printf("Session ended; maintain independent torque inhibition and safely switch off motor supply. No extra SYNC or automatic restart. Physical fault-stop behavior not qualified.\n");
+}
+
 /* D08-Z: sustained paired feedback uploads, no actuation-capable
  * frames. Distinct from burst T and short RPDO/SYNC U. No controller
  * heartbeat is sent and any NMT/status change stops the experiment. */
@@ -2719,7 +2795,7 @@ static void o_peer(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; T = inhibited 500Hz changed-cache stream; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; T = inhibited 500Hz changed-cache stream; F = inhibited missing/duplicate SYNC cache regression; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -2772,6 +2848,14 @@ void app_main(void){
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='Z')z_test();else printf("D08_Z_CANCELLED\n");
+        return;
+    }
+    if(c=='F'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_AF_BLOCKED_JOINT\n");return;}
+        printf("D08-AF: independent continuous physical torque inhibition with CAN alive mandatory. Secured unloaded fixture, rated supply, sole controller, independent cutoff. Known disabled cold or warm baseline. Stage +16 raw counts and withhold SYNC for 100ms, replace with +8, verify cache after SYNC and one duplicate SYNC, restore neutral. No enable or CW writes. Enter F only with all safeguards verified; otherwise cancel.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='F')af_test();else printf("D08_AF_CANCELLED\n");
         return;
     }
     if(c=='T'){
