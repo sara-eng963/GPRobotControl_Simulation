@@ -34,7 +34,8 @@ def parse(text, timeout_us=250000):
             last = ts
             for k, tx in list(pending.items()):
                 if ts - tx["request_us"] > timeout_us:
-                    tx["result"] = "NO_MATCH_IN_WINDOW"
+                    if tx["result"] == "PENDING":
+                        tx["result"] = "NO_MATCH_IN_WINDOW"
                     del pending[k]
             if tag == "MON_ERROR":
                 if len(a) != 3:
@@ -64,6 +65,9 @@ def parse(text, timeout_us=250000):
                 # Keep ambiguity marker until response or timeout; never credit it.
                 pending[key]=tx
             elif cat in ("SDO_UPLOAD_REPLY","SDO_ABORT"):
+                valid_cs = (0x80,) if cat == "SDO_ABORT" else (0x43, 0x4B, 0x4F)
+                if not 0x581 <= ident <= 0x5FF or data[0] not in valid_cs:
+                    raise ValueError("inconsistent response classification")
                 key=(ident-0x580,data[1:4].hex())
                 tx=pending.pop(key,None)
                 if tx is not None and tx["result"]=="PENDING":

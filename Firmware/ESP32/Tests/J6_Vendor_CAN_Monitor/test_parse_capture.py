@@ -9,6 +9,10 @@ class Tests(unittest.TestCase):
         r=parse(capture(REQ,REP));self.assertEqual(r["latency_us"]["mean"],100);self.assertEqual(r["live_authorization"],"BLOCKED")
     def test_duplicate(self):
         r=parse(capture(REQ,REQ.replace(",100,",",150,"),REP));self.assertEqual(r["transactions"],{"AMBIGUOUS_DUPLICATE":2})
+    def test_duplicate_timeout(self):
+        r=parse(capture(REQ,REQ.replace(",100,",",150,"),"MON_RX,300000,00000706,1,0,05,NODE_HEARTBEAT"));self.assertEqual(r["transactions"],{"AMBIGUOUS_DUPLICATE":2})
+    def test_wrong_response_cs(self):
+        with self.assertRaises(ValueError):parse(capture(REQ,REP.replace("4B4160","604160")))
     def test_timeout(self):
         self.assertEqual(parse(capture(REQ))["transactions"],{"NO_MATCH_IN_WINDOW":1})
     def test_boundary(self):
