@@ -51,7 +51,7 @@ static unsigned commission_probe_recovered;
 static unsigned commission_phase, commission_attempts, commission_acks, commission_gaps;
 static int64_t commission_last,commission_min,commission_max;
 static const char *d04i_nmt_result="UNSENT";
-static bool wd_scope;
+static bool wd_scope, wd_readonly_pair;
 static unsigned wd_attempts,wd_sent;
 static int64_t wd_first04;
 void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
@@ -231,6 +231,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
     if(!initial_ready || stopped || !reply || !allowed(index,sub) || width>4 || monitoring)
         return stop("READ_NOT_ALLOWED");
     const bool one_shot_probe=timeout_probe||d04i_exception!=0U;
+    const bool alarm_pair=wd_scope&&wd_readonly_pair&&d04i_state==4U&&sub==0U&&(index==0x260eU||index==0x6041U||index==0x6040U||index==0x6060U);
     const bool probe_ack_candidate=d04i_exception==0x6061U&&index==0x6061U&&sub==0U&&commission_scope&&commission_continue&&!timeout_probe;
     if(d04i_exception && (!d04i_scope||d04i_state!=0x7FU||index!=d04i_exception||sub!=0U)) return stop("CH12_PROBE_SCOPE");
     if(!quiet_until(not_before)) return false;
@@ -238,7 +239,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
     *reply=(ChReply){0};
     ++logical;
     bool bit_retried=false;
-    int64_t begin=now(), deadline=begin+(probe_ack_candidate?800000LL:LOGICAL_US);
+    int64_t begin=now(), deadline=begin+((probe_ack_candidate||alarm_pair)?1200000LL:LOGICAL_US);
     for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
         if(now()>=deadline || !ch_poll_idle()) return stop("PRE_TX_GUARD");
         ChHealth before=baseline, after;
@@ -324,10 +325,10 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
         if(uxQueueMessagesWaiting(doneq)) return stop("EXTRA_CALLBACK");
         /* Entire 50 ms normal reply window plus 20 ms guard. Any SDO here
            is ambiguous; stop rather than accepting it or retrying. */
-        int64_t guard=d.us+(probe_retry?270000LL:GUARD_US);
+        int64_t guard=d.us+((probe_retry||alarm_pair)?270000LL:GUARD_US);
         if(guard>=deadline || !quiet_until(guard)) return stop("RECOVERY_GUARD");
         if(now()>=deadline) return stop("LOGICAL_DEADLINE");
-        printf("CH_RETRY_ALLOWED,%u,next=%u,guard_us=%lld\n",logical,attempt+1,(long long)GUARD_US);
+        printf("CH_RETRY_ALLOWED,%u,next=%u,guard_us=%lld\n",logical,attempt+1,(long long)((probe_retry||alarm_pair)?270000LL:GUARD_US));
     }
     return stop("ATTEMPT_EXHAUSTED");
 }
@@ -729,4 +730,34 @@ bool ch_watchdog(void){
     printf("CH14_RESULT,acquisition=%s,known=%u,hb_attempts=%u,hb_tx=%u,state_expected=0x%02X,recovery=NOT_RUN,motion=BLOCKED\n",
         l&&m?"COMPLETE":"INCOMPLETE",stats.valid_reads,wd_attempts,wd_sent,(unsigned)d04i_state);
     return l&&m;
+}
+
+/* Read-only D04M pair; no heartbeat producer and no recovery of drive state.
+ * Preserve the four-read paired result independently of the extension. */
+static bool wd_pair_snapshot(void){
+    return d04i_eq(0x260e,0,2,0x20)&&d04i_eq(0x6041,0,2,0x0414)&&
+        d04i_eq(0x6040,0,2,2)&&d04i_eq(0x6060,0,1,7);
+}
+bool ch_watchdog_alarm_pair(void){
+    if(!initial_ready||stopped||wd_scope)return stop("CH14M_ENTRY");
+    wd_scope=true;wd_readonly_pair=true;d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
+    bool ok=d04i_observe_window(4U)&&wd_pair_snapshot()&&d04i_observe_window(4U)&&ch_poll_idle();
+    bool paired=ok&&stats.valid_reads==4U;
+    printf("CH14M_PAIR,acquisition=%s,known=%u,first=%u,recovered=%u,ack_errors=%u\n",
+        paired?"COMPLETE":"INCOMPLETE",stats.valid_reads,stats.first_attempt_reads,stats.recovered_reads,stats.ack_errors);
+    unsigned before=stats.valid_reads,first=stats.first_attempt_reads,recovered=stats.recovered_reads,acks=stats.ack_errors,cycles=0;
+    if(paired){
+        for(unsigned i=0;i<10U&&ok;++i){
+            ok=wd_pair_snapshot()&&ch_poll_idle();
+            if(ok){++cycles;printf("CH14M_REPEAT,cycle=%u,COMPLETE\n",cycles);}
+        }
+        if(ok)ok=d04i_observe_window(4U)&&ch_poll_idle();
+    }
+    bool ext=paired&&ok&&cycles==10U&&stats.valid_reads-before==40U;
+    printf("CH14M_EXTENSION,acquisition=%s,cycles=%u,known=%u,first=%u,recovered=%u,ack_errors=%u\n",
+        !paired?"NOT_RUN":ext?"COMPLETE":"INCOMPLETE",cycles,stats.valid_reads-before,
+        stats.first_attempt_reads-first,stats.recovered_reads-recovered,stats.ack_errors-acks);
+    printf("CH14M_RESULT,paired=%s,extension=%s,controller_hb=0,drive_recovery=NOT_RUN,motion=BLOCKED\n",
+        paired?"COMPLETE":"INCOMPLETE",ext?"COMPLETE":paired?"INCOMPLETE":"NOT_RUN");
+    return paired&&ext;
 }

@@ -22,6 +22,7 @@ bool ch_timeout_probe(void);
 bool ch_d04i(char selection);
 bool ch_commission(char selection);
 bool ch_watchdog(void);
+bool ch_watchdog_alarm_pair(void);
 bool ch_poll_idle(void);
 bool ch_read(uint16_t index, uint32_t *value, unsigned error_budget);
 void ch_summary(void);
