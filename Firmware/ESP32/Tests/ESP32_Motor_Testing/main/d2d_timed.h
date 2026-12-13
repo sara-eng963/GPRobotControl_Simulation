@@ -16,6 +16,8 @@ typedef struct {
 D2dTxDiagnostic d2d_last_tx(void);
 void d2d_print_errors(void);
 bool d2d_bus_init(void);
+/* Isolated single-board self-reception only; external bus must contain no actuator. */
+bool d2d_bus_init_loopback(void);
 bool d2d_bus_quiet(void);
 bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done);
 bool d2d_send_read_retry(const CanFrame *f,int64_t deadline,int64_t *done);
