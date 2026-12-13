@@ -768,7 +768,9 @@ static uint64_t w_cont_steady_n;
 static int64_t w_cont_steady_sum;
 static int32_t w_cont_steady_min=INT32_MAX,w_cont_steady_max=INT32_MIN;
 static bool k_stress,k_arb,g_fault,g_passive,g_silent,a_position_readonly;
-static bool position_pdo_probe,ap_heartbeat_authorized;
+static bool position_pdo_probe,ap_heartbeat_authorized,as_probe;
+static unsigned as_steps;
+static uint32_t as_before[2],as_after[2],as_sent[2],as_sync_control;
 static unsigned ap_idle_checks;
 static uint32_t ap_target;
 static unsigned position_pdo2_rx;
@@ -847,7 +849,7 @@ static bool w_sw_ok(uint32_t sw){
  * Only allow it to clear after our first completed same-cache SYNC.
  * Every other bit and every existing position/state guard stays exact. */
 static bool u_status_ok(uint32_t sw){
-    return sw==0x0414U||(u_sync>0U&&sw==0x0014U);
+    return sw==0x0414U||(as_probe&&sw==0x0434U)||(u_sync>0U&&sw==0x0014U);
 }
 /* W-only stationary candidate status. 0434 was observed with
  * CW0002/0000 in earlier vendor tests. Never infer torque inhibition
@@ -899,7 +901,7 @@ static bool u_observe(const D2dRx *r){
                     return reject(f,"W_RECOVERY_STATE");
                 if(u_cold_state!=4U&&state!=u_cold_state)
                     return reject(f,"W_RECOVERY_RELATCH_OR_CHANGE");
-            }else if((state!=5U&&state!=0x7FU&&!(w_mode&&state==4U))||
+            }else if((state!=5U&&state!=0x7FU&&!((w_mode||as_probe)&&state==4U))||
                      (u_cold_state&&state!=u_cold_state))
                 return reject(f,"U_COLD_STATE");
             u_cold_state=state;
@@ -1972,6 +1974,151 @@ static void ap_test(void){
     printf("Session finished: heartbeat stopped. Switch off motor power safely. No enable or movement authorized; cache/profile may have changed. No automatic restore or restart.\n");
 }
 
+/* D08-AS: changed RPDO4 cache markers, independently torque-inhibited.
+ * Mode7/CW0002 throughout the PDO phase. No controlword/enable writes.
+ * Manual 8.5/10.3 distinguishes execution from visible cache; classify
+ * before/after cache separately, never claim physical synchronization. */
+static bool as_entry(uint32_t alarm,uint32_t *cache,uint32_t *profile,uint32_t *period){
+    uint32_t sw=0,pos=0,vel=0,v=0,current=0,type=0;
+    if(!u_eq(0x2615,0,2,NODE)||!u_eq(0x6040,0,2,2U)||
+       !u_read(0x6041,0,2,&sw)||!w_stationary_status(sw)||
+       !u_eq(0x260E,0,2,alarm)||!u_eq(0x6060,0,1,1U)||
+       !u_read(0x607A,0,4,cache)||!u_read(0x6081,0,4,profile)||
+       !u_read(0x1017,0,2,period)||!u_read(0x1403,2,1,&type)||
+       !u_eq(0x6083,0,4,100U)||!u_eq(0x60FF,0,4,0U)||
+       !u_eq(0x261D,0,2,7003U)||!u_eq(0x261C,0,2,0U)||
+       !u_eq(0x1016,0,1,1U)||!u_eq(0x1016,1,4,0x007F07D0U)||
+       !u_read(0x6079,0,2,&v)||!u_read(0x6078,0,2,&current)||
+       !w_stationary_sample(&pos,&vel))
+        return fail("AS_ENTRY_READ");
+    if((*profile!=100U&&*profile!=1500U)||(*period!=100U&&*period!=1000U)||
+       (type!=1U&&type!=255U)||v*10U<324U*327U||v*10U>396U*327U||
+       current>4000U||(raw_diff(*cache,pos)>8&&!(alarm==0U&&*cache==0U)))
+        return fail("AS_ENTRY_PROFILE");
+    if(!u_neutral_valid){u_neutral=pos;u_neutral_valid=true;}
+    return true;
+}
+static bool as_prepare(void){
+    uint32_t cache=0,profile=0,period=0;
+    int64_t end=now()+4000000LL;
+    while(now()<end&&u_hb_count<3U){
+        if(!u_drain()||!u_clean())return false;
+        if(u_hb_count<3U)(void)d2d_wait(end);
+    }
+    if(u_hb_count<3U||!u_fresh()||!u_clean())return fail("AS_ENTRY_HB");
+    uint32_t alarm=u_cold_state==4U?0x20U:0U;
+    if(!as_entry(alarm,&cache,&profile,&period))return false;
+    if(period==100U)u_fresh_limit=350000LL;
+    /* Only the exact disabled AP-like snapshot may resume a known
+     * heartbeat timeout. Never restore heartbeat to an enabled drive. */
+    if(alarm){
+        w_recovering=true;
+        u_hb_due=now();
+        if(!u_service(now()+2000LL))return false;
+        int64_t limit=now()+1500000LL;
+        while(now()<limit&&u_cold_state==4U){
+            if(!u_drain()||!u_fresh()||!u_clean()||!u_service(limit))return false;
+            if(u_cold_state==4U)(void)d2d_wait(u_hb_due<limit?u_hb_due:limit);
+        }
+        if(u_cold_state==4U)return fail("AS_HB_RECOVERY_TIMEOUT");
+        w_recovering=false;
+        uint32_t ca=0,pr=0,pe=0;
+        if(!as_entry(0U,&ca,&pr,&pe)||ca!=cache||pr!=profile||pe!=period)
+            return fail("AS_RECOVERY_CHANGED");
+    }else{
+        u_hb_due=now();
+        if(!u_service(now()+2000LL)||!as_entry(0U,&cache,&profile,&period))
+            return fail("AS_HB_ENTRY");
+    }
+    if(u_cold_state==0x7FU){u_phase=U_PREOP;u_transition=true;}
+    else if(u_cold_state==5U){
+        if(!u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_PREOP,U_PREOP))return false;
+    }else return fail("AS_ENTRY_NMT");
+    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} checks[]={
+        {0x1005,0,4,0x80U},{0x1403,1,4,0x500U+NODE},
+        {0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
+        {0x1803,1,4,0x480U+NODE},{0x1803,2,1,255U},
+        {0x1A03,0,1,2U},{0x1A03,1,4,0x60640020U},
+        {0x1A03,2,4,0x60410010U}
+    };
+    for(unsigned i=0;i<sizeof checks/sizeof checks[0];++i)
+        if(!u_eq(checks[i].idx,checks[i].sub,checks[i].width,checks[i].value))return false;
+    /* Existing U write allowlist and readback. No CW write or enable.
+     * Torque inhibition required through every stage. */
+    if(!u_state(1U,cache,profile)||!u_write(0x6081,0,4,0U)||
+       !u_write(0x6060,0,1,7U)||!u_write(0x1017,0,2,100U)||
+       !u_wait(now()+1200000LL))return false;
+    u_fresh_limit=350000LL;
+    if(!u_fresh()||!u_write(0x1403,2,1,1U)||
+       !u_state(7U,cache,0U)||!u_write(0x607A,0,4,u_neutral)||
+       !u_state(7U,u_neutral,0U)||!u_eq(0x1403,2,1,1U)||
+       !u_eq(0x1017,0,2,100U))return false;
+    return u_nmt(CANOPEN_NMT_START,U_TO_OP,U_OP)&&u_state(7U,u_neutral,0U);
+}
+static bool as_marker(uint32_t target,uint32_t old,unsigned step){
+    CanFrame f={0};int32_t signed_target=0;memcpy(&signed_target,&target,4);
+    if(step>=2U||u_phase!=U_OP||!u_neutral_valid||
+       raw_diff(target,u_neutral)>16||!u_state(7U,old,0U)||
+       !u_drain()||!u_fresh()||!u_clean()||
+       !avatar_m_build_rpdo4(NODE,signed_target,&f))return fail("AS_MARKER_GUARD");
+    int64_t deadline=now()+8000LL;
+    u_pending=true;u_reply=false;
+    if(!d2d_send(&f,deadline,&u_rpdo_done))return fail("AS_RPDO_TX");
+    ++u_rpdo;
+    while(now()<deadline&&!u_reply){
+        if(!u_drain())return false;
+        if(!u_reply)(void)d2d_wait(deadline);
+    }
+    if(!u_reply||u_reply_time>=deadline||now()>=deadline||!u_drain())
+        return fail("AS_TPDO_MISSING");
+    u_pending=false;
+    as_sent[step]=target;
+    /* Observe cache while deliberately withholding SYNC. A cache may
+     * expose staged data before execution; neither value proves motion. */
+    uint32_t before=0,after=0;
+    if(!u_wait(now()+20000LL)||!u_read(0x607A,0,4,&before))return false;
+    as_before[step]=before;
+    if((before!=old&&before!=target)||!u_state(7U,before,0U))
+        return fail("AS_BEFORE_SYNC");
+    /* No SYNC if a fresh correlated TPDO4 or any guard failed. */
+    int64_t done=0;avatar_m_build_sync(&f);
+    if(!u_drain()||!u_fresh()||!u_clean()||!d2d_send(&f,now()+8000LL,&done))
+        return fail("AS_SYNC_TX");
+    ++u_sync;
+    if(!u_wait(now()+10000LL)||!u_read(0x607A,0,4,&after))return false;
+    as_after[step]=after;
+    if(after!=target||!u_state(7U,target,0U))return fail("AS_AFTER_SYNC");
+    ++as_steps;
+    return true;
+}
+static void as_test(void){
+    as_probe=true;
+    if(!d2d_bus_init()){printf("D08_AS_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&as_prepare();
+    int32_t anchor=0;memcpy(&anchor,&u_neutral,4);
+    if(ok&&anchor>INT32_MAX-16)ok=fail("AS_RAW_OVERFLOW");
+    uint32_t marker=ok?(uint32_t)(anchor+16):0U;
+    if(ok)ok=as_marker(marker,u_neutral,0U)&&as_marker(u_neutral,marker,1U);
+    if(ok)ok=u_read(0x261C,0,2,&as_sync_control)&&
+        u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL)&&u_state(7U,u_neutral,0U);
+    u_hb_due=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops||
+       as_steps!=2U||u_rpdo!=2U||u_tpdo!=2U||u_sync!=2U||
+       u_config!=5U||!u_hb_tx||u_hb_gap>102000LL||u_phase!=U_FINAL)ok=false;
+    for(unsigned i=0;i<as_steps;++i)
+        printf("D08_AS_STEP,%u,target=%08" PRIX32 ",before_sync=%08" PRIX32 ",after_sync=%08" PRIX32 "\n",
+            i+1U,as_sent[i],as_before[i],as_after[i]);
+    printf("D08_AS_END,%s,steps=%u,rpdo=%u,tpdo=%u,sync=%u,config=%u,neutral=%08" PRIX32 ",sync_control=%" PRIu32 ",phase=%u,hb=%u,hb_max_gap_us=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"PASS_CACHE_ONLY":"STOPPED",as_steps,u_rpdo,u_tpdo,u_sync,u_config,u_neutral,as_sync_control,u_phase,u_hb_tx,u_hb_gap,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
+    printf("D08_AS_RX,state=%02X,last_index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,bad_dlc=%u,data=",
+        (unsigned)u_cold_state,(unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
+    putchar('\n');
+    printf("Session ended; maintain independent torque inhibition and safely switch off motor supply. On fault, target may be staged or retained; no additional SYNC or restart. Physical motion not qualified.\n");
+}
+
 /* D08-Z: sustained paired feedback uploads, no actuation-capable
  * frames. Distinct from burst T and short RPDO/SYNC U. No controller
  * heartbeat is sent and any NMT/status change stops the experiment. */
@@ -2464,7 +2611,7 @@ static void o_peer(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -2517,6 +2664,14 @@ void app_main(void){
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='Z')z_test();else printf("D08_Z_CANCELLED\n");
+        return;
+    }
+    if(c=='S'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_AS_BLOCKED_JOINT\n");return;}
+        printf("D08-AS: independent continuous physical torque inhibition with CAN alive is mandatory. Secured unloaded fixture, rated supply, sole controller, accessible independent cutoff. Warm disabled mode1 AP profile or cold disabled mode1; only exact disabled known heartbeat timeout may recover. Mode7 configuration, one +16 raw cache marker then neutral, matched TPDO4 and one SYNC each. No enable or CW writes. No physical movement intended. Enter S only if all safeguards verified; otherwise cancel.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='S')as_test();else printf("D08_AS_CANCELLED\n");
         return;
     }
     if(c=='A'){
