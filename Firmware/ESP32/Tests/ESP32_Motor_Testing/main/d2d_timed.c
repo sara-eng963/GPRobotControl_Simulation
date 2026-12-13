@@ -60,17 +60,21 @@ static bool tx_cb(twai_node_handle_t h,const twai_tx_done_event_data_t *e,void *
     vTaskNotifyGiveFromISR(owner,&wake);return wake==pdTRUE;
 }
 static void timer_cb(void *arg){(void)arg;xTaskNotifyGive(owner);}
-bool d2d_bus_init(void){
+static bool bus_init(bool loopback){
     owner=xTaskGetCurrentTaskHandle();rxq=xQueueCreate(RX_CAP,sizeof(D2dRx));txq=xQueueCreate(1,sizeof(TxDone));
     errorq=xQueueCreate(32,sizeof(D2dErrorEvent));
     if(!rxq||!txq||!errorq)return false;
     esp_timer_create_args_t t={.callback=timer_cb,.name="d2d_wait"};
     if(esp_timer_create(&t,&timer)!=ESP_OK)return false;
     twai_onchip_node_config_t cfg={.io_cfg.tx=21,.io_cfg.rx=22,.io_cfg.quanta_clk_out=-1,.io_cfg.bus_off_indicator=-1,.bit_timing.bitrate=1000000,.fail_retry_cnt=0,.tx_queue_depth=1};
+    cfg.flags.enable_self_test=loopback;
+    cfg.flags.enable_loopback=loopback;
     if(twai_new_node_onchip(&cfg,&node)!=ESP_OK)return false;
     twai_event_callbacks_t cb={.on_rx_done=rx_cb,.on_tx_done=tx_cb,.on_error=error_cb};
     return twai_node_register_event_callbacks(node,&cb,NULL)==ESP_OK&&twai_node_enable(node)==ESP_OK;
 }
+bool d2d_bus_init(void){return bus_init(false);}
+bool d2d_bus_init_loopback(void){return bus_init(true);}
 bool d2d_transport_ok(void){return !failed&&!drops;}
 bool d2d_pop(D2dRx *r){return xQueueReceive(rxq,r,0)==pdTRUE;}
 bool d2d_wait(int64_t deadline){
