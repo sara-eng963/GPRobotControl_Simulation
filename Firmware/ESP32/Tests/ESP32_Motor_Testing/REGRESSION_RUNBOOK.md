@@ -5,12 +5,12 @@ No production sources changed. Existing D01–D12 and D04B–N standalone target
 
 ## Four batches
 
-The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (112 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 112 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
+The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (113 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 112 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
 
 | Batch | Inventory | Automated in this revision |
 |---|---:|---:|
 | 1 Discovery and communication | 24 | 22 candidate entries |
-| 2 Configuration and commissioning | 34 | 0; original state-specific procedures retained |
+| 2 Configuration and commissioning | 35 | 0; original state-specific procedures retained |
 | 3 Timing and fault containment | 38 | 0; profile/system qualification required |
 | 4 Physical motion and integration | 16 | 0; existing locks/physical prerequisites retained |
 
@@ -19,12 +19,12 @@ The exhaustive path inventory for the inspected test menus is `tools/regression_
 Verify the actual nameplate, actual CAN node (not inferred from J3), correct model-rated supply and independently established continuous torque inhibition with CAN alive, secured unloaded stationary fixture, isolated 1 Mbit/s bus and independent cutoff. No assumption that J2 limits apply. Complete the original 2A reference capture before D02. Close other serial monitors. In ESP-IDF PowerShell from this directory:
 
 ```powershell
-python tools/run_regression.py --batch 1 --joint 3 --port COM3
+python tools/run_regression.py --batch 1 --joint 3 --port COM3 --power-state cold
 ```
 
 The runner asks for confirmed node, actual nameplate, measured rated supply and explicit INHIBITED authorization. It first runs offline runner tests. It builds/flashes DREG once using a short checkout-specific directory under the OS temporary directory (override with `--build-dir D:\gp-dreg` on Windows), then selects original read-only tests over serial. The D02 original 2A comparison remains a local operator checkpoint. No motor power cycle or configuration write is automated. Each original subtest executes at most once in a fresh ESP32 boot; only an explicit NEXT acknowledged by DREG causes a software reboot. A returned function is not PASS. Stop on unexpected reset, failed acquisition, nonzero transport counters or D04 latch; do not automatically retry or advance. Mapping discrepancies and calibration review are distinct from acquisition success.
 
-D04 requires all three operator-approved timing arguments `--hb-timeout`, `--feedback-timeout`, `--observe-seconds`; no fabricated defaults. If not supplied its row is BLOCKED. D06 captures 16 samples; no calibrated angle asserted. D03 retains original strict optional timeout behavior; any failure stops the sequence. After reviewing the raw log and establishing a safe new read-only baseline, explicit `--start <ID>` starts a separate evidence run, not an inherited PASS or automatic retry.
+D04 requires all three operator-approved timing arguments `--hb-timeout`, `--feedback-timeout`, `--observe-seconds`; no fabricated defaults. If not supplied its row is BLOCKED. D06 captures 16 samples; no calibrated angle asserted. D03 retains original strict acquisition verdict. Default: failure stops the sequence. J2/node2 may opt into `--continue-known-od-timeouts` for the exact historical 2620/6061 terminal timeouts only, after unchanged read counts, clean counters and a 2.5 s same-driver receive-only quarantine (no orphan SDO or unexpected heartbeat/EMCY; at least two stable heartbeats). Original FAIL remains FAIL. This is a finite bench observation, not a proven bound or permission for writes/motion. Other joints have no inherited exception. After reviewing the raw log and establishing a safe new read-only baseline, explicit `--start <ID>` starts a separate evidence run, not an inherited PASS or automatic retry. `--only <ID>` executes exactly one automated Batch 1 case. Power history defaults to unknown; a cold snapshot needs operator-confirmed actual cold power-up, not just an ESP32 reset. No automatic motor power cycle. D04 is last because missing idle TPDO4 can deliberately latch feedback loss.
 
 Use `python tools/run_regression.py --batch 2 --plan` (or 3/4) to inspect the other batches. Those batches are not executable by the runner yet. J2 hard-coded tests remain blocked on J3 until raw M8010 evidence and reviewed per-joint guards are available. Existing J2 motion lock WL-PANIC-01 remains unchanged. No second-board tests with a motor connected.
 
@@ -36,3 +36,16 @@ Source inspection and inventory uniqueness/count check completed through reposit
 
 ### J2 runner validation — 14 Dec 2026
 14/14 offline runner tests passed on bench PC. Initial configuration failed on reserved CMake TEST token; corrected at 10d6cff. Next attempt configured and generated successfully, but Windows ESP-IDF mbedTLS compilation failed opening a dependency file with CMake warning about object path length. No flash or application CAN traffic occurred. Short external build directory correction introduced; retry pending. Neither failure constitutes a motor failure or completed Batch 1.
+
+### J2 first physical Batch 1 run — 14 Dec 2026
+External short build directory resolved Windows build failure. User-provided terminal summary: D01/D02 and 12 other acquisition entries PASS (14 total); D03 r/a/cold and D06-c REVIEW (4); D04 BLOCKED (timing parameters absent); D03-s FAIL; D03-mode/limit, D05-d and 2A-UI NOT RUN. D03-s: 29 valid OD reads, 30/30 TX, 2620:00 no reply, no explicit abort, TEC/REC/bus errors/drops 0, TX not blocked. This reproduces historical J2 optional-object timeout in operational and PRE-OP tests including after prior motor power cycles. Original fail verdict and full logs retained. Full per-case log folder not independently reviewed here. First multi-test dispatch/reboot path physically exercised; not full suite acceptance. New isolation, power provenance, quarantine and continuation changes require another build and host/hardware verification.
+
+### State-dependent sequence (reviewed against original source and audit)
+- Cold discovery: confirm actual cold history before D03-cold; record raw state before configuration. ESP32 software reboot is not motor power cycling. A warm session may run independent read-only cases, but cannot claim a new cold observation.
+- Configuration chain 2A: D04B → D04C → D04-fast (historical 100 ms heartbeat retest; independent review of expected idle-feedback latch) → D04D → D04E → D04F → D04G → D04H. Preserve motor power and retained configuration/state, especially between STOP and passive/probe/recovery tests. No automatic recovery of a failure.
+- Configuration chain 2B: actual cold checkpoint before D04I (original guard requires 05, mode1, 1000 ms producer/type FF). D04I → D04J → D04K. Healthy PRE-OP OD exception probes are separate read-only experiments before D04L → D04M → D04N. N leaves 04/0020; do not send D03 healthy-only preflight or assume mode1.
+- Separate D05 mode1 preparation and mode7 NMT reset/gate experiments: require original state-specific checks, not a single shared setup. Reset communication/app tests k/a start from exact neutral healthy PRE-OP mode7, 100 ms producer/type1; application reset may revert producer to 1000 ms. Gate/mode experiments o/g/s/m have separate 1000 ms producer entry guard. Do not force these conditions by unsupervised commands.
+- Separate cold D08-I → C (mode7 PRE-OP, cache still zero before C); no motor repower between them. D08 lowercase a requires cold disabled mode1, uppercase A/AP requires verified disabled operational mode1; AS/AT/AF can use reviewed warm states. AR deliberately stages an unsynchronized marker then resets ESP32; terminal experiment, no further SYNC or automatic restart. The original shutdown instruction remains. GP and other fault tests are independent terminal experiments.
+- D08 N/V/B contain historical fixed raw encoder-cache values (087A1E34 / 087A1E26); not reproducible simply by re-powering. Preserve original tests and evidence; a reusable regression variant needs reviewed per-run anchors and unchanged tolerances. Do not remove these cases or loosen guards to force acceptance.
+- Original D04 cold observation used 1500 ms heartbeat timeout, 3000 ms feedback timeout, 15 s observation with verified 1000 ms producer; retest after D04C used 300/3000/10 s with 100 ms producer. These are two separate cases, not a universal parameter set.
+Batch 2–4 remain state-planned but not automated. No motor power cycle is initiated by runner or ESP32.
