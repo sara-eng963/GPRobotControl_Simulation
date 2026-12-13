@@ -2235,15 +2235,147 @@ static void y_loopback_test(void){
         ok?"PASS":"FAIL",completed,total,max_tx,max_cycle,(unsigned)b.tec,(unsigned)b.rec,
         (unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
 }
+/* D08-O: isolated two-board contention experiment. Neither endpoint may
+ * share a bus with an actuator. Only synthetic upload requests/responses
+ * and marker frames, no NMT, heartbeat, downloads, RPDO or SYNC. */
+#define O_READS 2000U
+#define O_MARKER 0x123U
+#define O_INDEX_BASE 0x4000U
+static bool o_same(const CanFrame *a,const CanFrame *b){
+    return a->id==b->id&&a->dlc==b->dlc&&!memcmp(a->data,b->data,a->dlc);
+}
+static bool o_request(unsigned seq,CanFrame *f){
+    return seq<O_READS&&canopen_sdo_build_read(NODE,(uint16_t)(O_INDEX_BASE+seq),0U,f);
+}
+static CanFrame o_reply(unsigned seq){
+    uint16_t index=(uint16_t)(O_INDEX_BASE+seq);
+    CanFrame f={.id=0x580U+NODE,.dlc=8U,
+        .data={0x43U,(uint8_t)index,(uint8_t)(index>>8),0U,
+            (uint8_t)seq,(uint8_t)(seq>>8),0xA5U,0x5AU}};
+    return f;
+}
+static CanFrame o_marker(unsigned seq){
+    CanFrame f={.id=O_MARKER,.dlc=4U,.data={(uint8_t)seq,(uint8_t)(seq>>8),
+        (uint8_t)(seq>>16),(uint8_t)(seq>>24)}};
+    return f;
+}
+static bool o_mark(const CanFrame *f,unsigned *markers){
+    CanFrame expected=o_marker(*markers+1U);
+    if(!o_same(f,&expected))return false;
+    ++*markers;return true;
+}
+static bool o_bus(bool controller){
+    D2dBusInfo b={0};
+    return d2d_transport_ok()&&d2d_info(&b)&&!b.tec&&!b.rec&&!b.drops&&
+        b.errors==(controller?d2d_arbitration_recovered():0U);
+}
+static bool o_drain(unsigned *markers){
+    D2dRx r;
+    while(d2d_pop(&r))if(!o_mark(&r.frame,markers))return fail("O_UNEXPECTED_RX");
+    return o_bus(true)||fail("O_BUS");
+}
+static void o_controller(void){
+    unsigned reads=0,markers=0;int64_t max_sdo=0;
+    if(!d2d_bus_init()){printf("D08_O_CTRL_END,FAIL,reason=INIT\n");return;}
+    bool ok=o_bus(true);
+    printf("D08_O_CTRL_BEGIN,limit=%u\n",O_READS);fflush(stdout);
+    int64_t release=now();
+    for(unsigned i=0;i<O_READS&&ok;++i){
+        while(now()<release&&ok){
+            ok=o_drain(&markers);
+            if(ok)(void)d2d_wait(release);
+        }
+        if(!ok||!o_drain(&markers)){ok=false;break;}
+        int64_t start=now(),deadline=start+8000LL,done=0;
+        CanFrame tx={0},reply=o_reply(i);
+        if(!o_request(i,&tx)||!d2d_send_read_retry(&tx,deadline,&done)){
+            ok=fail("O_TX");break;
+        }
+        bool got=false;
+        while(now()<deadline&&ok&&!got){
+            D2dRx rx;
+            if(!d2d_pop(&rx)){(void)d2d_wait(deadline);continue;}
+            if(rx.frame.id==O_MARKER){if(!o_mark(&rx.frame,&markers))ok=fail("O_MARKER");}
+            else if(rx.us>=start&&rx.us<deadline&&o_same(&rx.frame,&reply))got=true;
+            else ok=fail("O_REPLY_MISMATCH");
+        }
+        if(!ok||!got||!o_bus(true)){if(ok)ok=fail("O_REPLY_TIMEOUT_OR_BUS");break;}
+        ++reads;
+        int64_t elapsed=now()-start;if(elapsed>max_sdo)max_sdo=elapsed;
+        /* Stop after the first fully correlated recovered upload. */
+        if(d2d_arbitration_recovered())break;
+        /* Different nominal periods sweep relative phase without an external timer. */
+        release=start+1703LL;
+        if((i&31U)==31U)vTaskDelay(1);
+    }
+    /* No TX after the run. ACK bounded peer tail traffic on successful runs. */
+    int64_t tail=now()+40000LL;
+    while(ok&&now()<tail){
+        ok=o_drain(&markers);
+        if(ok)(void)d2d_wait(tail);
+    }
+    if(ok)ok=o_drain(&markers);
+    D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
+    unsigned classified=d2d_arbitration_recovered();
+    if(!info||!quiet||b.tec||b.rec||b.drops||b.errors!=classified||
+       classified>1U||!markers||(!classified&&reads!=O_READS))ok=false;
+    d2d_print_errors();d2d_print_arbitration();
+    printf("D08_O_CTRL_END,%s,reads=%u,markers=%u,classified=%u,max_sdo_us=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        !ok?"FAIL":classified?"RECOVERED_PENDING_PEER":"NO_ARBITRATION_OBSERVED",
+        reads,markers,classified,max_sdo,(unsigned)b.tec,(unsigned)b.rec,(unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
+}
+static void o_peer(void){
+    unsigned reads=0,markers=0;int64_t done=0,last=0,due=0;
+    if(!d2d_bus_init()){printf("D08_O_PEER_END,FAIL,reason=INIT\n");return;}
+    bool ok=o_bus(false);
+    int64_t end=now()+60000000LL;
+    printf("D08_O_PEER_READY\n");fflush(stdout);
+    while(ok&&now()<end){
+        if(last&&now()-last>=25000LL)break;
+        D2dRx rx;
+        if(d2d_pop(&rx)){
+            CanFrame expected={0};
+            if(!o_request(reads,&expected)||!o_same(&rx.frame,&expected)){ok=fail("O_PEER_REQUEST");break;}
+            CanFrame reply=o_reply(reads);
+            if(!d2d_send(&reply,rx.us+5000LL,&done)){ok=fail("O_PEER_REPLY");break;}
+            last=now();++reads;
+            if(reads==1U){due=last;end=last+15000000LL;}
+        }else if(last&&now()>=due){
+            CanFrame marker=o_marker(markers+1U);
+            if(!d2d_send(&marker,now()+2000LL,&done)){ok=fail("O_PEER_MARKER");break;}
+            ++markers;due+=1000LL;
+            if(due<now())due=now()+1000LL;
+        }else{
+            int64_t wake=last?due:end;
+            if(last&&last+25000LL<wake)wake=last+25000LL;
+            if(wake>end)wake=end;
+            (void)d2d_wait(wake);
+        }
+        if(!o_bus(false)){ok=fail("O_PEER_BUS");break;}
+    }
+    D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
+    if(!info||!quiet||b.tec||b.rec||b.errors||b.drops||!reads||!markers||
+       now()>=end)ok=false;
+    d2d_print_errors();d2d_print_arbitration();
+    printf("D08_O_PEER_END,%s,reads=%u,markers=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"COMPLETE":"FAIL",reads,markers,(unsigned)b.tec,(unsigned)b.rec,(unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
+}
+
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
     for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)c=ch;if(n<2U)++n;}
     if(n!=1U)return;
+    if(c=='o'){
+        printf("D08-O: TWO ESP32s/transceivers only, all motor power OFF and motor CAN cables physically disconnected, correctly terminated isolated 1 Mbit/s bus. Enter P on peer first, wait READY, then C on controller. Confirm physical isolation before choosing role. No actuator commands.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='P')o_peer();else if(count==1U&&first=='C')o_controller();else printf("D08_O_CANCELLED\n");return;
+    }
     if(c=='y'){
         printf("D08-Y: MOTOR POWER OFF and motor CAN cable physically disconnected. ESP32/transceiver only, correctly terminated isolated bus, no other CAN node. Self-reception transmits real CAN frames; no actuator may be connected. Confirm Y to start automatic 12000-frame regression.\n");
         fflush(stdout);unsigned count=0;int first=0;
