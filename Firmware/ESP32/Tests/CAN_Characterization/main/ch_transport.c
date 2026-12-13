@@ -1,6 +1,7 @@
 #include "ch_transport.h"
 #include "retry_policy.h"
 #include "ch_d04i_policy.h"
+#include "ch_commission_policy.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -43,6 +44,10 @@ static int64_t d04i_hb_limit=300000LL;
 static uint8_t d04i_state=0x05U;
 static uint16_t d04i_exception;
 static unsigned d04i_probe_read,d04i_probe_abort,d04i_probe_silent;
+static bool d04i_actual_mode7;
+static bool commission_scope, commission_measure;
+static unsigned commission_phase, commission_attempts, commission_acks, commission_gaps;
+static int64_t commission_last,commission_min,commission_max;
 static const char *d04i_nmt_result="UNSENT";
 void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
 
@@ -108,6 +113,13 @@ static bool other(const Rx *r) {
             return stop("HEARTBEAT_NOT_OPERATIONAL");
         }
         if(d04i_scope && last_hb && (r->us<=last_hb || r->us-last_hb>d04i_hb_limit)) return stop("CH12_HEARTBEAT_GAP");
+        if(commission_measure){
+            if(commission_last){int64_t gap=r->us-commission_last;
+                if(!commission_gaps||gap<commission_min)commission_min=gap;
+                if(!commission_gaps||gap>commission_max)commission_max=gap;
+                ++commission_gaps;}
+            commission_last=r->us;
+        }
         last_hb=r->us; ++heartbeat_count;
     }
     if(d04i_scope && r->id!=0x700U+address){
@@ -451,6 +463,7 @@ static bool d04i_probe(uint16_t i) {
         printf("CH12_PROBE,0x%04X,ABORT,0x%08" PRIX32 "\n",(unsigned)i,p.abort);
     }else if(p.width){
         ++d04i_probe_read;
+        if(i==0x6061U)d04i_actual_mode7=p.width==1U&&p.value==7U;
         printf("CH12_PROBE,0x%04X,READ,width=%u,value=0x%08" PRIX32 "\n",(unsigned)i,(unsigned)p.width,p.value);
     }else return stop("CH12_PROBE_NO_VERDICT");
     return true;
@@ -473,4 +486,118 @@ bool ch_d04i(char selection) {
     printf("CH12_RESULT,entry=%s,acquisition=%s,known=%u,expected=%u,probe_read=%u,probe_abort=%u,probe_silent=%u,nmt=%s,nmt_attempted=%u,motion=BLOCKED\n",
        full?"FULL":"PREOP_ONLY",ok?"COMPLETE":"INCOMPLETE",stats.valid_reads,expected,d04i_probe_read,d04i_probe_abort,d04i_probe_silent,d04i_nmt_result,(unsigned)d04i_nmt_attempted);
     return ok;
+}
+
+/* CH13: D04J then D04K, fixed non-motion volatile configuration only.
+ * Write failures latch stopped; no replay, no automatic continuation. */
+static bool commission_fail(const char *why){
+    ++stats.other_failures;
+    return stop(why);
+}
+static bool commission_write(uint16_t idx,uint8_t sub,uint8_t width,uint32_t value){
+    if(!commission_scope||!d04i_scope||d04i_state!=0x7FU||stopped||
+       !ch_commission_allowed(commission_phase,idx,sub,width,value)||
+       !quiet_until(not_before)||!last_hb||now()-last_hb>d04i_hb_limit)
+        return stop("CH13_WRITE_GUARD");
+    ChHealth before=baseline,after={0};
+    memset(bytes,0,sizeof bytes);
+    bytes[0]=width==1?0x2f:0x2b;bytes[1]=(uint8_t)idx;bytes[2]=(uint8_t)(idx>>8);
+    bytes[3]=sub;bytes[4]=(uint8_t)value;bytes[5]=(uint8_t)(value>>8);
+    memset(&tx,0,sizeof tx);tx.header.id=0x606;tx.header.dlc=8;tx.buffer=bytes;tx.buffer_len=8;
+    ++commission_attempts;
+    int64_t sent=now();
+    esp_err_t rc=twai_node_transmit(dev,&tx,0);
+    frame_log("CH13_WRITE_TX",0x606,8,bytes,sent);
+    if(rc!=ESP_OK)return commission_fail("CH13_WRITE_SUBMIT_NO_REPLAY");
+    Done d={0};bool received=false;
+    while(now()<sent+TX_WAIT_US){
+        if(xQueueReceive(doneq,&d,0)==pdTRUE){received=true;break;}
+        vTaskDelay(1);
+    }
+    printf("CH13_WRITE_TX_DONE,index=0x%04X,received=%u,ok=%u,match=%u,us=%" PRId64 "\n",(unsigned)idx,(unsigned)received,(unsigned)d.ok,(unsigned)d.match,d.us);
+    if(!health(&after)||!received||!d.match||!d.ok||d.us<sent||d.us>=sent+TX_WAIT_US||
+       !ch_no_new_error(before,after)||uxQueueMessagesWaiting(doneq)||uxQueueMessagesWaiting(errq))
+        return commission_fail("CH13_WRITE_COMPLETION_UNCONFIRMED_NO_REPLAY");
+    baseline=after;
+    int64_t end=d.us+RESPONSE_US;
+    bool ack=false;
+    while(now()<end){
+        if(!check_idle())return commission_fail("CH13_WRITE_ACK_TRANSPORT");
+        Rx f={0};
+        if(xQueueReceive(rxq,&f,0)!=pdTRUE){vTaskDelay(1);continue;}
+        if(!is_sdo(f.id)){if(!other(&f))return commission_fail("CH13_WRITE_STATE");continue;}
+        frame_log("CH13_WRITE_RX",f.id,f.len,f.data,f.us);
+        if(f.us<sent||f.us>=end||!ch_commission_ack(f.id,f.len,f.data,idx,sub))
+            return commission_fail("CH13_WRITE_ACK_INVALID_NO_REPLAY");
+        ack=true;break;
+    }
+    if(!ack)return commission_fail("CH13_WRITE_ACK_TIMEOUT_NO_REPLAY");
+    if(!quiet_until(end))return commission_fail("CH13_WRITE_ACK_GUARD");
+    ++commission_acks;++commission_phase;
+    not_before=sent+INTERVAL_US;
+    printf("CH13_WRITE_ACK,index=0x%04X,sub=%u,value=%" PRIu32 ",PASS\n",(unsigned)idx,(unsigned)sub,value);
+    return true;
+}
+static bool commission_j_baseline(unsigned mode){
+    return d04i_eq(0x2615,0,2,6)&&d04i_eq(0x6040,0,2,2)&&
+        d04i_eq(0x6041,0,2,0x0414)&&d04i_eq(0x260E,0,2,0)&&
+        d04i_eq(0x6060,0,1,mode)&&d04i_eq(0x1017,0,2,1000)&&d04i_eq(0x1403,2,1,255);
+}
+static bool commission_k_baseline(void){
+    return d04i_eq(0x2615,0,2,6)&&d04i_eq(0x6040,0,2,2)&&
+        d04i_eq(0x6041,0,2,0x0414)&&d04i_eq(0x260E,0,2,0)&&
+        d04i_eq(0x6060,0,1,7)&&d04i_eq(0x1016,0,1,1)&&
+        d04i_eq(0x1016,1,4,0x007f03e8);
+}
+static bool commission_profile(bool before){
+    return d04i_eq(0x1017,0,2,before?1000:100)&&d04i_eq(0x1005,0,4,0x80)&&
+        d04i_eq(0x1403,1,4,0x506)&&d04i_eq(0x1403,2,1,before?255:1)&&
+        d04i_eq(0x1603,0,1,1)&&d04i_eq(0x1603,1,4,0x607a0020)&&
+        d04i_eq(0x1803,1,4,0x486)&&d04i_eq(0x1803,2,1,255)&&
+        d04i_eq(0x1a03,0,1,2)&&d04i_eq(0x1a03,1,4,0x60640020)&&d04i_eq(0x1a03,2,4,0x60410010);
+}
+static bool commission_cadence(void){
+    /* RX-only window: don't compare the first new heartbeat to the
+       pre-change timestamp. Existing state/health/freshness guards run. */
+    commission_last=commission_min=commission_max=0;commission_gaps=0;
+    commission_measure=true;
+    bool ok=ch_wait_ms(3500);
+    commission_measure=false;
+    int64_t age=last_hb?now()-last_hb:-1;
+    printf("CH13_CADENCE,gaps=%u,min_us=%" PRId64 ",max_us=%" PRId64 ",age_us=%" PRId64 "\n",commission_gaps,commission_min,commission_max,age);
+    if(!ok||!ch_commission_cadence(commission_gaps,commission_min,commission_max,age))
+        return stop("CH13_CADENCE_UNVERIFIED");
+    d04i_hb_limit=300000LL;d04i_cold=false;
+    return true;
+}
+bool ch_commission(void){
+    if(!initial_ready||stopped||commission_scope)return stop("CH13_ENTRY");
+    commission_scope=true;d04i_scope=true;d04i_state=0x7f;
+    d04i_cold=true;d04i_hb_limit=1500000LL;
+    bool j=false,k=false;
+    bool ok=d04i_observe_window(0x7f)&&commission_j_baseline(1);
+    /* Consumer is independently rechecked before any write; not changed. */
+    if(ok)ok=d04i_eq(0x1016,0,1,1)&&d04i_eq(0x1016,1,4,0x007f03e8);
+    if(ok)ok=commission_write(0x6060,0,1,7)&&commission_j_baseline(7)&&
+        d04i_observe_window(0x7f)&&d04i_probe(0x6061)&&commission_j_baseline(7)&&
+        d04i_observe_window(0x7f);
+    j=ok&&commission_acks==1U&&stats.valid_reads==23U&&
+        d04i_probe_read+d04i_probe_abort+d04i_probe_silent==1U;
+    printf("CH13_D04J,requested=%s,actual=%s,known=%u,write_acks=%u,probe_read=%u,probe_abort=%u,probe_silent=%u\n",
+        j?"PASS":"INCOMPLETE",j&&d04i_actual_mode7?"VERIFIED":"UNVERIFIED",stats.valid_reads,commission_acks,d04i_probe_read,d04i_probe_abort,d04i_probe_silent);
+    if(j&&d04i_probe_read&&!d04i_actual_mode7)ok=stop("CH13_ACTUAL_MODE_CONTRADICTION");
+    if(j&&ok){
+        unsigned before=stats.valid_reads;
+        ok=commission_k_baseline()&&commission_profile(true)&&
+            commission_write(0x1017,0,2,100)&&d04i_eq(0x1017,0,2,100)&&
+            commission_k_baseline()&&commission_cadence()&&
+            commission_write(0x1403,2,1,1)&&d04i_eq(0x1403,2,1,1)&&
+            commission_profile(false)&&commission_k_baseline()&&commission_cadence()&&ch_poll_idle();
+        k=ok&&stats.valid_reads-before==45U&&commission_acks==3U;
+        printf("CH13_D04K,configuration=%s,known=%u,write_acks=%u,consumer_ms=1000\n",k?"PASS":"INCOMPLETE",stats.valid_reads-before,commission_acks-1U);
+    }else puts("CH13_D04K,configuration=NOT_RUN");
+    printf("CH13_RESULT,acquisition=%s,known=%u,write_attempts=%u,write_acks=%u,actual_mode=%s,motion=BLOCKED\n",
+        j&&k?"COMPLETE":"INCOMPLETE",stats.valid_reads,commission_attempts,commission_acks,
+        j&&d04i_actual_mode7?"VERIFIED":"UNVERIFIED");
+    return j&&k;
 }
