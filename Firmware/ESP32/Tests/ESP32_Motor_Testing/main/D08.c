@@ -1881,6 +1881,7 @@ static void w_test(void){
         (unsigned)w_manual_early_stop,w_manual_ms());
     printf("D08_W_MANUAL_PROFILE,requested_rpm=%" PRId32 ",reached=%u,stop_budget_ms=%u\n",w_manual_rpm(),(unsigned)w_manual_reached,w_manual_stop_ms());
     printf("D08_W_LAST_TX_BEFORE_CLEANUP,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",(unsigned)last_before_cleanup.id,last_before_cleanup.stage,last_before_cleanup.submit_rc,(unsigned)last_before_cleanup.callback_seen,(unsigned)last_before_cleanup.callback_ok,last_before_cleanup.start_us,last_before_cleanup.callback_us,last_before_cleanup.deadline_us,last_before_cleanup.return_us);
+    d2d_print_errors();
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -1893,15 +1894,39 @@ static void w_test(void){
     }
 }
 
+/* One isolated no-peer read: validate capture of a failed transmission,
+ * not the cause of the original deceleration event. No motor power or
+ * CAN peer; no NMT, enable, write, PDO, SYNC, heartbeat or retries. */
+static void x_no_ack_test(void){
+    if(!d2d_bus_init()){printf("D08_X_END,STOPPED,reason=INIT\n");return;}
+    D2dBusInfo before={0},after={0};
+    bool entry=d2d_info(&before)&&!before.errors&&!before.tec&&!before.rec&&!before.drops;
+    CanFrame f={0};int64_t done=0;bool attempted=false,sent=false;
+    if(entry&&canopen_sdo_build_read(NODE,0x6041U,0U,&f)){
+        attempted=true;sent=d2d_send(&f,now()+8000LL,&done);
+    }
+    D2dTxDiagnostic tx=d2d_last_tx();
+    bool info=d2d_info(&after),quiet=d2d_bus_quiet();
+    printf("D08_X_TX,attempted=%u,sent=%u,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",(unsigned)attempted,(unsigned)sent,(unsigned)tx.id,tx.stage,tx.submit_rc,(unsigned)tx.callback_seen,(unsigned)tx.callback_ok,tx.start_us,tx.callback_us,tx.deadline_us,tx.return_us);
+    printf("D08_X_BUS,tec=%u,rec=%u,errors=%u,drops=%u,state=%d,quiet=%u\n",(unsigned)after.tec,(unsigned)after.rec,(unsigned)after.errors,(unsigned)after.drops,after.state,(unsigned)quiet);
+    d2d_print_errors();
+    printf("D08_X_END,%s,attempted=%u,physical_motion_commands=0\n",entry&&attempted&&!sent&&info&&quiet?"EXPECTED_TX_FAILURE_REVIEW_FLAGS":"INCONCLUSIVE",(unsigned)attempted);
+}
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
     for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)c=ch;if(n<2U)++n;}
     if(n!=1U)return;
+    if(c=='x'){
+        printf("D08-X: power OFF motor and physically isolate its CAN connector before this test; ESP32/transceiver only with correct bus termination. One read-only SDO, intentionally no ACK. Confirm X.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='X')x_no_ack_test();else printf("D08_X_CANCELLED\n");return;
+    }
     if(c=='s'){d2d_simulate();return;}
     if(c=='h'){d2d_simulate_heartbeat();return;}
     if(c=='q'){d2d_simulate_trajectory();return;}
