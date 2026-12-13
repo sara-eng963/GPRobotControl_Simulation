@@ -2182,15 +2182,74 @@ static void x_no_ack_test(void){
     d2d_print_errors();
     printf("D08_X_END,%s,attempted=%u,physical_motion_commands=0\n",entry&&attempted&&!sent&&info&&quiet?"EXPECTED_TX_FAILURE_REVIEW_FLAGS":"INCONCLUSIVE",(unsigned)attempted);
 }
+/* Single-board real driver regression; no motor or other node may be
+ * connected. Self-test removes ACK dependence, not physical TX. Exercises
+ * actual timed transport callbacks and same read-retry entry point, but
+ * cannot induce external arbitration or establish its recovery. */
+static void y_loopback_test(void){
+    const unsigned total=12000U;
+    unsigned completed=0;int64_t max_tx=0,max_cycle=0;
+    if(!d2d_bus_init_loopback()){
+        printf("D08_Y_END,FAIL,reason=INIT\n");return;
+    }
+    bool ok=true;
+    D2dBusInfo b={0};
+    printf("D08_Y_BEGIN,frames=%u,isolated_self_reception=1,actuator_commands=0\n",total);
+    fflush(stdout);
+    for(unsigned i=0;i<total&&ok;++i){
+        int64_t start=now(),deadline=start+8000LL,done=0;
+        /* Only SDO-upload shaped requests, no writes or PDO commands.
+         * Index/subindex variation enables exact byte comparison. */
+        CanFrame f={0};
+        uint16_t idx=(i&1U)?0x6041U:0x6064U;
+        if(!canopen_sdo_build_read(NODE,idx,0U,&f)||
+           !d2d_send_read_retry(&f,deadline,&done)){ok=fail("Y_TX");break;}
+        int64_t dt=done-start;if(dt>max_tx)max_tx=dt;
+        bool received=false;
+        while(now()<deadline){
+            D2dRx r;
+            if(!d2d_pop(&r)){(void)d2d_wait(deadline);continue;}
+            if(r.us<start||r.us>=deadline||r.frame.id!=f.id||
+               r.frame.dlc!=f.dlc||memcmp(r.frame.data,f.data,f.dlc)){
+                ok=fail("Y_RX_MISMATCH");break;
+            }
+            received=true;break;
+        }
+        if(!ok||!received){if(ok)ok=fail("Y_RX_TIMEOUT");break;}
+        if(!d2d_transport_ok()||!d2d_info(&b)||b.tec||b.rec||b.errors||b.drops||
+           d2d_arbitration_recovered()){ok=fail("Y_BUS");break;}
+        dt=now()-start;if(dt>max_cycle)max_cycle=dt;
+        ++completed;
+        /* Three pacing regimes: 2ms, 1ms and back-to-back. Yield each
+         * 32 frames to keep idle task service during the burst phase. */
+        int64_t release=start+(i<4000U?2000LL:i<8000U?1000LL:0LL);
+        while(now()<release&&d2d_transport_ok())(void)d2d_wait(release);
+        if((i&31U)==31U)vTaskDelay(1);
+        D2dRx unexpected;
+        if(d2d_pop(&unexpected)){ok=fail("Y_DUPLICATE_RX");break;}
+    }
+    bool info=d2d_info(&b),quiet=d2d_bus_quiet();
+    if(!info||!quiet||b.tec||b.rec||b.errors||b.drops||completed!=total)ok=false;
+    d2d_print_errors();d2d_print_arbitration();
+    printf("D08_Y_END,%s,completed=%u,expected=%u,max_tx_us=%" PRId64 ",max_cycle_us=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"PASS":"FAIL",completed,total,max_tx,max_cycle,(unsigned)b.tec,(unsigned)b.rec,
+        (unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
+}
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
     for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)c=ch;if(n<2U)++n;}
     if(n!=1U)return;
+    if(c=='y'){
+        printf("D08-Y: MOTOR POWER OFF and motor CAN cable physically disconnected. ESP32/transceiver only, correctly terminated isolated bus, no other CAN node. Self-reception transmits real CAN frames; no actuator may be connected. Confirm Y to start automatic 12000-frame regression.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='Y')y_loopback_test();else printf("D08_Y_CANCELLED\n");return;
+    }
     if(c=='x'){
         printf("D08-X: power OFF motor and physically isolate its CAN connector before this test; ESP32/transceiver only with correct bus termination. One read-only SDO, intentionally no ACK. Confirm X.\n");
         fflush(stdout);unsigned count=0;int first=0;
