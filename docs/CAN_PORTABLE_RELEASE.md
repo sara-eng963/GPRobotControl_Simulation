@@ -35,10 +35,32 @@ Source audit: [CAN_HARDWARE_AUDIT.md at experimental head 977f8fb](https://githu
 | P07 STM32 transport | Deferred for replacement MCU; retained unbound candidate |
 | P08 fault containment | User reported targeted 11/11 on P08 workflow |
 | P09 signed counts / conversion | User reported targeted 11/11 in 0.04 s on P09 workflow |
-| P10 portable ownership | This revision; verification pending |
+| P10 portable ownership | PASS: isolated 6/6, ABI PASS, 9/9 mutations rejected, full CTest 67/67 at 0457603 |
 
 The logs for P08 and P09 do not reproduce the commit SHA in the submitted
 excerpt. Do not treat them as independently authenticated revision records.
+
+## Final native verification record
+
+Operator Ubuntu/WSL transcript identifies exact HEAD
+`045760329d272fe7d9499a429ac128d83bbf6abf` on
+`release/can-production-finalization`.
+
+- Standalone isolated CANComm/ServoDrive compilation: 6/6 executables passed.
+- A02 adapter ABI and canonical header tracing: PASS. Both native layouts
+  sizeof=448, align=8, SDO offset=376, permission=408, initialized=428,
+  owner_check=432. These are native host offsets, not a target ABI.
+- C2B executable negative mutations: 9/9 rejected.
+- Existing CMake application build: successful.
+- Complete registered CTest suite: 67/67 passed, 0 failed, 112.92 seconds.
+- Nonfatal compiler warning in STM32 Common/Inc/reset_diagnostics.h:
+  RESET_FLAG_LPWR2 enumerator exceeds ISO C int range before C2X.
+  Outside the portable CAN scope; not corrected in this release.
+
+Disposition: native-software-verified portable module baseline for further
+integration, not a qualified powered controller. The open deployment gates
+below remain unchanged. The verification record commit changes documentation
+only; the tested code revision remains the SHA above.
 
 ## Integration contract
 
