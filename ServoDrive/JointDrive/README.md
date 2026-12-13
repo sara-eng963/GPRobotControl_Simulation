@@ -8,7 +8,7 @@ Supervisor / robot states
        └─ DriveCommissioningPort (BOOT: identity, network, SDO)
              ↓ CANopen adapters
           CanopenMaster (CiA-402 + AVATAR PDO/NMT/SDO)
-             ↓ CanBackend (SIL Kit today; STM32 FDCAN later)
+             ↓ CanBackend (host simulation or replacement MCU adapter)
           Six AVATAR M nodes
 ```
 
@@ -48,9 +48,10 @@ RPDO4 frames followed by SYNC.
   also requires feedback_valid. BOOT explicitly tests feedback separately;
   `joint_drive_port_ready()` remains canonical for motion permission.
 - `JointDrivePort.send_targets` is one coordinated six-axis *transaction*.
-  A successful return reports software/backend acceptance, **not** verified
-  bus delivery nor physical motion completion. States separately require
-  post-command fresh feedback and apply timeouts.
+  Queue-only simulation reports backend acceptance. Confirmed-cycle mode
+  requires confirmed RPDO4/SYNC transmission and correlated TPDO4 feedback;
+  neither path proves physical motion completion. States separately apply
+  following-error and feedback timeouts.
 - A position snapshot is not automatically coherent across axes unless the
   backend/owner enforces that. TPDO counters remain per-axis.
 - `state_boot` performs drive commissioning via `DriveCommissioningPort`
@@ -167,6 +168,16 @@ Existing application states assume a common scale and neutral-cache
 equality; verify that equivalence for every installed axis before using
 them for powered motion. No per-axis calibration or physical limit is
 invented, and no motion authorization is granted by this constructor.
+
+## Portable module integration
+
+The canonical master is `../../CANComm/CANopen/canopen_master.c` and its
+header. The old STM32 entry points forward to it. Compile either the
+canonical unit or its forwarding unit, never both. A replacement MCU
+needs a backend, monotonic clock and serialized owner for the CAN master;
+the separate application state/safety integration still needs porting.
+For protocol-only verification, run `bash CANComm/Tests/run_portable_can_tests.sh`.
+See [release scope and evidence](../../docs/CAN_PORTABLE_RELEASE.md).
 
 ## Regression checks
 
