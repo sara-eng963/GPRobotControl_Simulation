@@ -741,6 +741,7 @@ enum {U_COLD,U_TO_PREOP,U_PREOP,U_TO_OP,U_OP,U_TO_FINAL,U_FINAL};
 static unsigned u_phase,u_hb_count,u_hb_tx,u_rpdo,u_tpdo,u_sync,u_completed;
 static unsigned u_config,u_prime;
 static int64_t u_hb_last,u_hb_due,u_hb_tx_last,u_hb_gap,u_fresh_limit=1350000LL;
+static int64_t z_read_deadline;
 static int64_t u_rpdo_done,u_reply_time,u_release_max,u_cycle_max,u_latency_max,u_latency_sum;
 static uint8_t u_cold_state;
 static bool u_bootup_seen;
@@ -1011,6 +1012,11 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("U_SDO_BUILD");
     int64_t end=now()+sdo_budget;
     if(w_live&&end>w_end)end=w_end;
+    if(z_read_deadline){
+        if(!a_position_readonly||write||u_hb_due)return fail("Z_READ_ONLY_GUARD");
+        if(end>z_read_deadline)end=z_read_deadline;
+        if(now()>=end)return fail("Z_CYCLE_DEADLINE");
+    }
     if(k_stress){k_sdo_index=idx;k_sdo_start=now();k_sdo_reply=0;}
     bool sent=d2d_send(&f,end,&done);
     if(k_stress)k_tx=d2d_last_tx();
@@ -1721,6 +1727,84 @@ static void a_position_test(void){
     printf("No movement or enable authorized. Switch off motor supply safely after the read-only capture.\n");
 }
 
+/* D08-Z: sustained paired feedback uploads, no actuation-capable
+ * frames. Distinct from burst T and short RPDO/SYNC U. No controller
+ * heartbeat is sent and any NMT/status change stops the experiment. */
+#define Z_CYCLES 5000U
+static unsigned z_cycles,z_reads;
+static int64_t z_release_max,z_cycle_max,z_cycle_sum,z_elapsed;
+static uint32_t z_pos,z_sw;
+static bool z_run(void){
+    int64_t end=now()+4000000LL;
+    while(now()<end&&u_hb_count<3U){
+        if(!u_drain()||!u_clean())return false;
+        if(u_hb_count<3U)(void)d2d_wait(end);
+    }
+    if(u_hb_count<3U||!u_fresh()||(u_cold_state!=5U&&u_cold_state!=0x7FU))
+        return fail("Z_COLD_HEARTBEAT");
+    uint32_t entry_sw=0,vel=0,cache=0;
+    if(!u_eq(0x2615,0,2,NODE)||!u_eq(0x6040,0,2,2U)||
+       !u_read(0x6041,0,2,&entry_sw)||!u_eq(0x260E,0,2,0U)||
+       !u_eq(0x6060,0,1,1U)||!u_eq(0x1017,0,2,1000U)||
+       !u_eq(0x60FF,0,4,0U)||!u_read(0x607A,0,4,&cache)||
+       !w_stationary_sample(&z_pos,&vel))return false;
+    if(!w_stationary_status(entry_sw))return fail("Z_COLD_DISABLED_REQUIRED");
+    u_neutral=z_pos;u_neutral_valid=true;
+    const int64_t start=now()+2000LL;
+    for(unsigned i=0;i<Z_CYCLES;++i){
+        const int64_t release=start+(int64_t)i*PERIOD_US;
+        if(!u_wait(release))return false;
+        const int64_t actual_release=now();
+        int64_t lag=actual_release-release;
+        if(lag>z_release_max)z_release_max=lag;
+        z_read_deadline=release+PERIOD_US;
+        if(actual_release>=z_read_deadline)return fail("Z_RELEASE_DEADLINE");
+        if(!u_read(0x6064,0,4,&z_pos))return false;
+        ++z_reads;
+        if(raw_diff(z_pos,u_neutral)>8)return fail("Z_POSITION_CHANGED");
+        if(!u_read(0x6041,0,2,&z_sw))return false;
+        ++z_reads;
+        if(z_sw!=entry_sw){bad_value=z_sw;return fail("Z_STATUS_CHANGED");}
+        if(!u_drain()||!u_fresh()||!u_clean())return false;
+        int64_t finish=now();
+        if(finish>=z_read_deadline)return fail("Z_CYCLE_DEADLINE");
+        int64_t duration=finish-release;
+        if(duration>z_cycle_max)z_cycle_max=duration;
+        z_cycle_sum+=duration;
+        z_elapsed=finish-start;
+        ++z_cycles;
+        z_read_deadline=0;
+    }
+    if(!u_wait(start+(int64_t)Z_CYCLES*PERIOD_US))return false;
+    z_elapsed=now()-start;
+    return u_eq(0x6040,0,2,2U)&&u_eq(0x6041,0,2,entry_sw)&&
+           u_eq(0x260E,0,2,0U)&&u_eq(0x6060,0,1,1U)&&
+           u_eq(0x60FF,0,4,0U)&&u_eq(0x607A,0,4,cache)&&
+           w_stationary_sample(&z_pos,&vel)&&raw_diff(z_pos,u_neutral)<=8&&u_clean();
+}
+static void z_test(void){
+    a_position_readonly=true;
+    if(!d2d_bus_init()){printf("D08_Z_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean()&&z_run();
+    z_read_deadline=0;
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops||
+       u_config||u_hb_tx||u_rpdo||u_sync||z_cycles!=Z_CYCLES||
+       z_reads!=2U*Z_CYCLES)ok=false;
+    printf("D08_Z_END,%s,cycles=%u,reads=%u,elapsed_us=%" PRId64
+           ",release_max_us=%" PRId64 ",cycle_max_us=%" PRId64
+           ",cycle_mean_us=%" PRId64 ",reason=%s\n",
+           ok?"COMPLETE_READ_ONLY":"STOPPED",z_cycles,z_reads,z_elapsed,z_release_max,
+           z_cycle_max,z_cycles?z_cycle_sum/z_cycles:0,reason);
+    printf("D08_Z_BUS,config=%u,hb_tx=%u,rpdo=%u,sync=%u,hb_rx=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,index=%04X,state=%02X,sw=%04" PRIX32 ",pos=%08" PRIX32 ",bad_id=%03X,bad_dlc=%u,data=",
+           u_config,u_hb_tx,u_rpdo,u_sync,u_hb_count,(unsigned)u_bus.tec,(unsigned)u_bus.rec,
+           (unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,(unsigned)failed_index,
+           (unsigned)u_cold_state,z_sw,z_pos,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",(unsigned)bad_data[i]);
+    putchar('\n');
+    printf("Read-only SDO timing; not movement, PDO/SYNC or physical fault-stop qualification. Safely switch off motor supply.\n");
+}
+
 static void k_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_K_END,STOPPED,reason=INIT\n");return;}
@@ -1803,7 +1887,7 @@ static void w_test(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -1829,6 +1913,15 @@ void app_main(void){
 #else
         printf("D08_R_HW_BLOCKED: independent recovery fixture not reviewed; no CAN initialized.\n");
 #endif
+        return;
+    }
+    if(c=='z'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_Z_BLOCKED_JOINT\n");return;}
+        printf("D08-Z: cold disabled J2, secured unloaded fixture, clear area, rated supply, sole CAN controller. 5000 consecutive 2ms cycles, two read-only SDO uploads each. No downloads, heartbeat TX, NMT, PDO, SYNC or enable. Do not handle the actuator while powered. Confirm Z only with verified safe stationary bench state.\n");
+        fflush(stdout);
+        unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='Z')z_test();else printf("D08_Z_CANCELLED\n");
         return;
     }
     if(c=='a'){
