@@ -245,7 +245,7 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
     master->drive_command_permission = master->initialized && permitted &&
-        !master->confirmed_cycle_fault &&
+        can_backend_valid(master->backend) && !master->confirmed_cycle_fault &&
         (!master->backend->confirmed_cycle_required || confirmed_cycle_supported(master));
 }
 
@@ -473,6 +473,10 @@ bool canopen_master_poll(
     }
 
     master->confirmed_poll_ready = false;
+    if (!can_backend_valid(master->backend)) {
+        canopen_master_set_drive_permission(master, false);
+        return false;
+    }
     const bool strict = master->backend->confirmed_cycle_required &&
                         confirmed_cycle_supported(master);
     if (strict)
@@ -635,7 +639,8 @@ bool canopen_master_send_sync(
     );
 
     /* Physical SYNC is private to a fully validated target cycle. */
-    if (master->backend->confirmed_cycle_required) return false;
+    if (!can_backend_valid(master->backend) ||
+        master->backend->confirmed_cycle_required) return false;
 
     frame.id =
         CANOPEN_COBID_SYNC;
@@ -793,6 +798,10 @@ bool canopen_master_send_target_cycle(
         return false;
     }
 
+    if (!can_backend_valid(master->backend)) {
+        canopen_master_set_drive_permission(master, false);
+        return false;
+    }
     TRACE_CAN_BEGIN();
     if (master->backend->confirmed_cycle_required) {
         const bool ok = confirmed_target_cycle(master, target_positions);

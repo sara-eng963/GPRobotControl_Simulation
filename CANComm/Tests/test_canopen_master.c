@@ -264,6 +264,14 @@ static void test_confirmed_cycle(void)
 int main(void)
 {
     test_confirmed_cycle();
+    /* A broken composition must fail closed rather than dereference NULL. */
+    bool missing_owner=true;
+    CanopenMaster missing={.initialized=true,.owner_check=fake_runtime_owner,
+        .owner_check_context=&missing_owner};
+    canopen_master_set_drive_permission(&missing,true);
+    CHECK(!missing.drive_command_permission && !canopen_master_poll(&missing,0U) &&
+          !canopen_master_send_sync(&missing),
+          "Missing backend denies permission and poll without crashing");
     FakeCan fake =
         {0};
 
