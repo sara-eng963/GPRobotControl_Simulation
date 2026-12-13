@@ -757,6 +757,9 @@ static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
 static bool w_high_speed,w_manual_reached,w_continuous,w_live_changes;
 #define WL_RUN_LIMIT_MS 60000U
+/* WL-PANIC-01: locked pending real driver/root-cause and stopping review. */
+static const bool w_motion_release=false;
+static bool w_auto,w_auto_complete;
 static int32_t w_live_request;
 static unsigned w_live_steps,w_live_settled,w_live_mask,w_live_changes_ok;
 static struct {int32_t rpm;int64_t command_us,settled_us;unsigned samples;int32_t min,max;int64_t sum;} w_live_trace[16];
@@ -802,7 +805,7 @@ static void w_console_stop(void *arg){
             __atomic_store_n(&w_stop_requested,true,__ATOMIC_RELEASE);
             break;
         }
-        if(w_live_changes&&(c=='1'||c=='2'||c=='5')){
+        if(w_live_changes&&!w_auto&&(c=='1'||c=='2'||c=='5')){
             int32_t rpm=c=='1'?100:(c=='2'?250:500);
             __atomic_store_n(&w_live_request,rpm,__ATOMIC_RELEASE);
         }
@@ -1503,6 +1506,7 @@ static bool w_live_segment(void){
     int64_t cmd=w_cont_start,stable_since=0;
     const int64_t run_end=w_cont_start+(int64_t)WL_RUN_LIMIT_MS*1000LL;
     unsigned outside=0;bool settled=false;
+    static const int32_t auto_targets[]={500,250,100,500};
     for(;;){
         if(w_live_steps==UINT32_MAX)return fail("WL_COUNT");
         unsigned j=w_live_steps++%16U;
@@ -1536,6 +1540,16 @@ static bool w_live_segment(void){
                 if(speed>w_live_trace[j].max)w_live_trace[j].max=speed;
                 if(w_stop())break;
                 int32_t requested=__atomic_exchange_n(&w_live_request,0,__ATOMIC_ACQ_REL);
+                if(w_auto){
+                    requested=0;
+                    /* Require 0.5s confirmed acquisition plus another 5s
+                     * continuously in tolerance. A transient resets the dwell. */
+                    if(stable_since&&t-stable_since>=5500000LL&&now()<run_end){
+                        if(w_live_steps==4U){w_auto_complete=true;break;}
+                        if(w_live_steps>4U)return fail("WL_AUTO_SEQUENCE");
+                        requested=auto_targets[w_live_steps];
+                    }
+                }
                 if(requested&&requested!=w_target){
                     if(w_stop()||now()>=run_end)break;
                     w_end=now()+200000LL;
@@ -1546,9 +1560,9 @@ static bool w_live_segment(void){
             if(w_stop())break;
             if(!u_wait(now()+40000LL))return false;
         }
-        if(w_stop()||now()>=run_end)break;
+        if(w_stop()||w_auto_complete||now()>=run_end)break;
     }
-    w_cont_stop_seen=now();w_manual_early_stop=w_stop();w_timeout_stop=!w_manual_early_stop;
+    w_cont_stop_seen=now();w_manual_early_stop=w_stop();w_timeout_stop=!w_manual_early_stop&&!w_auto_complete;
     return true;
 }
 static bool w_run(void){
@@ -2073,6 +2087,7 @@ static void w_test(void){
     }
     bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors!=(w_live_changes?d2d_arbitration_recovered():0U)||u_bus.drops)ok=false;
+    if(w_auto&&(!w_auto_complete||w_stop()||w_timeout_stop||w_live_steps!=4U||w_live_settled!=4U||w_live_changes_ok!=3U||w_live_mask!=7U||u_hb_gap>102000LL||w_stage!=7U||u_phase!=U_FINAL))ok=false;
     printf("D08_W_END,%s,stage=%u,commands=%u,samples=%u,tpdo3=%u,hb=%u,hb_max_gap_us=%" PRId64 ",peak_pos_raw=%" PRId32 ",peak_neg_raw=%" PRId32 ",reason=%s\n",
         ok?"COMPLETE":"STOPPED",w_stage,w_commands,w_samples,w_pdo3,u_hb_tx,u_hb_gap,w_peak_pos,w_peak_neg,reason);
     printf("Switch off motor power NOW using independent cutoff; no further CAN commands. On unexpected motion/fault use cutoff immediately, not after logging.\n");
@@ -2126,6 +2141,7 @@ static void w_test(void){
             w_log[i].t,w_log[i].stage,w_log[i].target,w_log[i].speed,w_log[i].position,w_log[i].cw,w_log[i].sw,
             w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed,w_log[i].target_read,w_log[i].alarm);
     }
+    if(w_auto)printf("D08_WA_END,%s,sequence_complete=%u,steps=%u,settled=%u,manual_abort=%u,timeout=%u\n",ok?"PASS":"FAIL",(unsigned)w_auto_complete,w_live_steps,w_live_settled,(unsigned)w_stop(),(unsigned)w_timeout_stop);
     if(w_live_changes){
         unsigned retained_steps=w_live_steps>16U?16U:w_live_steps;
         for(unsigned k=0;k<retained_steps;++k){
@@ -2241,21 +2257,23 @@ void app_main(void){
         return;
     }
     if(c=='w'){
+        if(!w_motion_release){printf("D08_W_BLOCKED,WL-PANIC-01; motion qualification pending driver investigation. No CAN initialized.\n");return;}
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
         printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects bounded 500 rpm; C selects supervised continuous 500 rpm until 0; L selects live changes using keys 1=100, 2=250, 5=500, 0=stop. All require separate physical-stop confirmation. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count==1U&&(first=='V'||first=='C'||first=='L')){
+        if(count==1U&&(first=='V'||first=='C'||first=='L'||first=='A')){
             const bool continuous=first!='V';
             /* Operator reports a secured bench, checked wiring and added emergency
              * power cutoff; local verification remains mandatory before arming. */
-            printf("D08-W%s: 500 MOTOR rpm, %s, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Continuous operation must be attended; monitor motor/supply temperature. Do not arm if any condition is unverified. Enter %c to certify all conditions locally.\n",first=='L'?"L":(continuous?"C":"V"),first=='L'?"60 s maximum live demand":(continuous?"no fixed run duration":"8 s maximum nonzero demand"),first);
+            printf("D08-W%s: 500 MOTOR rpm, %s, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Continuous operation must be attended; monitor motor/supply temperature. Do not arm if any condition is unverified. Enter %c to certify all conditions locally.\n",first=='A'?"A":(first=='L'?"L":(continuous?"C":"V")),(first=='L'||first=='A')?"60 s maximum live demand":(continuous?"no fixed run duration":"8 s maximum nonzero demand"),first);
             fflush(stdout);unsigned n=0;int ch0=0;
             for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)ch0=ch;if(n<2U)++n;}
             if(n!=1U||ch0!=first){printf("D08_WV_WC_CANCELLED\n");return;}
-            w_live_changes=first=='L';w_continuous=continuous;w_high_speed=true;w_manual=true;
-            if(w_live_changes){printf("Live commands: 1=100, 2=250, 5=500 motor RPM; 0=terminal normal stop. Wait for each speed to settle. Initial target 500. Live demand limited to 60s then ordinary zero/disable sequence; only one classified read arbitration retry per run.\n");fflush(stdout);}
+            w_auto=first=='A';w_live_changes=first=='L'||w_auto;w_continuous=continuous;w_high_speed=true;w_manual=true;
+            if(w_auto){printf("Automatic WL regression, 500/250/100/500 RPM, verified dwell; 0 requests terminal stop.\n");fflush(stdout);}
+            else if(w_live_changes){printf("Live commands: 1=100, 2=250, 5=500 motor RPM; 0=terminal normal stop. Wait for each speed to settle. Initial target 500. Live demand limited to 60s then ordinary zero/disable sequence; only one classified read arbitration retry per run.\n");fflush(stdout);}
             w_test();return;
         }
         if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
