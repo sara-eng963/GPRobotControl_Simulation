@@ -14,6 +14,7 @@ typedef struct {
     bool callback_seen,callback_ok;
 } D2dTxDiagnostic;
 D2dTxDiagnostic d2d_last_tx(void);
+void d2d_print_errors(void);
 bool d2d_bus_init(void);
 bool d2d_bus_quiet(void);
 bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done);
