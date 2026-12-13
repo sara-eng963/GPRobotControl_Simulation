@@ -7,6 +7,7 @@ Run from the ESP-IDF Python environment on the bench PC.
 import argparse
 import csv
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = Path(__file__).with_name("regression_inventory.json")
@@ -175,6 +177,7 @@ def main():
     p.add_argument("--joint",type=int,choices=range(1,7))
     p.add_argument("--node",type=int,choices=range(1,127))
     p.add_argument("--port",default="COM3")
+    p.add_argument("--build-dir",type=Path,help="Short absolute build directory; defaults to a checkout-specific folder in the OS temp directory")
     p.add_argument("--start",help="Start at an explicit inventory ID after reviewing prior stop; no previous PASS inferred")
     p.add_argument("--hb-timeout",type=int)
     p.add_argument("--feedback-timeout",type=int)
@@ -216,12 +219,18 @@ def main():
     if input("Type INHIBITED to authorize this discovery session: ").strip()!="INHIBITED":
         print("Cancelled; no build or CAN test executed.")
         return 2
+    checkout_key=hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:10]
+    build_dir=(args.build_dir or (Path(tempfile.gettempdir())/("gp-dreg-"+checkout_key))).resolve()
+    if build_dir==ROOT or build_dir in ROOT.parents:
+        p.error("Build directory must not be the project or one of its ancestors")
+    if os.name=="nt" and len(str(build_dir))>90:
+        p.error("Build directory too long for Windows toolchain; use --build-dir D:\\gp-dreg")
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     folder=ROOT/"regression-results"/f"J{args.joint}_node{args.node}_{stamp}"
     folder.mkdir(parents=True,exist_ok=False)
     sha=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,text=True).strip()
-    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":1,"port":args.port,"d04_timing":times,"scope":"operator-confirmed read-only bench"}
+    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":1,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"scope":"operator-confirmed read-only bench"}
     (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     results={c["id"]:("NOT RUN","Not reached") for c in cases}
     start_index=next((i for i,c in enumerate(cases) if c["id"]==args.start),0)
@@ -248,7 +257,7 @@ def main():
     except ImportError:
         print("PySerial unavailable; activate the ESP-IDF Python environment.")
         return 2
-    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B","build-regression","-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
+    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
     print("Building/flashing once:",subprocess.list2cmdline(cmd))
     try:
         subprocess.run(cmd,cwd=ROOT,check=True)
