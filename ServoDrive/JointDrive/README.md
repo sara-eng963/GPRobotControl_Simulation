@@ -151,6 +151,23 @@ The replacement MCU must supply the timestamped transport contract and
 independent physical interlocks; no further STM32 board changes are
 required for this portable logic revision.
 
+### Position conversion (P09 candidate)
+
+Raw RPDO4/TPDO4 use signed two's-complement 32-bit little-endian counts.
+The nominal 32768 counts/motor revolution times reducer ratio is a model,
+not an installed calibration. D06 c on J2 observed 260A=32768 and
+260B=8192, but the electronic ratio 4 is not the mechanical reduction.
+The stationary 6064 readings do not establish physical gain or zero.
+The calibrated-scale constructor accepts an independently measured
+effective joint gain, direction and raw mechanical-zero offset; it does
+not infer those values from electronic gearing. Invalid/overflowing
+scales and unrepresentable targets are rejected without changing outputs.
+Command and feedback gain may differ: characterize 607A and 6064 separately.
+Existing application states assume a common scale and neutral-cache
+equality; verify that equivalence for every installed axis before using
+them for powered motion. No per-axis calibration or physical limit is
+invented, and no motion authorization is granted by this constructor.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

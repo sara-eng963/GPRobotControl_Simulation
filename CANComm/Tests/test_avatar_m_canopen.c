@@ -109,6 +109,31 @@ int main(void)
     );
 
 
+    /* Signed multirevolution boundaries and little-endian wire encoding. */
+    const int32_t positions[] = {INT32_MIN, -1, -32768, 0, 142220851, INT32_MAX};
+    for (size_t i = 0; i < sizeof positions / sizeof positions[0]; ++i) {
+        int32_t decoded = 0;
+        CHECK(avatar_m_build_rpdo4(2U, positions[i], &frame) &&
+              avatar_m_parse_rpdo4(2U, &frame, &decoded) &&
+              decoded == positions[i],
+              "Signed RPDO4 round-trip");
+        CHECK(avatar_m_build_tpdo4(2U, positions[i], 0x0437U, &frame) &&
+              avatar_m_parse_tpdo4(2U, &frame, &feedback) &&
+              feedback.actual_position == positions[i] &&
+              feedback.statusword == 0x0437U,
+              "Signed TPDO4 round-trip");
+    }
+    CHECK(avatar_m_build_rpdo4(2U, INT32_MIN, &frame) &&
+          memcmp(frame.data, (uint8_t[]){0,0,0,0x80}, 4U) == 0,
+          "INT32_MIN exact wire representation");
+    CHECK(avatar_m_build_rpdo4(2U, -1, &frame) &&
+          memcmp(frame.data, (uint8_t[]){0xFF,0xFF,0xFF,0xFF}, 4U) == 0,
+          "Negative one exact wire representation");
+    int32_t unchanged_target = 17;
+    frame.dlc = 5U;
+    CHECK(!avatar_m_parse_rpdo4(2U, &frame, &unchanged_target) &&
+          unchanged_target == 17, "Malformed RPDO4 leaves target unchanged");
+
     avatar_m_build_sync(&frame);
 
     CHECK(

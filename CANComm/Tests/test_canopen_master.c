@@ -6,6 +6,7 @@
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <math.h>
+#include <float.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -692,6 +693,41 @@ int main(void)
         ) < 1e-12,
         "AVATAR position conversion round-trips joint radians"
     );
+
+    /* Synthetic calibration values are test inputs, not J2 measurements. */
+    AvatarMPositionScale calibrated;
+    CHECK(avatar_m_position_scale_from_calibration(&calibrated, 100.0,
+          3600000.0, -1, 142220851), "Explicit calibrated gain/direction/zero");
+    CHECK(avatar_m_joint_rad_to_position_units(&calibrated,0.0,&units) &&
+          units==142220851, "Mechanical zero uses installed offset");
+    CHECK(avatar_m_joint_rad_to_position_units(&calibrated,
+          3.14159265358979323846/180.0,&units) && units==142210851,
+          "Negative direction and effective joint gain");
+    CHECK(avatar_m_position_units_to_joint_rad(&calibrated,units,&represented_rad) &&
+          fabs(represented_rad-3.14159265358979323846/180.0)<1e-12,
+          "Calibrated inverse round-trip");
+    const AvatarMPositionScale original=calibrated;
+    CHECK(!avatar_m_position_scale_from_calibration(&calibrated,100.0,0.0,1,0) &&
+          !avatar_m_position_scale_from_calibration(&calibrated,100.0,1.0,0,0) &&
+          calibrated.zero_offset_units==original.zero_offset_units &&
+          calibrated.units_per_motor_rev==original.units_per_motor_rev &&
+          calibrated.direction==original.direction,
+          "Reject invalid calibration without replacing valid scale");
+    AvatarMPositionScale invalid={.units_per_motor_rev=DBL_MAX,
+        .reduction_ratio=2.0,.direction=1};
+    CHECK(!avatar_m_position_scale_valid(&invalid),
+          "Reject overflowing effective scale");
+    invalid.units_per_motor_rev=DBL_MIN; invalid.reduction_ratio=DBL_MIN;
+    CHECK(!avatar_m_position_scale_valid(&invalid),
+          "Reject underflowing effective scale");
+    invalid.units_per_motor_rev=DBL_MIN; invalid.reduction_ratio=1.0;
+    represented_rad=123.0;
+    CHECK(!avatar_m_position_units_to_joint_rad(&invalid,INT32_MAX,&represented_rad) &&
+          represented_rad==123.0,"Inverse overflow leaves output unchanged");
+    units=77;
+    CHECK(!avatar_m_joint_rad_to_position_units(&calibrated,NAN,&units) &&
+          !avatar_m_joint_rad_to_position_units(&calibrated,1e10,&units) &&
+          units==77,"Invalid or out-of-range command leaves output unchanged");
 
     /* Wrong callers must fail without emitting CAN frames or accessing
      * live drive objects, even when the actual owner has granted permission. */
