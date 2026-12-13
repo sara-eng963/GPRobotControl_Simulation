@@ -35,7 +35,7 @@ typedef struct {unsigned tec,rec,errors,drops;} D2dBusInfo;
 static D2dBusInfo u_bus;
 static bool g_silent,g_fault,a_position_readonly,r_disable_authorized,r_disable_attempted;
 static bool w_mode=true,w_live=true,w_live_changes=true,k_arb,k_stress,u_neutral_valid;
-static unsigned u_phase=U_PREOP,u_config,k_reads;
+static unsigned u_phase=U_PREOP,u_config,k_reads,g_state;
 static uint32_t u_neutral,recovered;
 static uint16_t failed_index,k_sdo_index;
 static int64_t clock_us=10000,w_end=210000,u_hb_due,z_read_deadline,k_sdo_start,k_sdo_reply,k_max_sdo_us;
