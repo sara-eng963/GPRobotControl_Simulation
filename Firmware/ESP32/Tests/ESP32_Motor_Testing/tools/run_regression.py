@@ -34,7 +34,7 @@ def assess(case, lines):
     if not has("TX blocked: NO") or has("TX blocked: YES"):
         return "FAIL", "TX status not clean"
     diag = re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),failure=([^,]+),callback_drops=(\d+),error_events=(\d+),error_trace_drops=(\d+),", log)
-    if not diag or any(int(a)!=int(b) or any(int(v)!=0 for v in (d,e,f)) for a,b,_,d,e,f in diag):
+    if not diag or any(int(a)!=int(b) or failure!='NONE' or any(int(v)!=0 for v in (d,e,f)) for a,b,failure,d,e,f in diag):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
     if image == "D01":
@@ -202,6 +202,11 @@ def main():
             p.error("Supply all three approved D04 timing values or none")
         if args.hb_timeout>600000 or args.feedback_timeout>600000 or args.observe_seconds>3600:
             p.error("D04 timing outside original accepted range")
+    try:
+        subprocess.run([sys.executable,str(Path(__file__).with_name("test_regression_runner.py"))],cwd=ROOT,check=True)
+    except (OSError,subprocess.CalledProcessError):
+        print("Offline runner regression failed; no hardware access.")
+        return 2
     model=input("Actual actuator nameplate/model: ").strip()
     supply=input("Verified model-rated measured supply (record value and units): ").strip()
     if not model or not supply:
