@@ -775,7 +775,8 @@ static int64_t k_sdo_start,k_sdo_reply;
 static D2dTxDiagnostic k_tx;
 #define W_MANUAL_RPM 100
 #define W_MANUAL_MS 10000U
-/* Higher-speed candidate: separate review gate; never auto-arm. */
+/* Reviewed bounded bench candidate: separate local physical-stop confirmation;
+ * no automatic arming, no indefinite motion, no retry on ambiguous TX. */
 static int32_t w_manual_rpm(void){return w_high_speed?500:W_MANUAL_RPM;}
 static unsigned w_manual_ms(void){return w_high_speed?8000U:W_MANUAL_MS;}
 static unsigned w_manual_stop_ms(void){return w_high_speed?6500U:1800U;}
@@ -1987,20 +1988,18 @@ void app_main(void){
     }
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects the separate locked 500 rpm candidate. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects the bounded 500 rpm test with separate physical-stop confirmation. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='V'){
-#if defined(D08_REVIEWED_HIGH_SPEED_FIXTURE) && D08_REVIEWED_HIGH_SPEED_FIXTURE == 1
-            printf("D08-WV candidate: 500 motor rpm, 8 s maximum, 0 requests normal stop. Independent reviewed stopping arrangement and free unloaded rotation mandatory. Enter V only after fixture and stop review.\n");
+            /* Operator reports a secured bench, checked wiring and added emergency
+             * power cutoff; local verification remains mandatory before arming. */
+            printf("D08-WV: 500 MOTOR rpm, 8 s maximum nonzero demand, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Do not arm if any condition is unverified. Enter V to certify all conditions locally.\n");
             fflush(stdout);unsigned n=0;int ch0=0;
             for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)ch0=ch;if(n<2U)++n;}
             if(n!=1U||ch0!='V'){printf("D08_WV_CANCELLED\n");return;}
             w_high_speed=true;w_manual=true;w_test();return;
-#else
-            printf("D08_WV_BLOCKED: independent stop/fixture review required; no CAN initialized.\n");return;
-#endif
         }
         if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
         w_manual=first=='s';
