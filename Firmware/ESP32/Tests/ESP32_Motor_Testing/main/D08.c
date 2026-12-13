@@ -755,7 +755,11 @@ static D2dBusInfo u_bus;
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
-static bool w_high_speed,w_manual_reached;
+static bool w_high_speed,w_manual_reached,w_continuous;
+static int64_t w_cont_start,w_cont_stop_seen;
+static uint64_t w_cont_steady_n;
+static int64_t w_cont_steady_sum;
+static int32_t w_cont_steady_min=INT32_MAX,w_cont_steady_max=INT32_MIN;
 static bool k_stress,g_fault,g_passive,g_silent,a_position_readonly;
 static bool r_disable_authorized,r_disable_attempted;
 #if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
@@ -775,10 +779,11 @@ static int64_t k_sdo_start,k_sdo_reply;
 static D2dTxDiagnostic k_tx;
 #define W_MANUAL_RPM 100
 #define W_MANUAL_MS 10000U
-/* Reviewed bounded bench candidate: separate local physical-stop confirmation;
- * no automatic arming, no indefinite motion, no retry on ambiguous TX. */
+/* Supervised bench only: separate local physical-stop confirmation,
+ * no automatic arming/restart or retry on ambiguous TX. Continuous mode
+ * removes the normal run-duration limit, not transaction/fault deadlines. */
 static int32_t w_manual_rpm(void){return w_high_speed?500:W_MANUAL_RPM;}
-static unsigned w_manual_ms(void){return w_high_speed?8000U:W_MANUAL_MS;}
+static unsigned w_manual_ms(void){return w_continuous?0U:(w_high_speed?8000U:W_MANUAL_MS);}
 static unsigned w_manual_stop_ms(void){return w_high_speed?6500U:1800U;}
 static bool w_stop(void){return __atomic_load_n(&w_stop_requested,__ATOMIC_ACQUIRE);}
 static void w_console_stop(void *arg){
@@ -1371,7 +1376,8 @@ static bool w_command(uint16_t cw,int32_t target){
     ++w_commands;return true;
 }
 static bool w_sample(bool *zero,bool *reached){
-    if(w_samples>=sizeof w_log/sizeof w_log[0])return fail("W_TRACE_FULL");
+    const unsigned capacity=(unsigned)(sizeof w_log/sizeof w_log[0]);
+    if(w_samples==UINT32_MAX||(!w_continuous&&w_samples>=capacity))return fail("W_TRACE_FULL");
     uint32_t speed=0,position=0,sw=0,cw=0,cur=0,voltage=0,alarm=0,target=0;
     if(!u_read(0x606C,0,2,&speed))return false;
     int64_t sampled=now();
@@ -1381,7 +1387,7 @@ static bool w_sample(bool *zero,bool *reached){
        !u_read(0x6040,0,2,&cw)||!u_read(0x260E,0,2,&alarm)||
        !u_read(0x60FF,0,4,&target)||!u_read(0x6064,0,4,&position)||
        !u_read(0x6078,0,2,&cur)||!u_read(0x6079,0,2,&voltage))return false;
-    unsigned i=w_samples++;
+    unsigned i=w_samples++%capacity;
     w_log[i].t=sampled;w_log[i].stage=w_stage;w_log[i].target=w_target;
     w_log[i].speed=rpm10;w_log[i].position=position;w_log[i].cw=cw;w_log[i].sw=sw;
     w_log[i].current=cur;w_log[i].voltage=voltage;
@@ -1432,6 +1438,42 @@ static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duratio
     if(target!=0&&!attained)return fail("W_SPEED_NOT_REACHED");
     return true;
 }
+/* Hold one verified 500 RPM demand, no periodic command replay.
+ * The operator's zero key ends normal motion. Every feedback group has
+ * a fresh finite deadline; no task or CAN receive can wait indefinitely.
+ * Ring logging preserves recent fault/stop evidence regardless of duration. */
+static bool w_continuous_segment(void){
+    w_stage=2U;
+    w_end=now()+200000LL;
+    if(!w_command(0x000FU,w_manual_rpm()))return false;
+    w_cont_start=w_cmd_time[2U];
+    if(!u_wait(now()+30000LL))return false;
+    unsigned outside=0;
+    while(!w_stop()){
+        w_end=now()+200000LL;
+        bool zero=false,reached=false;
+        if(!w_sample(&zero,&reached))return false;
+        if(reached)w_manual_reached=true;
+        const unsigned cap=(unsigned)(sizeof w_log/sizeof w_log[0]);
+        const unsigned i=(w_samples-1U)%cap;
+        if(w_log[i].t-w_cont_start>=7000000LL){
+            /* 7s is a speed-acquisition deadline, not a run timeout. */
+            if(!w_manual_reached)return fail("WC_SPEED_NOT_REACHED");
+            outside=reached?0U:outside+1U;
+            if(outside>=3U)return fail("WC_TRACKING");
+            int32_t speed=w_log[i].speed;
+            ++w_cont_steady_n;w_cont_steady_sum+=speed;
+            if(speed<w_cont_steady_min)w_cont_steady_min=speed;
+            if(speed>w_cont_steady_max)w_cont_steady_max=speed;
+        }
+        if(w_stop())break;
+        if(!u_wait(now()+40000LL))return false;
+    }
+    w_cont_stop_seen=now();
+    w_manual_early_stop=true;
+    w_timeout_stop=false;
+    return true;
+}
 static bool w_run(void){
     if(!u_prepare())return false;
     if(w_manual&&w_stop())return fail("W_STOP_BEFORE_ENABLE");
@@ -1440,7 +1482,10 @@ static bool w_run(void){
      * verified CW, SW, alarm, measured zero speed and target readback. */
     if(w_manual){
         if(!w_segment(1U,0x000FU,0,500U))return false;
-        if(!w_stop()&&!w_segment(2U,0x000FU,w_manual_rpm(),w_manual_ms()))return false;
+        if(!w_stop()){
+            if(w_continuous){if(!w_continuous_segment())return false;}
+            else if(!w_segment(2U,0x000FU,w_manual_rpm(),w_manual_ms()))return false;
+        }
         /* No disputed halt command. Use zero-speed demand and a
          * speed-dependent settling budget at verified 100 rpm/s. */
         if(!w_segment(3U,0x000FU,0,w_manual_stop_ms())||!w_segment(7U,2U,0,600U))
@@ -1881,6 +1926,15 @@ static void w_test(void){
         (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop,
         (unsigned)w_manual_early_stop,w_manual_ms());
     printf("D08_W_MANUAL_PROFILE,requested_rpm=%" PRId32 ",reached=%u,stop_budget_ms=%u\n",w_manual_rpm(),(unsigned)w_manual_reached,w_manual_stop_ms());
+    if(w_continuous){
+        const unsigned cap=(unsigned)(sizeof w_log/sizeof w_log[0]);
+        printf("D08_WC,continuous=1,run_limit_ms=0,demand_us=%" PRId64 ",stop_seen_us=%" PRId64 ",zero_tx_us=%" PRId64 ",steady_samples=%" PRIu64 ",mean_rpm=%.3f,min_raw=%" PRId32 ",max_raw=%" PRId32 ",overwritten=%u\n",
+            w_cont_start&&w_cmd_time[3]?w_cmd_time[3]-w_cont_start:0,
+            w_cont_stop_seen,w_cmd_time[3],w_cont_steady_n,
+            w_cont_steady_n?(double)w_cont_steady_sum/(10.0*(double)w_cont_steady_n):0.0,
+            w_cont_steady_n?w_cont_steady_min:0,w_cont_steady_n?w_cont_steady_max:0,
+            w_samples>cap?w_samples-cap:0U);
+    }
     printf("D08_W_LAST_TX_BEFORE_CLEANUP,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",(unsigned)last_before_cleanup.id,last_before_cleanup.stage,last_before_cleanup.submit_rc,(unsigned)last_before_cleanup.callback_seen,(unsigned)last_before_cleanup.callback_ok,last_before_cleanup.start_us,last_before_cleanup.callback_us,last_before_cleanup.deadline_us,last_before_cleanup.return_us);
     d2d_print_errors();
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
@@ -1888,7 +1942,10 @@ static void w_test(void){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
     }
     printf("W_SAMPLE,t_us,stage,target_rpm,sdo_velocity_raw,position_raw,cw,sw,current_raw,voltage_raw,tpdo3_t_us,tpdo3_position_raw,tpdo3_speed_hex,target_read_hex,alarm\n");
-    for(unsigned i=0;i<w_samples;++i){
+    const unsigned cap=(unsigned)(sizeof w_log/sizeof w_log[0]);
+    const unsigned retained=w_samples>cap?cap:w_samples;
+    for(unsigned k=0;k<retained;++k){
+        unsigned i=(w_samples-retained+k)%cap;
         printf("W_SAMPLE,%" PRId64 ",%u,%" PRId32 ",%" PRId32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%" PRIu32 ",%" PRIu32 ",%" PRId64 ",%" PRIu32 ",%08" PRIX32 ",%08" PRIX32 ",%04" PRIX32 "\n",
             w_log[i].t,w_log[i].stage,w_log[i].target,w_log[i].speed,w_log[i].position,w_log[i].cw,w_log[i].sw,
             w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed,w_log[i].target_read,w_log[i].alarm);
@@ -1988,18 +2045,19 @@ void app_main(void){
     }
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects the bounded 500 rpm test with separate physical-stop confirmation. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects bounded 500 rpm; C selects supervised continuous 500 rpm until 0. Both require separate physical-stop confirmation. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count==1U&&first=='V'){
+        if(count==1U&&(first=='V'||first=='C')){
+            const bool continuous=first=='C';
             /* Operator reports a secured bench, checked wiring and added emergency
              * power cutoff; local verification remains mandatory before arming. */
-            printf("D08-WV: 500 MOTOR rpm, 8 s maximum nonzero demand, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Do not arm if any condition is unverified. Enter V to certify all conditions locally.\n");
+            printf("D08-W%s: 500 MOTOR rpm, %s, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Continuous operation must be attended; monitor motor/supply temperature. Do not arm if any condition is unverified. Enter %c to certify all conditions locally.\n",continuous?"C":"V",continuous?"no fixed run duration":"8 s maximum nonzero demand",continuous?'C':'V');
             fflush(stdout);unsigned n=0;int ch0=0;
             for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)ch0=ch;if(n<2U)++n;}
-            if(n!=1U||ch0!='V'){printf("D08_WV_CANCELLED\n");return;}
-            w_high_speed=true;w_manual=true;w_test();return;
+            if(n!=1U||ch0!=first){printf("D08_WV_WC_CANCELLED\n");return;}
+            w_continuous=continuous;w_high_speed=true;w_manual=true;w_test();return;
         }
         if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
         w_manual=first=='s';
