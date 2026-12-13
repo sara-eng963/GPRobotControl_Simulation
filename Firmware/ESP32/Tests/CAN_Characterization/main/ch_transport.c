@@ -898,3 +898,72 @@ bool ch_watchdog_recovery_pair(bool (*confirm)(void),bool candidate){
         final&&recovered&&train&&entry?"COMPLETE":"INCOMPLETE",stats.valid_reads,wd_sent,(unsigned)recovered,(unsigned)withdrawal,(unsigned)final);
     return final&&recovered&&train&&entry;
 }
+
+/* Controlled omission: no CAN error injection, no retry or catch-up.
+ * Existing inhibited recovery confirmation, then one deliberately omitted
+ * scheduled slot and pure passive withdrawal (no intervening uploads). */
+bool ch_watchdog_omission(bool (*confirm)(void)){
+    if(!initial_ready||stopped||wd_scope||!confirm)return stop("CH14Z_ENTRY");
+    wd_scope=true;wd_recovery=true;wd_tolerate=false;
+    d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
+    bool entry=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&ch_poll_idle();
+    printf("CH14Z_ENTRY,acquisition=%s,known=%u\n",entry?"COMPLETE":"INCOMPLETE",stats.valid_reads);
+    bool armed=false,train=false,withdrawal=false,final=false;
+    unsigned omitted=0,slots=0;
+    int64_t last=0,first=0,min=0,max=0,skip_gap=0;
+    if(entry){
+        armed=confirm()&&ch_poll_idle()&&d04i_state==4U&&d04i_observe_window(4U);
+        if(!armed&&!stopped)stop("CH14Z_NOT_CONFIRMED");
+    }
+    unsigned hb_before=heartbeat_count;
+    if(armed){
+        bool ok=true;
+        int64_t due=now()+20000LL;
+        for(unsigned slot=1U;slot<=30U&&ok;++slot){
+            if(slot==15U){
+                ok=wd_monitor_until(due,false,last)&&d04i_state==0x7fU&&
+                    wd_first7f&&wd_sent==14U&&last&&last_hb&&
+                    now()-last_hb<=150000LL&&ch_wd_release_ok(now(),due,last);
+                if(!ok){if(!stopped)stop("CH14Z_OMISSION_PRECHECK");break;}
+                wd_miss_us=now();wd_gap_pending=true;++omitted;++slots;
+                printf("CH14Z_OMITTED,slot=15,us=%" PRId64 ",last_confirmed_us=%" PRId64 ",tx=0\n",wd_miss_us,last);
+            }else{
+                int64_t done=0;ok=wd_send(due,last,&done);
+                if(ok&&done){
+                    ++slots;
+                    if(!first)first=done;
+                    else{
+                        int64_t gap=done-last;
+                        if(!min||gap<min)min=gap;
+                        if(gap>max)max=gap;
+                        if(slot==16U)skip_gap=gap;
+                    }
+                    last=done;
+                }else if(ok){ok=stop("CH14Z_UNEXPECTED_MISS");}
+            }
+            due+=100000LL;
+        }
+        train=ok&&slots==30U&&omitted==1U&&wd_attempts==29U&&wd_sent==29U&&
+            !wd_gap_pending&&ch_wd_gap_after_miss(skip_gap)&&
+            heartbeat_count-hb_before>=20U&&wd_first7f&&d04i_state==0x7fU;
+        if(!train&&!stopped)stop("CH14Z_TRAIN_INCOMPLETE");
+    }
+    printf("CH14Z_TRAIN,acquisition=%s,slots=%u,planned_omissions=%u,attempts=%u,confirmed=%u,drive_hb=%u,min_us=%" PRId64 ",mean_us=%" PRId64 ",max_us=%" PRId64 ",omission_gap_us=%" PRId64 "\n",
+        train?"COMPLETE":armed?"INCOMPLETE":"NOT_RUN",slots,omitted,wd_attempts,wd_sent,heartbeat_count-hb_before,min,
+        wd_sent>1U&&last>first?(last-first)/(int64_t)(wd_sent-1U):0,max,skip_gap);
+    if(train){
+        withdrawal=wd_monitor_until(last+3000000LL,true,last)&&wd_first04&&d04i_state==4U;
+        if(!withdrawal&&!stopped)stop("CH14Z_WITHDRAWAL_UNVERIFIED");
+        printf("CH14Z_WITHDRAWAL,observed04=%u,last_confirmed_us=%" PRId64 ",first04_us=%" PRId64 ",elapsed_us=%" PRId64 ",intervening_sdo=0\n",
+            (unsigned)withdrawal,last,wd_first04,wd_first04?wd_first04-last:(int64_t)-1);
+    }
+    if(withdrawal){
+        unsigned before=stats.valid_reads;
+        final=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&d04i_observe_window(4U)&&ch_poll_idle()&&stats.valid_reads-before==8U;
+        printf("CH14Z_FINAL,acquisition=%s,known=%u\n",final?"COMPLETE":"INCOMPLETE",stats.valid_reads-before);
+    }
+    if(!final&&wd_attempts)wd_n_passive();
+    printf("CH14Z_RESULT,acquisition=%s,known=%u,planned_omissions=%u,confirmed=%u,preop_seen=%u,withdrawal=%u,final=%u,actual_ack_tolerance=NOT_TESTED,alarm_free_snapshot=NOT_RUN,motion=BLOCKED\n",
+        entry&&train&&withdrawal&&final?"COMPLETE":"INCOMPLETE",stats.valid_reads,omitted,wd_sent,(unsigned)(wd_first7f!=0),(unsigned)withdrawal,(unsigned)final);
+    return entry&&train&&withdrawal&&final;
+}

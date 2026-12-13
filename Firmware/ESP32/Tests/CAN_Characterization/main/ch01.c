@@ -65,8 +65,9 @@ void app_main(void){
     puts("w CH14M-B (same alarm-state reads, ACK + one guarded bit-error retry)");
     puts("x CH14N (D04N paired inhibited recovery, strict heartbeat train, 24 reads)");
     puts("y CH14N-B (inhibited diagnostic: one guarded missed periodic slot; no replay)");
+    puts("z CH14Z (inhibited deliberate omission, passive watchdog timing; no CAN fault injection)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmnoqwxy",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmnoqwxyz",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -84,8 +85,9 @@ void app_main(void){
     }
     if(test=='o')puts("CH14: verified PRE-OP, mode7, producer100ms, consumer127/1000ms, type1. Requires rated supply, secured unloaded fixture, brake, independent physical torque inhibition, independent stop/cutoff, exclusion and sole controller. Confirm one bounded 30-frame controller heartbeat train followed by withdrawal and read-only alarm observation. Heartbeat may affect drive state; an alarm may latch. No automatic recovery or motion commands. Do not confirm unless physical safeguards are verified.");
     if(test=='q'||test=='w')puts("CH14M requires existing stable 04/0020, independently verified physical torque inhibition, approved supply, secured unloaded fixture, brake, independent stop and sole controller. Read-only four-register comparison and bounded 40-read extension. No controller heartbeat, alarm clear, writes, NMT or motion.");
-    if(test=='x'||test=='y')puts("CH14N starts with read-only verification of stable 04/0020, node6 mode7 producer100 consumer127/1000 type1. Independent physical torque inhibition, secured unloaded fixture, brake, rated supply, independent stop and sole controller required. Later c explicitly authorizes a bounded heartbeat train which may clear the alarm. No motion, writes, NMT, SYNC, automatic restart or heartbeat replay.");
+    if(test=='x'||test=='y'||test=='z')puts("CH14N starts with read-only verification of stable 04/0020, node6 mode7 producer100 consumer127/1000 type1. Independent physical torque inhibition, secured unloaded fixture, brake, rated supply, independent stop and sole controller required. Later c explicitly authorizes a bounded heartbeat train which may clear the alarm. No motion, writes, NMT, SYNC, automatic restart or heartbeat replay.");
     if(test=='y')puts("Experimental single missed slot tolerance only in verified PRE-OP, no replay, no continuation after state04, second error or stale heartbeat. Independent physical inhibition required throughout. Not a production supervisor.");
+    if(test=='z')puts("CH14Z: deliberately omit scheduled slot 15, only if PRE-OP is confirmed. No replay, no induced CAN error. Stop on any actual heartbeat TX fault, stale or unexpected drive state. After final heartbeat, receive only for 3s before final alarm reads. Independent physical inhibition required throughout.");
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
@@ -97,6 +99,7 @@ void app_main(void){
     else if(test=='o')ok=ch_watchdog();
     else if(test=='q'||test=='w')ok=ch_watchdog_alarm_pair();
     else if(test=='x'||test=='y')ok=ch_watchdog_recovery_pair(confirm_wd_recovery,test=='y');
+    else if(test=='z')ok=ch_watchdog_omission(confirm_wd_recovery);
     else if((ok=ch_wait_ms(1500))){
         if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
         else if(test=='t')ok=ch_d03('t');
