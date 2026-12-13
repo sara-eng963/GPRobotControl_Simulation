@@ -466,3 +466,8 @@ void app_main(void) {
     printf("%s\n",p.raw_only?"Angular calibration remains deferred.":"Independent physical angle evidence required.");
     printf("No restart or re-arm within this run. Reset only after verified safe state.\n");
 }
+
+#ifdef MOTOR_REGRESSION_IMAGE
+/* Deliberately expose only the unchanged read-only capture in DREG. */
+void reg_d06_capture(void){calibration_capture();}
+#endif
