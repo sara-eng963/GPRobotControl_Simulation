@@ -1,35 +1,71 @@
 #include <stdio.h>
 #include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ch_transport.h"
-
-void app_main(void) {
-    puts("CH01: J6/node6 READ-ONLY diagnostic candidate; NO motion authorization.");
-    puts("Only 6064:00 and 6041:00 uploads; independent physical torque inhibition and stop required.");
-    puts("Isolated J6, correct supply and termination, known operational heartbeat; vendor adapter disconnected.");
-    puts("r = confirm safeguards and run 20 reads; any other non-newline key cancels. Reset only after review.");
-    if(!ch_init(6)) {ch_summary();return;}
+bool ch_d03(char selection);
+bool ch_d04(unsigned hb_ms,unsigned fb_ms,unsigned duration);
+static bool line(char *b,unsigned cap){
+    unsigned n=0;bool overflow=false;
+    for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){if(!n&&!overflow)continue;b[n]=0;return !overflow;}
+        if(n+1<cap)b[n++]=(char)c;else overflow=true;}
+}
+static bool number(const char *prompt,unsigned min,unsigned max,unsigned *out){
+    char b[24],*end;puts(prompt);if(!line(b,sizeof b)||b[0]<'0'||b[0]>'9')return false;
+    unsigned long v=strtoul(b,&end,10);if(*end||v<min||v>max)return false;*out=(unsigned)v;return true;
+}
+static bool initial_confirm(void){
+    puts("Compare initial position/status with current vendor reference; enter c to continue, other key stops.");
+    for(;;){if(!ch_poll_idle())return false;int c=getchar();if(c=='c')return true;
+        if(c==EOF)clearerr(stdin);else if(c!='\n'&&c!='\r')return false;vTaskDelay(1);}
+}
+static bool d02(unsigned count){
+    for(unsigned i=0;i<count;++i){uint32_t v;
+        if(!ch_read(i%2?0x6041:0x6064,&v,5))return false;
+        printf("CH_D02_READ,%u,index=0x%04X,value=0x%08" PRIX32 "\n",i+1,i%2?0x6041:0x6064,v);
+        if(count==222&&i==1&&!initial_confirm())return false;
+        if(count==222&&(i==1||i==21||i==221))printf("CH_D02_PHASE,%u,COMPLETE\n",i+1);
+    }return true;
+}
+void app_main(void){
+    char b[64],test,ref[64],original[16];unsigned hb=0,fb=0,duration=0;
     setvbuf(stdin,NULL,_IONBF,0);
-    for(;;) {
-        if(!ch_poll_idle()) {ch_summary();return;}
-        int c=getchar();
-        if(c=='r') break;
-        if(c==EOF) clearerr(stdin);
-        else if(c!='\r' && c!='\n') {puts("CH_CANCELLED");return;}
-        vTaskDelay(1);
+    puts("CAN CHARACTERIZATION | J6 node6 | single-shot | one selection per boot");
+    puts("1 CH01-A (20 reads)  2 CH01-B (D02 222 reads)");
+    puts("3 CH03-COLD (D03 cold)  4 CH02-S (D03 s)");
+    puts("5 CH04-R (D03 r)  6 CH04-A (D03 a)");
+    puts("7 CH06-V (D03 v)  8 CH06-EXTRA (D03 extra)");
+    puts("9 CH05 (D04)  0 Exit");
+    puts("Select experiment:");
+    if(!line(b,sizeof b)||strlen(b)!=1||b[0]<'1'||b[0]>'9')return;
+    test=b[0];
+    puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
+    if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
+    puts("Original result: PASS / FAIL / BLOCKED / INCOMPLETE (must have run original first):");
+    if(!line(original,sizeof original)||(strcmp(original,"PASS")&&strcmp(original,"FAIL")&&strcmp(original,"BLOCKED")&&strcmp(original,"INCOMPLETE")))return;
+    if(test=='9'){
+        if(!number("Same approved heartbeat timeout as original D04 (ms):",1,600000,&hb)||
+           !number("Same approved feedback timeout as original D04 (ms):",1,600000,&fb)||
+           !number("Same observation duration as original D04 (s):",1,3600,&duration))return;
     }
-    bool ok=true;
-    for(unsigned i=0;i<20 && ok;++i) {
-        uint32_t value=0;
-        ok=ch_read(i%2?0x6041:0x6064,&value,5);
+    puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
+    if(!line(b,sizeof b)||strcmp(b,"r"))return;
+    printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
+    if(!ch_init(6)){ch_summary();return;}
+    bool ok=ch_wait_ms(1500);
+    if(ok){
+        if(test=='1'||test=='2')ok=d02(test=='1'?20:222);
+        else if(test=='9')ok=ch_d04(hb,fb,duration);
+        else ok=ch_d03(test);
     }
-    if(ok) ok=ch_poll_idle();
-    ChStats s=ch_stats();
-    ch_summary();
-    printf("CH01_CHARACTERIZATION=%s\n",ok && s.valid_reads==20?"COMPLETE":"INCOMPLETE");
-    printf("CH01_STRICT_COMMUNICATION=%s\n",
-           s.ack_errors || s.other_failures?"FAIL":ok && s.valid_reads==20?"PASS (20-read scope only)":"NOT QUALIFIED");
-    puts("CH01_MOTION=BLOCKED; no further application transmissions. Review log before any new run.");
+    if(ok&&test!='9')ok=ch_poll_idle();
+    ChStats s=ch_stats();ch_summary();
+    printf("CH_RESULT,selection=%c,acquisition=%s,strict_transport=%s,motion=BLOCKED\n",test,ok?"COMPLETE":"INCOMPLETE",
+        s.ack_errors||s.other_failures?"FAIL":ok?"NO_TX_ERRORS_OBSERVED":"NOT_QUALIFIED");
+    puts("No further application TX. Review result; reset only after review. No motion authorization.");
 }

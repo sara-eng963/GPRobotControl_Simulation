@@ -24,3 +24,6 @@ cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -o /tmp/ch_policy_test
 /tmp/ch_policy_test
 ```
 These check pure policy predicates only; they do not test ISR timing, queue races, driver semantics, real ACK recovery or stale response handling on hardware.
+
+## Paired workbench update
+See [PAIRED_TESTS.md](PAIRED_TESTS.md) for current menu and runbook; it supersedes the original single CH01 menu and pacing. The old hardware-tested CH01 source is preserved at d028cc57a2a71e0ae840ca5cb648345ca4c07adb. The generalized candidate is not yet ESP-IDF compiled or hardware validated.

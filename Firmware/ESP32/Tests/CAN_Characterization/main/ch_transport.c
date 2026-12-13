@@ -18,7 +18,7 @@
 #define INTERVAL_US 100000LL
 #define HB_MAX_US 1500000LL
 
-typedef struct { uint32_t id; uint8_t len, data[8]; int64_t us; } Rx;
+typedef ChFrame Rx;
 typedef struct { bool ok, match; int64_t us; } Done;
 typedef struct { uint32_t flags; int64_t us; } Err;
 
@@ -33,6 +33,7 @@ static ChHealth baseline;
 static int64_t last_hb, not_before;
 static const char *reason = "NONE";
 static bool stopped, initial_ready;
+static bool monitoring;
 
 static bool stop(const char *why) {
     if (!stopped) { reason = why; stopped = true; printf("CH_STOP,%s\n", why); }
@@ -111,7 +112,7 @@ static bool check_idle(void) {
         print_health("IDLE_FAULT",h); return stop("UNEXPECTED_IDLE_TRANSPORT_EVENT");
     }
     baseline=h;
-    if(last_hb && now()-last_hb>HB_MAX_US) return stop("HEARTBEAT_STALE");
+    if(!monitoring && last_hb && now()-last_hb>HB_MAX_US) return stop("HEARTBEAT_STALE");
     return true;
 }
 bool ch_poll_idle(void) {
@@ -153,8 +154,15 @@ bool ch_init(unsigned node) {
     printf("CH_READY,node=6,bitrate=1000000,tx=21,rx=22,single_shot=1\n");
     return true;
 }
-static bool wait_reply(uint16_t index, int64_t submitted, int64_t end, uint32_t *value) {
-    const uint8_t expected_cs=index==0x6064U ? 0x43U : 0x4bU;
+static bool allowed(uint16_t i,uint8_t s) {
+    if((i>=0x1600 && i<=0x1603)||(i>=0x1a00 && i<=0x1a03)) return s<=64;
+    if((i>=0x1400 && i<=0x1403)||(i>=0x1800 && i<=0x1803)) return s==1||s==2||(i==0x1803&&(s==3||s==5));
+    if(i==0x1016) return s<=127;
+    static const struct {uint16_t i;uint8_t s;} list[]={{0x606C,0},{0x6078,0},{0x6079,0},{0x2612,0},{0x2613,0},{0x607A,0},{0x60FF,0},{0x1803,3},{0x1803,5},{0x6061,0},{0x2620,0},{0x2609,0},{0x2614,0},{0x60FD,0},{0x6098,0},{0x6063,0},{0x6041,0},{0x260E,0},{0x6064,0},{0x6040,0},{0x6060,0},{0x1000,0},{0x1018,1},{0x1018,2},{0x1018,3},{0x1018,4},{0x1005,0},{0x1017,0},{0x1016,0},{0x1016,1},{0x2600,0},{0x2601,0},{0x260A,0},{0x260B,0},{0x6081,0},{0x6083,0},{0x60F9,1},{0x60F9,2},{0x60FB,1},{0x60FB,2},{0x2615,0},{0x2619,0},{0x261C,0},{0x261D,0},{0x261F,0}};
+    for(unsigned j=0;j<sizeof list/sizeof list[0];++j)if(list[j].i==i&&list[j].s==s)return true;
+    return false;
+}
+static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,int64_t submitted,int64_t end,ChReply *reply) {
     while(now()<end) {
         if(!check_idle()) return false;
         Rx r;
@@ -162,22 +170,32 @@ static bool wait_reply(uint16_t index, int64_t submitted, int64_t end, uint32_t 
         if(!is_sdo(r.id)) {if(!other(&r)) return false; continue;}
         frame_log("RX",r.id,r.len,r.data,r.us);
         if(r.us<submitted || r.us>=end || r.id!=0x580U+address || r.len!=8 ||
-           r.data[0]!=expected_cs || r.data[1]!=(uint8_t)index ||
-           r.data[2]!=(uint8_t)(index>>8) || r.data[3]!=0)
+           r.data[1]!=(uint8_t)index ||
+           r.data[2]!=(uint8_t)(index>>8) || r.data[3]!=sub)
             return stop("INVALID_ABORT_OR_LATE_SDO");
-        uint32_t v=(uint32_t)r.data[4]|((uint32_t)r.data[5]<<8);
-        if(index==0x6064U) v|=((uint32_t)r.data[6]<<16)|((uint32_t)r.data[7]<<24);
+        uint32_t v=(uint32_t)r.data[4]|((uint32_t)r.data[5]<<8)|((uint32_t)r.data[6]<<16)|((uint32_t)r.data[7]<<24);
+        if(r.data[0]==0x80U) {
+            if(!optional || (v!=0x06020000U && v!=0x06090011U)) return stop("SDO_ABORT");
+            reply->abort=v; reply->width=0; return true;
+        }
+        uint8_t w=0;
+        switch(r.data[0]) {case 0x4f:w=1;break;case 0x4b:w=2;break;case 0x47:w=3;break;case 0x43:w=4;break;default:return stop("SDO_TYPE");}
+        if(width && width!=w) return stop("SDO_WIDTH");
+        if(w<4)v&=(UINT32_C(1)<<(8U*w))-1U;
         if(index==0x6041U && v!=0x0414U) return stop("STATUS_NOT_EXPECTED_0414");
-        *value=v;
-        return true;
+        if(index==0x260eU && v!=0) return stop("ALARM_NONZERO");
+        if(index==0x6040U && v!=2U) return stop("CONTROLWORD_NOT_EXPECTED_0002");
+        if(index==0x2615U && v!=address) return stop("NODE_MISMATCH");
+        reply->value=v;reply->width=w;return true;
     }
     return stop("SDO_RESPONSE_TIMEOUT");
 }
-bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
-    if(!initial_ready || stopped || !value || (index!=0x6064U && index!=0x6041U))
+bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *reply,unsigned budget) {
+    if(!initial_ready || stopped || !reply || !allowed(index,sub) || width>4 || monitoring)
         return stop("READ_NOT_ALLOWED");
     if(!quiet_until(not_before)) return false;
     if(!last_hb || now()-last_hb>HB_MAX_US) return stop("NO_FRESH_HEARTBEAT");
+    *reply=(ChReply){0};
     ++logical;
     int64_t begin=now(), deadline=begin+LOGICAL_US;
     for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
@@ -185,7 +203,7 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
         ChHealth before=baseline, after;
         print_health("BEFORE_TX",before);
         memset(bytes,0,sizeof bytes);
-        bytes[0]=0x40; bytes[1]=(uint8_t)index; bytes[2]=(uint8_t)(index>>8);
+        bytes[0]=0x40; bytes[1]=(uint8_t)index; bytes[2]=(uint8_t)(index>>8); bytes[3]=sub;
         memset(&tx,0,sizeof tx);
         tx.header.id=0x600U+address; tx.header.dlc=8;
         tx.buffer=bytes; tx.buffer_len=8;
@@ -216,17 +234,16 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
                uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
             baseline=after;
             int64_t end=d.us+RESPONSE_US; if(end>deadline) end=deadline;
-            if(!wait_reply(index,sent,end,value)) return false;
+            if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
             if(!quiet_until(end)) return false;
             if(now()>=deadline) return stop("LOGICAL_DEADLINE");
-            ++stats.valid_reads;
+            if(reply->abort) ++stats.optional_aborts; else ++stats.valid_reads;
             if(attempt==1U) ++stats.first_attempt_reads; else ++stats.recovered_reads;
             int64_t elapsed=now()-begin;
             if(elapsed>stats.max_transaction_us) stats.max_transaction_us=elapsed;
-            printf("CH_READ,%u,0x%04X,0x%08" PRIX32 ",attempts=%u,elapsed_us=%" PRId64 "\n",
-                   logical,(unsigned)index,*value,attempt,elapsed);
-            not_before=now()+INTERVAL_US;
+            printf("CH_OBJECT,%u,0x%04X,%u,width=%u,value=0x%08" PRIX32 ",abort=0x%08" PRIX32 ",attempts=%u,elapsed_us=%" PRId64 "\n",logical,(unsigned)index,(unsigned)sub,(unsigned)reply->width,reply->value,reply->abort,attempt,elapsed);
+            not_before=begin+INTERVAL_US;
             return true;
         }
         Err e={0};
@@ -249,6 +266,23 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
     }
     return stop("ATTEMPT_EXHAUSTED");
 }
+bool ch_read(uint16_t index,uint32_t *value,unsigned budget) {
+    ChReply p={0};
+    if(!value || (index!=0x6064U && index!=0x6041U))return stop("CH01_ALLOWLIST");
+    if(!ch_upload(index,0,index==0x6064U?4:2,false,&p,budget))return false;
+    *value=p.value;return true;
+}
+bool ch_wait_ms(unsigned ms) {return quiet_until(now()+(int64_t)ms*1000);}
+bool ch_monitor_begin(void) {
+    if(!ch_poll_idle())return false;
+    monitoring=true;return true;
+}
+int ch_monitor_receive(ChFrame *r) {
+    if(!monitoring||stopped||!check_idle())return -1;
+    if(xQueueReceive(rxq,r,0)!=pdTRUE)return 0;
+    if(is_sdo(r->id)){frame_log("MONITOR_ORPHAN",r->id,r->len,r->data,r->us);stop("MONITOR_ORPHAN_SDO");return -1;}
+    return 1;
+}
 ChStats ch_stats(void) {return stats;}
 const char *ch_stop_reason(void) {return reason;}
 void ch_summary(void) {
@@ -258,7 +292,7 @@ void ch_summary(void) {
         while(xQueueReceive(errq,&e,0)==pdTRUE)
             printf("CH_PENDING_ERROR,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",e.flags,e.us);
     }
-    printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
-           logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.first_attempt_reads,
+    printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,optional_aborts=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
+           logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.optional_aborts,stats.first_attempt_reads,
            stats.recovered_reads,stats.ack_errors,stats.other_failures,stats.max_transaction_us,reason);
 }

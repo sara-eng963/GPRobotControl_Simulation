@@ -5,10 +5,16 @@
 
 typedef struct {
     unsigned attempts, tx_successes, valid_reads, first_attempt_reads, recovered_reads;
-    unsigned ack_errors, other_failures;
+    unsigned ack_errors, other_failures, optional_aborts;
     int64_t max_transaction_us;
 } ChStats;
 
+typedef struct {uint32_t id;uint8_t len,data[8];int64_t us;} ChFrame;
+typedef struct {uint32_t value,abort;uint8_t width;} ChReply;
+bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *reply,unsigned error_budget);
+bool ch_wait_ms(unsigned ms);
+bool ch_monitor_begin(void);
+int ch_monitor_receive(ChFrame *frame);
 bool ch_init(unsigned node);
 bool ch_poll_idle(void);
 bool ch_read(uint16_t index, uint32_t *value, unsigned error_budget);
