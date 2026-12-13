@@ -3,6 +3,7 @@
  * No write-capable test images are linked except the original D06 source;
  * D06 is exposed solely through its read-only capture entry point. */
 #include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -44,6 +45,9 @@ static void read_command(char *out, size_t cap, bool ready)
 
 void app_main(void)
 {
+    if(TEST_JOINT<1U||TEST_JOINT>6U||TEST_NODE<1U||TEST_NODE>126U){
+        printf("REG_BLOCKED,invalid_joint_or_node\n");return;
+    }
     char command[24];
     setvbuf(stdin,NULL,_IONBF,0);
     printf("REG_READY,version=1,joint=%u,node=%u\n",
