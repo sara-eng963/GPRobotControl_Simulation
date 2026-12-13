@@ -241,13 +241,17 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
             if(!ch_no_new_error(before,after) || uxQueueMessagesWaiting(errq) ||
                uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
             baseline=after;
-            int64_t end=d.us+(timeout_probe?250000LL:RESPONSE_US); if(end>deadline) end=deadline;
+            int64_t end=d.us+(timeout_probe?250000LL:RESPONSE_US);
+            if(timeout_probe && end>=deadline) return stop("PROBE_WINDOW_DEADLINE");
+            if(end>deadline) end=deadline;
             if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
             if(!quiet_until(end)) return false;
             if(now()>=deadline) return stop("LOGICAL_DEADLINE");
             if(timeout_probe) {
                 if(!probe_timed_out) return stop("PROBE_UNEXPECTED_REPLY");
+                if(last_hb<sent || last_hb>=end) return stop("PROBE_NO_HEARTBEAT_IN_WINDOW");
+                printf("CH_EXPECTED_TIMEOUT,index=0x1018,sub=5,window_us=250000\n");
                 ++stats.expected_timeouts;
                 return true;
             }
