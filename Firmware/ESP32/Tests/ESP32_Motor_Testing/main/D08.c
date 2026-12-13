@@ -768,6 +768,8 @@ static uint64_t w_cont_steady_n;
 static int64_t w_cont_steady_sum;
 static int32_t w_cont_steady_min=INT32_MAX,w_cont_steady_max=INT32_MIN;
 static bool k_stress,k_arb,g_fault,g_passive,g_silent,a_position_readonly;
+static bool position_pdo_probe;
+static unsigned position_pdo2_rx;
 static bool r_disable_authorized,r_disable_attempted;
 #if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
 static bool r_disable_ack;
@@ -929,6 +931,13 @@ static bool u_observe(const D2dRx *r){
             return reject(f,"U_TPDO1_GUARD");
         if(u_last_sw==0x0014U)++u_target_clear_tpdo1;
         return true;
+    }
+    if(position_pdo_probe&&f->id==0x280U+NODE){
+        if(!op||f->dlc!=6U||!u_neutral_valid)return reject(f,"AP_TPDO2_FORMAT");
+        uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+        if(!w_stationary_status(sw)||raw_diff(u_le32(f->data),u_neutral)>8)
+            return reject(f,"AP_TPDO2_STATE");
+        ++position_pdo2_rx;return true;
     }
     if(w_mode&&f->id==0x380U+NODE){
         if(f->dlc!=8U)return reject(f,"W_TPDO3_DLC");
@@ -1872,6 +1881,68 @@ static void a_position_test(void){
     printf("No movement or enable authorized. Switch off motor supply safely after the read-only capture.\n");
 }
 
+/* D08-AP: disabled, independently torque-inhibited register-level
+ * RPDO1/RPDO2 acceptance. Manual sections 8.2 and 10.1. No position
+ * enable/trigger, SYNC, NMT, SDO downloads, or controller heartbeat.
+ * Separate from D08-A, whose application TX remains SDO uploads only. */
+static bool ap_state(uint32_t target,uint32_t profile){
+    uint32_t sw=0,pos=0,vel=0;
+    return u_eq(0x6040,0,2,2U)&&u_read(0x6041,0,2,&sw)&&
+        w_stationary_status(sw)&&u_eq(0x260E,0,2,0U)&&
+        u_eq(0x6060,0,1,1U)&&u_eq(0x607A,0,4,target)&&
+        u_eq(0x6081,0,4,profile)&&u_eq(0x60FF,0,4,0U)&&
+        w_stationary_sample(&pos,&vel)&&raw_diff(pos,u_neutral)<=8;
+}
+static bool ap_run(void){
+    if(!a_position_run()||u_cold_state!=5U||
+       !u_eq(0x1400,2,1,255U)||!u_eq(0x1401,2,1,255U)||
+       !u_eq(0x1801,1,4,0x280U+NODE)||!u_eq(0x1A01,0,1,2U)||
+       !u_eq(0x1A01,1,4,0x60640020U)||!u_eq(0x1A01,2,4,0x60410010U))
+        return fail("AP_ENTRY");
+    uint32_t original=0,raw=0,vel=0,voltage=0;
+    if(!u_read(0x607A,0,4,&original)||!u_read(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U||
+       !u_eq(0x6083,0,4,100U)||!u_eq(0x261C,0,2,0U)||
+       !w_stationary_sample(&raw,&vel)||raw_diff(raw,u_neutral)>8||
+       !ap_state(original,1500U)||original==raw)
+        return fail("AP_BASELINE");
+    /* Fresh actual position only; controlword stays 0002, mode stays 1.
+     * Never send a non-neutral target or an execution bit. */
+    CanFrame one={.id=0x200U+NODE,.dlc=7U,
+        .data={2U,0U,1U,(uint8_t)raw,(uint8_t)(raw>>8),
+            (uint8_t)(raw>>16),(uint8_t)(raw>>24)}};
+    int64_t done=0;
+    if(!u_drain()||!u_fresh()||!u_clean()||
+       !d2d_send(&one,now()+8000LL,&done))return fail("AP_RPDO1_TX");
+    ++u_rpdo;
+    if(!ap_state(raw,1500U))return fail("AP_RPDO1_READBACK");
+    printf("D08_AP_RPDO1,PASS_REGISTER_ONLY,id=%03X,dlc=7,cw=0002,mode=1,target=%08" PRIX32 "\n",
+        (unsigned)one.id,raw);
+    /* Change only the profile speed downward; neutral cache unchanged. */
+    CanFrame two={.id=0x300U+NODE,.dlc=8U,
+        .data={(uint8_t)raw,(uint8_t)(raw>>8),(uint8_t)(raw>>16),
+            (uint8_t)(raw>>24),100U,0U,0U,0U}};
+    if(!u_drain()||!u_fresh()||!u_clean()||
+       !d2d_send(&two,now()+8000LL,&done))return fail("AP_RPDO2_TX");
+    ++u_rpdo;
+    if(!ap_state(raw,100U))return fail("AP_RPDO2_READBACK");
+    printf("D08_AP_RPDO2,PASS_REGISTER_ONLY,id=%03X,dlc=8,target=%08" PRIX32 ",profile=100\n",
+        (unsigned)two.id,raw);
+    return u_wait(now()+200000LL)&&ap_state(raw,100U);
+}
+static void ap_test(void){
+    a_position_readonly=true;position_pdo_probe=true;
+    if(!d2d_bus_init()){printf("D08_AP_END,FAIL,reason=INIT\n");return;}
+    bool ok=u_clean()&&ap_run();
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops||
+       u_rpdo!=2U||u_config||u_hb_tx||u_sync)ok=false;
+    printf("D08_AP_END,%s,rpdo=%u,tpdo2_observed=%u,sdo_writes=%u,hb_tx=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"PASS_REGISTER_ONLY":"STOPPED",u_rpdo,position_pdo2_rx,u_config,u_hb_tx,u_sync,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
+    printf("Switch off motor power safely. No enable or movement authorized; cache/profile may have changed. No automatic restore or restart.\n");
+}
+
 /* D08-Z: sustained paired feedback uploads, no actuation-capable
  * frames. Distinct from burst T and short RPDO/SYNC U. No controller
  * heartbeat is sent and any NMT/status change stops the experiment. */
@@ -2364,7 +2435,7 @@ static void o_peer(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
-    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
     int c=0;unsigned n=0;
@@ -2417,6 +2488,14 @@ void app_main(void){
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='Z')z_test();else printf("D08_Z_CANCELLED\n");
+        return;
+    }
+    if(c=='A'){
+        if(TEST_JOINT!=2U||NODE!=2U){printf("D08_AP_BLOCKED_JOINT\n");return;}
+        printf("D08-AP: RPDO1/RPDO2 REGISTER ACCEPTANCE ONLY. Independently verified continuous physical torque inhibition while CAN remains alive is mandatory; cutoff alone is not inhibition. Secured unloaded fixture, rated supply, independent cutoff, sole controller, cold disabled mode1. Exactly two PDOs: CW0002/fresh neutral cache, then same neutral cache with lower profile speed. No enable or trigger, NMT, HB or SYNC. Enter A only if every prerequisite is verified; otherwise cancel.\n");
+        fflush(stdout);unsigned count=0;int first=0;
+        for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='A')ap_test();else printf("D08_AP_CANCELLED\n");
         return;
     }
     if(c=='a'){
