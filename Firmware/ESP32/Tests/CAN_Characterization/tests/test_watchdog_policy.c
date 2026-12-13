@@ -31,5 +31,21 @@ int main(void){
     assert(ch_wd_snapshot_room(100000,180000));
     assert(!ch_wd_snapshot_room(100001,180000));
     assert(!ch_wd_snapshot_room(180001,180000));
-    puts("CH14 watchdog policy: 29 assertions specified");
+    assert(ch_wd_miss_allowed(true,0x7f,true,0,13,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(false,0x7f,true,0,13,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(true,4,true,0,13,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(true,0x7f,false,0,13,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(true,0x7f,true,1,13,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(true,0x7f,true,0,30,100000,200000,0x10));
+    assert(!ch_wd_miss_allowed(true,0x7f,true,0,13,100000,220001,0x10));
+    assert(!ch_wd_miss_allowed(true,0x7f,true,0,13,100000,200000,0x02));
+    assert(ch_wd_next_slot_allowed(300000,100000,200000,250000));
+    assert(!ch_wd_next_slot_allowed(300000,100000,200000,200000));
+    assert(!ch_wd_next_slot_allowed(316000,100000,200000,250000));
+    assert(!ch_wd_next_slot_allowed(274000,100000,200000,250000));
+    assert(!ch_wd_next_slot_allowed(300000,100000,200000,300001));
+    assert(ch_wd_gap_after_miss(200000));
+    assert(!ch_wd_gap_after_miss(179999));
+    assert(!ch_wd_gap_after_miss(220001));
+    puts("CH14 watchdog policy: 45 assertions specified");
 }

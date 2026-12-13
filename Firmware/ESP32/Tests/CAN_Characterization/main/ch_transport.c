@@ -51,7 +51,9 @@ static unsigned commission_probe_recovered;
 static unsigned commission_phase, commission_attempts, commission_acks, commission_gaps;
 static int64_t commission_last,commission_min,commission_max;
 static const char *d04i_nmt_result="UNSENT";
-static bool wd_scope, wd_readonly_pair, wd_recovery;
+static bool wd_scope, wd_readonly_pair, wd_recovery, wd_tolerate, wd_gap_pending;
+static unsigned wd_misses;
+static int64_t wd_miss_us,wd_last_confirmed;
 static int64_t wd_first_tx,wd_first7f,wd_snapshot_deadline;
 static unsigned wd_attempts,wd_sent;
 static int64_t wd_first04;
@@ -663,6 +665,7 @@ static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
        (wd_recovery&&wd_first_tx&&!wd_first7f&&now()-wd_first_tx>500000LL))
         return stop("CH14_HB_PRECHECK");
     if(!ch_wd_release_ok(now(),due,previous))return stop("CH14_RELEASE_OVERRUN");
+    if(wd_gap_pending&&(d04i_state!=0x7fU||!ch_wd_next_slot_allowed(now(),previous,wd_miss_us,last_hb)))return stop("CH14_HB_MISSED_SLOT_GUARD");
     ChHealth before=baseline,after={0};
     memset(bytes,0,sizeof bytes);bytes[0]=0x05;
     memset(&tx,0,sizeof tx);tx.header.id=0x77f;tx.header.dlc=1;tx.buffer=bytes;tx.buffer_len=1;
@@ -670,6 +673,7 @@ static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
     int64_t sent=now();
     esp_err_t rc=twai_node_transmit(dev,&tx,0);
     frame_log("CH14_CONTROLLER_HB_TX",0x77f,1,bytes,sent);
+    if(wd_tolerate)printf("CH14_HB_PHASE,slot=%u,due_us=%" PRId64 ",last_drive_us=%" PRId64 ",phase_us=%" PRId64 "\n",wd_attempts,due,last_hb,sent-last_hb);
     if(rc!=ESP_OK)return wd_fail("CH14_HB_SUBMIT_NO_REPLAY");
     Done d={0};bool received=false;
     int64_t limit=sent+20000LL;
@@ -678,14 +682,37 @@ static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
         vTaskDelay(1);
     }
     printf("CH14_HB_CALLBACK,n=%u,received=%u,match=%u,ok=%u,us=%" PRId64 "\n",wd_attempts,(unsigned)received,(unsigned)d.match,(unsigned)d.ok,d.us);
-    if(!health(&after)||!received||!d.match||!d.ok||d.us<sent||d.us>=limit||
+    bool got_health=health(&after);
+    bool matched=received&&d.match&&d.us>=sent&&d.us<limit;
+    if(got_health&&matched&&!d.ok&&wd_tolerate&&d04i_state==0x7fU&&wd_first7f&&
+       !wd_gap_pending&&!wd_misses&&wd_attempts<30U&&before.tec==0U&&
+       stats.ack_errors+stats.bit_errors<4U&&!uxQueueMessagesWaiting(doneq)&&uxQueueMessagesWaiting(errq)==1U){
+        Err e={0};
+        if(xQueueReceive(errq,&e,0)==pdTRUE){
+            printf("CH14_HB_ERROR,slot=%u,flags=0x%08" PRIx32 ",us=%" PRId64 "\n",wd_attempts,e.flags,e.us);
+            if(e.us>=sent&&e.us<=d.us&&!uxQueueMessagesWaiting(errq)&&
+               ch_wd_miss_allowed(true,d04i_state,wd_first7f!=0,wd_misses,wd_attempts,previous,d.us,e.flags)&&
+               ch_ack_retry_allowed(before,after,e.flags,d.match,1U,stats.ack_errors+stats.bit_errors+1U,5U)){
+                /* Never replay. Only the next absolute slot may be considered. */
+                ++stats.other_failures;++wd_misses;wd_gap_pending=true;wd_miss_us=d.us;baseline=after;
+                *completed=0;
+                printf("CH14_HB_MISSED_SLOT,slot=%u,last_confirmed_us=%" PRId64 ",failed_us=%" PRId64 ",replay=0\n",wd_attempts,previous,d.us);
+                return true;
+            }
+        }
+    }
+    if(!got_health||!matched||!d.ok||
        !ch_no_new_error(before,after)||uxQueueMessagesWaiting(doneq)||uxQueueMessagesWaiting(errq)){
         print_health("CH14_HB_FAILED",after);
         return wd_fail("CH14_HB_TX_UNCONFIRMED_NO_REPLAY");
     }
-    baseline=after;++wd_sent;*completed=d.us;if(wd_sent==1U)wd_first_tx=d.us;
+    baseline=after;++wd_sent;*completed=d.us;wd_last_confirmed=d.us;if(wd_sent==1U)wd_first_tx=d.us;
     printf("CH14_CONTROLLER_HB_DONE,n=%u,us=%" PRId64 "\n",wd_sent,d.us);
-    if(previous&&!ch_wd_interval_ok(d.us-previous))return stop("CH14_HB_INTERVAL");
+    if(wd_gap_pending){
+        if(!ch_wd_gap_after_miss(d.us-previous))return stop("CH14_HB_MISSED_SLOT_INTERVAL");
+        printf("CH14_HB_NEXT_SLOT_CONFIRMED,gap_us=%" PRId64 ",replay=0\n",d.us-previous);
+        wd_gap_pending=false;
+    }else if(previous&&!ch_wd_interval_ok(d.us-previous))return stop("CH14_HB_INTERVAL");
     return true;
 }
 static bool wd_entry(void){
@@ -798,11 +825,12 @@ static bool wd_n_snapshot(uint32_t alarm,unsigned budget){
 static void wd_n_passive(void){
     int64_t end=now()+3500000LL;
     unsigned pre=0,alarm=0,unexpected=0;
+    int64_t first04=0;
     do{
         Rx f;
         while(now()<end&&xQueueReceive(rxq,&f,0)==pdTRUE){
             if(f.id==0x706U&&f.len==1U&&f.data[0]==0x7fU)++pre;
-            else if(f.id==0x706U&&f.len==1U&&f.data[0]==4U)++alarm;
+            else if(f.id==0x706U&&f.len==1U&&f.data[0]==4U){++alarm;if(!first04)first04=f.us;}
             else ++unexpected;
             frame_log("CH14N_STOP_RX",f.id,f.len,f.data,f.us);
         }
@@ -810,10 +838,12 @@ static void wd_n_passive(void){
         vTaskDelay(1);
     }while(true);
     printf("CH14N_STOP_OBS,preop=%u,state04=%u,unexpected=%u,tx=0\n",pre,alarm,unexpected);
+    printf("CH14N_STOP_TIMING,last_confirmed_us=%" PRId64 ",first04_us=%" PRId64 ",observed_delta_us=%" PRId64 "\n",
+        wd_last_confirmed,first04,first04&&wd_last_confirmed?first04-wd_last_confirmed:(int64_t)-1);
 }
-bool ch_watchdog_recovery_pair(bool (*confirm)(void)){
+bool ch_watchdog_recovery_pair(bool (*confirm)(void),bool candidate){
     if(!initial_ready||stopped||wd_scope||!confirm)return stop("CH14N_ENTRY");
-    wd_scope=true;wd_recovery=true;d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
+    wd_scope=true;wd_recovery=true;wd_tolerate=candidate;d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
     bool entry=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&ch_poll_idle();
     printf("CH14N_ENTRY,acquisition=%s,known=%u\n",entry?"COMPLETE":"INCOMPLETE",stats.valid_reads);
     bool armed=false,train=false,recovered=false,withdrawal=false,final=false;
@@ -829,14 +859,18 @@ bool ch_watchdog_recovery_pair(bool (*confirm)(void)){
         int64_t due=now()+20000LL;
         for(unsigned i=0;i<30U&&ok;++i){
             int64_t done=0;ok=wd_send(due,last,&done);
-            if(ok){if(!i)first=done;else{int64_t gap=done-last;if(i==1U||gap<min)min=gap;if(i==1U||gap>max)max=gap;}
-                last=done;due+=100000LL;}
+            if(ok){
+                if(done){if(!first)first=done;else{int64_t gap=done-last;if(!min||gap<min)min=gap;if(gap>max)max=gap;}last=done;}
+                due+=100000LL;
+            }
         }
-        train=ok&&wd_sent==30U&&heartbeat_count-hb_before>=20U&&wd_first7f&&d04i_state==0x7fU;
+        train=ok&&wd_attempts==30U&&wd_sent+wd_misses==30U&&!wd_gap_pending&&
+            (!wd_misses||candidate)&&heartbeat_count-hb_before>=20U&&wd_first7f&&d04i_state==0x7fU;
         if(!train&&!stopped)stop("CH14N_TRAIN_INCOMPLETE");
     }
     printf("CH14N_TRAIN,acquisition=%s,attempts=%u,tx=%u,drive_hb=%u,min_us=%" PRId64 ",mean_us=%" PRId64 ",max_us=%" PRId64 "\n",
         train?"COMPLETE":armed?"INCOMPLETE":"NOT_RUN",wd_attempts,wd_sent,heartbeat_count-hb_before,min,wd_sent>1U&&last>first?(last-first)/(int64_t)(wd_sent-1U):0,max);
+    printf("CH14N_SLOT_POLICY,candidate=%u,missed=%u,confirmed=%u,pending=%u,strict_30=%u\n",(unsigned)candidate,wd_misses,wd_sent,(unsigned)wd_gap_pending,(unsigned)(train&&wd_sent==30U));
     if(train){
         unsigned before=stats.valid_reads;
         wd_snapshot_deadline=last+900000LL;
