@@ -756,6 +756,7 @@ static D2dBusInfo u_bus;
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
 static bool w_high_speed,w_manual_reached,w_continuous,w_live_changes;
+#define WL_RUN_LIMIT_MS 60000U
 static int32_t w_live_request;
 static unsigned w_live_steps,w_live_settled,w_live_mask,w_live_changes_ok;
 static struct {int32_t rpm;int64_t command_us,settled_us;unsigned samples;int32_t min,max;int64_t sum;} w_live_trace[16];
@@ -790,7 +791,7 @@ static D2dTxDiagnostic k_tx;
  * no automatic arming/restart or retry on ambiguous TX. Continuous mode
  * removes the normal run-duration limit, not transaction/fault deadlines. */
 static int32_t w_manual_rpm(void){return w_high_speed?500:W_MANUAL_RPM;}
-static unsigned w_manual_ms(void){return w_continuous?0U:(w_high_speed?8000U:W_MANUAL_MS);}
+static unsigned w_manual_ms(void){return w_live_changes?WL_RUN_LIMIT_MS:(w_continuous?0U:(w_high_speed?8000U:W_MANUAL_MS));}
 static unsigned w_manual_stop_ms(void){return w_high_speed?6500U:1800U;}
 static bool w_stop(void){return __atomic_load_n(&w_stop_requested,__ATOMIC_ACQUIRE);}
 static void w_console_stop(void *arg){
@@ -850,7 +851,7 @@ static bool w_stationary_status(uint32_t sw){
     return sw==0x0414U||sw==0x0434U;
 }
 static bool u_clean(void){
-    return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&u_bus.errors==(k_arb?d2d_arbitration_recovered():0U)&&!u_bus.drops&&
+    return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&u_bus.errors==((k_arb||w_live_changes)?d2d_arbitration_recovered():0U)&&!u_bus.drops&&
             d2d_transport_ok())||fail("U_BUS");
 }
 static uint32_t u_le32(const uint8_t *p){
@@ -1041,7 +1042,12 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         if(now()>=end)return fail("Z_CYCLE_DEADLINE");
     }
     if(k_stress){k_sdo_index=idx;k_sdo_start=now();k_sdo_reply=0;}
-    bool sent=(k_arb&&k_stress&&!write)?d2d_send_read_retry(&f,end,&done):d2d_send(&f,end,&done);
+    /* WL candidate: at most one classified arbitration retry per run,
+     * only for live SDO uploads. All command/HB/NMT/write TX and subsequent
+     * errors retain single-shot fail-closed behavior. No deadline extension. */
+    bool wl_retry=w_live_changes&&w_live&&!write&&!d2d_arbitration_recovered();
+    bool sent=((k_arb&&k_stress&&!write)||wl_retry)?
+        d2d_send_read_retry(&f,end,&done):d2d_send(&f,end,&done);
     if(k_stress)k_tx=d2d_last_tx();
     if(!sent)return fail("U_SDO_TX");
     while(now()<end){
@@ -1495,6 +1501,7 @@ static bool w_live_segment(void){
     if(!w_command(0x000FU,500))return false;
     w_cont_start=w_cmd_time[2U];
     int64_t cmd=w_cont_start,stable_since=0;
+    const int64_t run_end=w_cont_start+(int64_t)WL_RUN_LIMIT_MS*1000LL;
     unsigned outside=0;bool settled=false;
     for(;;){
         if(w_live_steps==UINT32_MAX)return fail("WL_COUNT");
@@ -1504,7 +1511,7 @@ static bool w_live_segment(void){
         w_live_trace[j].min=INT32_MAX;w_live_trace[j].max=INT32_MIN;
         stable_since=0;outside=0;settled=false;
         if(!u_wait(now()+30000LL))return false;
-        while(!w_stop()){
+        while(!w_stop()&&now()<run_end){
             w_end=now()+200000LL;
             bool zero=false,reached=false;
             if(!w_sample(&zero,&reached))return false;
@@ -1530,7 +1537,7 @@ static bool w_live_segment(void){
                 if(w_stop())break;
                 int32_t requested=__atomic_exchange_n(&w_live_request,0,__ATOMIC_ACQ_REL);
                 if(requested&&requested!=w_target){
-                    if(w_stop())break;
+                    if(w_stop()||now()>=run_end)break;
                     w_end=now()+200000LL;
                     if(!w_command(0x000FU,requested))return false;
                     cmd=w_cmd_time[2U];break;
@@ -1539,9 +1546,9 @@ static bool w_live_segment(void){
             if(w_stop())break;
             if(!u_wait(now()+40000LL))return false;
         }
-        if(w_stop())break;
+        if(w_stop()||now()>=run_end)break;
     }
-    w_cont_stop_seen=now();w_manual_early_stop=true;w_timeout_stop=false;
+    w_cont_stop_seen=now();w_manual_early_stop=w_stop();w_timeout_stop=!w_manual_early_stop;
     return true;
 }
 static bool w_run(void){
@@ -2065,7 +2072,7 @@ static void w_test(void){
         w_abort_tx=d2d_send(&stop,now()+5000LL,&done);
     }
     bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
-    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors!=(w_live_changes?d2d_arbitration_recovered():0U)||u_bus.drops)ok=false;
     printf("D08_W_END,%s,stage=%u,commands=%u,samples=%u,tpdo3=%u,hb=%u,hb_max_gap_us=%" PRId64 ",peak_pos_raw=%" PRId32 ",peak_neg_raw=%" PRId32 ",reason=%s\n",
         ok?"COMPLETE":"STOPPED",w_stage,w_commands,w_samples,w_pdo3,u_hb_tx,u_hb_gap,w_peak_pos,w_peak_neg,reason);
     printf("Switch off motor power NOW using independent cutoff; no further CAN commands. On unexpected motion/fault use cutoff immediately, not after logging.\n");
@@ -2104,6 +2111,7 @@ static void w_test(void){
     }
     printf("D08_W_LAST_TX_BEFORE_CLEANUP,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",(unsigned)last_before_cleanup.id,last_before_cleanup.stage,last_before_cleanup.submit_rc,(unsigned)last_before_cleanup.callback_seen,(unsigned)last_before_cleanup.callback_ok,last_before_cleanup.start_us,last_before_cleanup.callback_us,last_before_cleanup.deadline_us,last_before_cleanup.return_us);
     d2d_print_errors();
+    d2d_print_arbitration();
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -2127,7 +2135,7 @@ static void w_test(void){
                 w_live_trace[j].samples?(double)w_live_trace[j].sum/(10.0*w_live_trace[j].samples):0.0,
                 w_live_trace[j].samples?w_live_trace[j].min:0,w_live_trace[j].samples?w_live_trace[j].max:0);
         }
-        printf("D08_WL,steps=%u,settled=%u,changed_settled=%u,target_mask=%u,run_limit_ms=0\n",w_live_steps,w_live_settled,w_live_changes_ok,w_live_mask);
+        printf("D08_WL,steps=%u,settled=%u,changed_settled=%u,target_mask=%u,run_limit_ms=%u,classified_arbitration=%" PRIu32 "\n",w_live_steps,w_live_settled,w_live_changes_ok,w_live_mask,WL_RUN_LIMIT_MS,d2d_arbitration_recovered());
     }
     /* Repeat compact evidence at the end so terminal scrollback cannot
      * hide it behind the raw trace. */
@@ -2242,12 +2250,12 @@ void app_main(void){
             const bool continuous=first!='V';
             /* Operator reports a secured bench, checked wiring and added emergency
              * power cutoff; local verification remains mandatory before arming. */
-            printf("D08-W%s: 500 MOTOR rpm, %s, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Continuous operation must be attended; monitor motor/supply temperature. Do not arm if any condition is unverified. Enter %c to certify all conditions locally.\n",first=='L'?"L":(continuous?"C":"V"),continuous?"no fixed run duration":"8 s maximum nonzero demand",first);
+            printf("D08-W%s: 500 MOTOR rpm, %s, 0 requests ordinary stop. Confirm independently rated emergency power cutoff tested at standstill, within reach and independent of ESP32/CAN; secured unloaded actuator, guarded free rotation, rated supply and sole CAN controller. Continuous operation must be attended; monitor motor/supply temperature. Do not arm if any condition is unverified. Enter %c to certify all conditions locally.\n",first=='L'?"L":(continuous?"C":"V"),first=='L'?"60 s maximum live demand":(continuous?"no fixed run duration":"8 s maximum nonzero demand"),first);
             fflush(stdout);unsigned n=0;int ch0=0;
             for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)ch0=ch;if(n<2U)++n;}
             if(n!=1U||ch0!=first){printf("D08_WV_WC_CANCELLED\n");return;}
             w_live_changes=first=='L';w_continuous=continuous;w_high_speed=true;w_manual=true;
-            if(w_live_changes){printf("Live commands: 1=100, 2=250, 5=500 motor RPM; 0=terminal normal stop. Wait for each speed to settle. Initial target 500.\n");fflush(stdout);}
+            if(w_live_changes){printf("Live commands: 1=100, 2=250, 5=500 motor RPM; 0=terminal normal stop. Wait for each speed to settle. Initial target 500. Live demand limited to 60s then ordinary zero/disable sequence; only one classified read arbitration retry per run.\n");fflush(stdout);}
             w_test();return;
         }
         if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
