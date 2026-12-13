@@ -128,7 +128,7 @@ LOOP_MOCK = r"""
 static unsigned w_stage,w_samples,w_live_steps,w_live_settled,w_live_mask,w_live_changes_ok;
 static int64_t clock_us=10000,w_end,w_cont_start,w_cont_stop_seen,w_cmd_time[8];
 static int32_t w_live_request,w_target;
-static bool w_manual_reached,w_manual_early_stop,w_timeout_stop,stop;
+static bool w_manual_reached,w_manual_early_stop,w_timeout_stop,stop,w_auto,w_auto_complete;
 static struct {int32_t rpm;int64_t command_us,settled_us;unsigned samples;int32_t min,max;int64_t sum;} w_live_trace[16];
 static struct {int32_t speed;} w_log[512];
 static unsigned scenario,commands;
@@ -145,9 +145,12 @@ static bool w_command(uint16_t cw,int32_t target){
 static bool u_wait(int64_t t){clock_us=t;return true;}
 static bool w_sample(bool *zero,bool *reached){
     assert(now()<w_end);clock_us+=500;
-    *zero=false;*reached=scenario!=3;
+    *zero=false;*reached=scenario!=3&&scenario!=8;
     w_log[w_samples++%512].speed=w_target*10;
-    if(scenario==2&&w_samples==5)return fail("MOCK_FEEDBACK_FAULT");
+    if((scenario==2||scenario==9)&&w_samples==5)return fail("MOCK_FEEDBACK_FAULT");
+    if(scenario==7&&w_samples==15){stop=true;w_live_request=100;}
+    if(scenario==10&&now()-w_cmd_time[2]>=1000000&&w_samples%2==0)*reached=false;
+    if(scenario==11&&commands==1&&now()-w_cmd_time[2]>=3000000&&now()-w_cmd_time[2]<3041000)*reached=false;
     if(scenario==4&&w_samples>=20)*reached=false;
     if(scenario==5&&w_samples==15){w_live_request=100;stop=true;}
     if(scenario==0&&now()-w_cmd_time[2]>=700000){
@@ -162,8 +165,9 @@ static bool w_sample(bool *zero,bool *reached){
 LOOP_MAIN = r"""
 int main(int argc,char **argv){
     assert(argc==2);scenario=(unsigned)atoi(argv[1]);
+    w_auto=scenario>=6;
     bool ok=w_live_segment();
-    assert(ok==(scenario==0||scenario==1||scenario==5));
+    assert(ok==(scenario==0||scenario==1||scenario==5||scenario==6||scenario==7||scenario==10||scenario==11));
     if(scenario==0){assert(commands==4&&command_log[0]==500&&command_log[1]==250&&command_log[2]==100&&command_log[3]==500);
         assert(w_live_settled==4&&w_live_mask==7&&w_live_changes_ok==3&&w_manual_early_stop&&!w_timeout_stop);}
     if(scenario==1){assert(commands==1&&w_timeout_stop&&!w_manual_early_stop);
@@ -172,7 +176,20 @@ int main(int argc,char **argv){
     if(scenario==3){assert(commands==1&&!strcmp(reason,"WL_ACQUIRE"));}
     if(scenario==4){assert(commands==1&&!strcmp(reason,"WL_TRACKING"));}
     if(scenario==5){assert(commands==1&&w_manual_early_stop&&!w_timeout_stop);}
-    printf("PASS WL case=%u commands=%u mask=%u timeout=%u reason=%s\n",scenario,commands,w_live_mask,w_timeout_stop,reason);
+    if(scenario==6||scenario==11){
+        assert(w_auto_complete&&commands==4&&w_live_settled==4&&w_live_changes_ok==3&&w_live_mask==7&&!w_timeout_stop&&!w_manual_early_stop);
+        assert(command_log[0]==500&&command_log[1]==250&&command_log[2]==100&&command_log[3]==500);
+        for(unsigned i=0;i<4;++i){
+            int64_t end=i<3?w_live_trace[i+1].command_us:w_cont_stop_seen;
+            assert(end-w_live_trace[i].settled_us>=5000000);
+        }
+        if(scenario==11)assert(w_live_trace[1].command_us-w_live_trace[0].command_us>=8500000);
+    }
+    if(scenario==7)assert(commands==1&&!w_auto_complete&&w_manual_early_stop&&!w_timeout_stop);
+    if(scenario==8)assert(commands==1&&!w_auto_complete&&!strcmp(reason,"WL_ACQUIRE"));
+    if(scenario==9)assert(commands==1&&!w_auto_complete&&!strcmp(reason,"MOCK_FEEDBACK_FAULT"));
+    if(scenario==10)assert(commands==1&&!w_auto_complete&&w_timeout_stop);
+    printf("PASS WL case=%u commands=%u mask=%u timeout=%u auto_complete=%u reason=%s\n",scenario,commands,w_live_mask,w_timeout_stop,w_auto_complete,reason);
     return 0;
 }
 """
@@ -186,13 +203,13 @@ def run():
     assert "#define WL_RUN_LIMIT_MS 60000U" in SOURCE
     with tempfile.TemporaryDirectory(prefix="wl_host_") as d:
         p=Path(d)
-        for name,code,n in [("sdo",sdo,16),("loop",loop,6)]:
+        for name,code,n in [("sdo",sdo,16),("loop",loop,12)]:
             src=p/(name+".c");exe=p/(name+(".exe" if os.name=="nt" else ""))
             src.write_text(code,encoding="utf-8")
             subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",str(src),"-o",str(exe)],check=True)
             for i in range(n):
                 subprocess.run([str(exe),str(i)],check=True)
-    print("D08_WL_HOST_END,PASS,cases=22,physical_can_tx=0")
+    print("D08_WL_HOST_END,PASS,cases=28,physical_can_tx=0")
 
 if __name__=="__main__":
     run()
