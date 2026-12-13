@@ -2,6 +2,32 @@
 Baseline production revision: a84b235e0cc6f23c8c9b3992157853b94210b18b.
 Reference: AVATAR M CANopen manual v1.6, catalogue July 2026. Tracker: [Motor Testing](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit).
 
+## Current handover — end of 13 Dec 2026 testing session
+
+**Resume at D08-KA, not D08-WL.** Operator intends to depower J2 for the night; actual power-off is not independently confirmed. Branch `hardware/esp32-bringup`; latest test firmware source `ac9fecad64bf5f8742b8c83e44bd76fe852dd278` already compiled/flashed per console. Documentation commits after that source do not require reflashing. J2 M8025B node 2, 1 Mbit/s, ESP32 GPIO21/22, COM3. Operator reports checked wiring, secured unloaded bench and an added emergency power-stop button; independent cutoff rating/function and torque inhibition must be verified locally. No production firmware changes in this session.
+
+| Test / issue | End-of-session disposition | Evidence / next action |
+|---|---|---|
+| D08-Z | PASS, stationary only | 5000 cycles / 10000 SDO uploads, max cycle934us, no CAN errors. Not moving interpolation. |
+| D08-W, 100 motor RPM | PASS | Manual zero-demand stop; measured near-zero in1.033s; disable and PRE-OP verified; zero CAN errors. |
+| D08-WV, 500 motor RPM | PASS, bounded | Peak499.6, mean498.097 RPM; timeout-triggered zero demand, near-zero in5.072s, final disable/PRE-OP, zero CAN errors. |
+| D08-WC, continuous 500 RPM | Functional PASS; full record incomplete | 353 captured steady samples over16.199s, mean498.163 RPM, observed zero demand and disabled readback. Final CAN counters, manual-stop flag and total duration missing due to terminal scrollback. |
+| D08-WL, live target changes | FAIL (aborted before change) | Initial500RPM held; U_SDO_TX on606C after15.355s; matching unsuccessful TX callback and pure arbitration loss flag1. No verified zero command/disable. Operator observed stop; cause of actual stopping not established. |
+| W-CAN-01 | OPEN | WL arbitration loss confirmed; original deceleration error could be related but was not classified. Single-shot TX policy converts loss to failed TX. No production fix qualified. |
+| D08-KA | First attempt blocked at entry; retry path NOT RUN | W_TPDO3_NMT_STATE, ID382 DLC8 velocity0, groups/reads/HB0, no TX or bus errors. Cold-state retest required. |
+| D08-G / RH | Unresolved | Watchdog alarm/NMT behavior observed; verified physical fault-stop and controlled recovery not demonstrated. |
+
+### Next session: exact restart and acceptance sequence
+
+1. With motor supply isolated, check fixture, wiring, independent cutoff and independent torque inhibition for stationary KA. Verify stationary state before restoring motor power under those conditions; reset ESP32. Do not restore a retained motion demand from an unknown state.
+2. Existing firmware: monitor `idf.py -p COM3 monitor` from `Firmware/ESP32/Tests/ESP32_Motor_Testing` if needed; no build/flash required. Serial `k` then `A` (Enter after each). If a clean rebuild is needed, run `git pull --ff-only origin hardware/esp32-bringup` and `idf.py -DTEST=D08 -DTEST_NODE=2 -DTEST_JOINT=2 -p COM3 build flash monitor` from test directory.
+3. Capture full `D08_K_END`, `D08_K_BUS`, `D08_K_SDO`, `D2D_ERROR_SUMMARY`, `D2D_ARB`, `D08_KA_END`. Expected: 2000 groups/16000 reads, at least one classified/recovered arbitration loss, no unclassified errors, TEC/REC/drops0, quiet1 and final disabled PRE-OP. NO_ARBITRATION_OBSERVED is a successful stress run, not recovery proof. Any startup rejection: retain guards, capture state and investigate read-only. Do not send motion commands.
+4. Review recovery implementation/results before extending the bounded read-only retry to W/WC/WL. In particular, reconcile raw driver error count and callback flags, distinguish arbitration loss from ambiguous completion, validate retry exhaustion and independent stop on faults. Do not retry actuation frames blindly. Production transport remains a separate integration task.
+5. After recovery and local stopping prerequisites are established, repeat WL: initial500, 250, 100, 500 motor RPM, then zero; verify every target readback and settling, explicit manual stop, zero/disable/PRE-OP, complete final diagnostics. Preserve evidence at end of console. No need to repeat successful stationary or fixed-speed tests merely for progress.
+6. Remaining functional qualification, in order: bounded absolute and relative position commands using reviewed scaling/limits and trigger sequence; RPDO1/RPDO2 physical operation; RPDO4 changed target with SYNC; missing/delayed SYNC and fault response; continuous 500Hz interpolation; production CAN integration and per-joint verification. Encoder calibration, physical fault-stop, unresolved startup/HALT findings, and six-axis hardware qualification remain open. D06 profiles remain unapproved; no actual position motion has been verified in these tests.
+
+Detailed dated results and prior source commits are retained below. Tracker: `05 Joint verification`, J2 column F; individual WC, WL and KA rows distinguish functional evidence from missing or failed acceptance criteria.
+
 ## Method
 Compare manual claims, vendor UI observations, real CAN frame captures and canonical production implementation. Record index/subindex, direction, COB-ID, DLC, payload, width, signedness, raw and physical values, response, persistence, firmware identity and conditions. PASS means the exact criterion was observed; timeout is not proof of unsupported access. Distinguish test harness success from production integration. Never use an unverified absolute target or bypass enable/stop gates. Motion tests require approved supply, fixture, brake and independent stop. All evidence below is from operator-pasted serial logs dated 2026-12-11, not independently captured by reviewer.
 
