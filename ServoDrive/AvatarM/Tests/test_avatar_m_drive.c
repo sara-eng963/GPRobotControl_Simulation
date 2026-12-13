@@ -220,6 +220,38 @@ int main(void)
         "Statusword 0x0437 decodes through generic CiA-402 layer"
     );
 
+    /* Replay the exact observed M8025B state words. This qualifies the
+     * current decoder's behavior, not the vendor's physical torque state. */
+    {
+        const uint16_t observed[] = {0x0414U, 0x0434U, 0x0437U};
+        const uint16_t expected[] = {CIA402_STATE_UNKNOWN,
+            CIA402_STATE_UNKNOWN, CIA402_STATE_OPERATION_ENABLED};
+        for (unsigned i = 0; i < 3U; ++i)
+        {
+            memset(&frame, 0, sizeof(frame));
+            frame.id = 0x481U;
+            frame.dlc = 6U;
+            frame.data[0] = 0x33U;
+            frame.data[1] = 0x1EU;
+            frame.data[2] = 0x7AU;
+            frame.data[3] = 0x08U;
+            frame.data[4] = (uint8_t)observed[i];
+            frame.data[5] = (uint8_t)(observed[i] >> 8);
+            uint16_t control = 0xFFFFU;
+            bool accepted = avatar_m_drive_process_tpdo4(&drive, &frame);
+            bool allow = cia402_get_enable_controlword(drive.cia402_state,
+                                                       &control);
+            CHECK(accepted && drive.feedback.actual_position == 142220851 &&
+                  drive.feedback.statusword == observed[i] &&
+                  drive.cia402_state == expected[i],
+                  "Captured AVATAR status and position replay");
+            CHECK(i == 2U ? (allow && control == 0x000FU)
+                          : (!allow && control == 0U &&
+                             !cia402_is_operation_enabled(drive.cia402_state)),
+                  "Unknown captured state never selects automatic enable");
+        }
+    }
+
     memset(&frame, 0, sizeof(frame));
     frame.id = 0x701U;
     frame.dlc = 1U;

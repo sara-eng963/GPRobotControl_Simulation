@@ -3,6 +3,7 @@
  * coordinated six-axis motion. No CANopen or SIL Kit code is linked here.
  */
 #include "../../Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot.h"
+#include "../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -16,12 +17,21 @@ typedef struct {
     bool pending_feedback;
     bool fail_identity;
     bool fail_identity_transaction;
+    unsigned startup_failure; /* 1 write abort, 2 wrong value, 3 width, 4 timeout */
+    unsigned failed_check;
+    unsigned startup_reads;
+    unsigned rpdo4_writes;
+    uint16_t heartbeat_period[JOINT_DRIVE_AXES];
+    uint8_t rpdo4_type[JOINT_DRIVE_AXES];
+    unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
     bool faulted_statusword;
     bool feedback_valid;
     unsigned poll_count;
     unsigned transactions;
     unsigned commands;
     unsigned controlword_writes;
+    unsigned neutral_writes,neutral_reads,neutral_failure;
+    uint32_t actual_raw[JOINT_DRIVE_AXES],target_raw[JOINT_DRIVE_AXES];
     uint16_t statusword[JOINT_DRIVE_AXES];
     unsigned clears;
     uint32_t feedback_sequence[JOINT_DRIVE_AXES];
@@ -136,7 +146,10 @@ static bool begin(void *ctx,DriveCommissionOperation operation,
     f->operation_arg=arg;
     f->active_operation=true;
     ++f->transactions;
-    if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD) ++f->controlword_writes;
+    if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD){
+        ++f->controlword_writes;
+        if(f->neutral_reads!=JOINT_DRIVE_AXES)return false;
+    }
     return true;
 }
 static DriveOperationResult result(void *ctx)
@@ -153,6 +166,17 @@ static DriveOperationResult result(void *ctx)
         r.abort_code=0x06020000U;
         return r;
     }
+    if(f->operation==DRIVE_COMMISSION_READ_MODE_DISPLAY && f->operation_axis==1U && f->mode_display_case==1U){
+        r.status=DRIVE_OPERATION_TIMEOUT;
+        return r;
+    }
+    if(f->operation_axis==1U &&
+       ((f->startup_failure==1U && f->operation==DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS) ||
+        (f->startup_failure==4U && f->operation==DRIVE_COMMISSION_READ_STARTUP_CHECK &&
+         f->operation_arg==f->failed_check))){
+        r.status=f->startup_failure==1U?DRIVE_OPERATION_ABORT:DRIVE_OPERATION_TIMEOUT;
+        return r;
+    }
     r.status=DRIVE_OPERATION_COMPLETE;
     r.has_response=true;
     switch(f->operation) {
@@ -163,8 +187,46 @@ static DriveOperationResult result(void *ctx)
         case DRIVE_COMMISSION_READ_HEARTBEAT_CONSUMER:
             r.is_read=true; r.data_size=4; r.value=0x007F07D0U;
             break;
+        case DRIVE_COMMISSION_SET_HEARTBEAT_PERIOD:
+            f->heartbeat_period[f->operation_axis]=(uint16_t)f->operation_arg;
+            r.is_write_ok=true;
+            break;
+        case DRIVE_COMMISSION_SET_INTERPOLATION_MODE:
+            /* Deliberate mock side effect: verify final configuration after mode
+             * selection even if a future firmware changes its PDO defaults. */
+            f->rpdo4_type[f->operation_axis]=255U;
+            r.is_write_ok=true;
+            break;
+        case DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS:
+            f->rpdo4_type[f->operation_axis]=AVATAR_M_REQUIRED_RPDO4_TYPE;
+            ++f->rpdo4_writes;
+            r.is_write_ok=true;
+            break;
+        case DRIVE_COMMISSION_READ_STARTUP_CHECK: {
+            AvatarMStartupRequirement entry;
+            if(!avatar_m_startup_requirement((uint8_t)(f->operation_axis+1U),
+                                             f->operation_arg,&entry)){
+                r.status=DRIVE_OPERATION_ABORT; break;
+            }
+            r.is_read=true; r.data_size=entry.width; r.value=entry.expected;
+            if(f->operation_arg==AVATAR_M_STARTUP_HEARTBEAT)
+                r.value=f->heartbeat_period[f->operation_axis];
+            if(f->operation_arg==AVATAR_M_STARTUP_RPDO4_TYPE)
+                r.value=f->rpdo4_type[f->operation_axis];
+            ++f->startup_reads;
+            if(f->operation_axis==1U && f->operation_arg==f->failed_check){
+                if(f->startup_failure==2U){
+                    if(f->operation_arg==AVATAR_M_STARTUP_HEARTBEAT) r.value=1000U;
+                    else if(f->operation_arg==AVATAR_M_STARTUP_RPDO4_TYPE) r.value=255U;
+                    else r.value ^= 1U;
+                }
+                if(f->startup_failure==3U) r.data_size=entry.width==1U?2U:1U;
+            }
+            break;
+        }
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
-            r.is_read=true; r.data_size=1; r.value=7U;
+            r.is_read=true; r.data_size=(f->operation_axis==1U && f->mode_display_case==3U)?2U:1U;
+            r.value=(f->operation_axis==1U && f->mode_display_case==2U)?1U:7U;
             break;
         case DRIVE_COMMISSION_READ_STATUSWORD:
             r.is_read=true; r.data_size=2;
@@ -182,7 +244,21 @@ static DriveOperationResult result(void *ctx)
             break;
         }
         case DRIVE_COMMISSION_READ_ACTUAL_POSITION:
-            r.is_read=true; r.data_size=4; r.value=0U;
+            r.is_read=true; r.data_size=4; r.value=f->actual_raw[f->operation_axis];
+            if(f->neutral_failure==4U&&f->operation_axis==1U&&f->neutral_reads>1U)r.value+=3U;
+            break;
+        case DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET:
+            if(f->controlword_writes||f->operation_arg!=f->actual_raw[f->operation_axis]||
+               (f->neutral_failure==1U&&f->operation_axis==1U)){
+                r.status=DRIVE_OPERATION_ABORT;break;
+            }
+            f->target_raw[f->operation_axis]=f->operation_arg;
+            ++f->neutral_writes;r.is_write_ok=true;break;
+        case DRIVE_COMMISSION_READ_TARGET_POSITION:
+            r.is_read=true;r.data_size=4;r.value=f->target_raw[f->operation_axis];
+            ++f->neutral_reads;
+            if(f->operation_axis==1U&&f->neutral_failure==2U)r.value^=1U;
+            if(f->operation_axis==1U&&f->neutral_failure==3U)r.data_size=2U;
             break;
         default:
             r.is_write_ok=true;
@@ -195,6 +271,15 @@ static void clear(void *ctx)
     FakeSystem *f=ctx;
     f->active_operation=false;
     ++f->clears;
+}
+static bool fake_startup_requirement(void *ctx,size_t axis,unsigned check,
+                                     uint8_t *width,uint32_t *expected)
+{
+    (void)ctx;
+    AvatarMStartupRequirement entry;
+    if(!avatar_m_startup_requirement((uint8_t)(axis+1U),check,&entry))return false;
+    *width=entry.width; *expected=entry.expected;
+    return true;
 }
 static DriveCommissioningPort make_commissioning(FakeSystem *f)
 {
@@ -211,7 +296,10 @@ static DriveCommissioningPort make_commissioning(FakeSystem *f)
         .expected_vendor_id=0x12345678U,
         .expected_product_code=0x87654321U,
         .expected_heartbeat_consumer=0x007F07D0U,
-        .expected_mode_display=7U
+        .expected_mode_display=7U,
+        .required_heartbeat_period_ms=AVATAR_M_REQUIRED_HEARTBEAT_MS,
+        .startup_check_count=AVATAR_M_STARTUP_CHECK_COUNT,
+        .startup_requirement=fake_startup_requirement
     };
     return p;
 }
@@ -223,8 +311,14 @@ static void fake_init(FakeSystem *f)
     f->poll_ok=true;
     f->allow_reset=true;
     f->feedback_valid=true;
-    for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis)
+    for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis){
         f->statusword[axis]=0x0040U;
+        f->actual_raw[axis]=142952049U+(uint32_t)axis;
+        if(axis==2U)f->actual_raw[axis]=0xFFFF1234U;
+        f->target_raw[axis]=0U;
+        f->heartbeat_period[axis]=1000U;
+        f->rpdo4_type[axis]=255U;
+    }
 }
 static StateStepResult simulate(BootState *boot,
      DriveCommissioningPort *commissioning,JointDrivePort *motion,
@@ -265,12 +359,18 @@ int main(void)
         status=state_boot_step(&boot,&commissioning,&motion,now++);
     CHECK(status==STATE_STEP_COMPLETE && boot.phase==BOOT_PHASE_COMPLETE,
           "BOOT completes full nonblocking six-axis commissioning");
+    CHECK(fake.neutral_writes==JOINT_DRIVE_AXES && fake.neutral_reads==JOINT_DRIVE_AXES &&
+          memcmp(fake.target_raw,fake.actual_raw,sizeof fake.target_raw)==0,
+          "BOOT primes all nonzero signed raw targets before enable");
     CHECK(fake.controlword_writes==18U,
           "BOOT performs three ordered enable transitions per axis");
     CHECK(fake.commands>=20U && fake.clears>=6U,
           "BOOT verifies 20 consecutive cyclic feedback exchanges");
     CHECK(fake.heartbeat_timeout_ms==300U,
           "BOOT configures heartbeat timeout");
+    CHECK(fake.rpdo4_writes==JOINT_DRIVE_AXES &&
+          fake.startup_reads==JOINT_DRIVE_AXES*AVATAR_M_STARTUP_CHECK_COUNT,
+          "BOOT configures all RPDO4 types and verifies all startup checks");
     CHECK(fake.transactions>=50U,
           "BOOT performs per-drive identities, heartbeat and mode transactions");
 
@@ -341,6 +441,52 @@ int main(void)
           boot.failed_axis==1 && fake.controlword_writes==0U && fake.commands==0U,
           "BOOT rejects a drive fault after authorization");
 
+    /* F01/F10: cold-start values are mutable, readback must match.
+     * Every startup check is independently fault-injected at axis 2. */
+    for(unsigned failure=1;failure<=4;failure++){
+        unsigned count=failure==1U?1U:AVATAR_M_STARTUP_CHECK_COUNT;
+        for(unsigned check=0;check<count;check++){
+            fake_init(&fake);
+            fake.startup_failure=failure;
+            fake.failed_check=check;
+            state_boot_enter(&boot);
+            bool rejected=simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+                boot.error==BOOT_ERROR_STARTUP_CONFIGURATION && boot.failed_axis==2 &&
+                !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U;
+            printf("CONFIG_AUDIT,failure=%u,check=%u,axis=%d\n",failure,check,boot.failed_axis);
+            CHECK(rejected,"BOOT refuses startup configuration mismatch before NMT Start");
+        }
+    }
+
+    /* Hardware audit F11: node 2 mode-display failure must stop commissioning
+     * before any NMT Start, enable controlword or target cycle. */
+    const char *mode_cases[]={"6061 timeout","6061 wrong mode","6061 wrong width"};
+    for(unsigned c=1;c<=3;c++){
+        fake_init(&fake);
+        fake.mode_display_case=c;
+        state_boot_enter(&boot);
+        bool rejected=simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+            boot.error==BOOT_ERROR_MODE_VERIFICATION && boot.failed_axis==2 &&
+            !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U;
+        printf("MODE_AUDIT,%s,axis=%d,error=%d,controlwords=%u,targets=%u\n",
+               mode_cases[c-1],boot.failed_axis,(int)boot.error,fake.controlword_writes,fake.commands);
+        CHECK(rejected,mode_cases[c-1]);
+        CHECK(state_boot_step(&boot,&commissioning,&motion,1001U)==STATE_STEP_FAILED &&
+              fake.controlword_writes==0U && fake.commands==0U,
+              "Failed mode verification does not automatically restart BOOT");
+    }
+    for(unsigned failure=1;failure<=4;failure++){
+        fake_init(&fake);fake.neutral_failure=failure;
+        state_boot_enter(&boot);now=0U;status=STATE_STEP_RUNNING;
+        while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        boot.drive_enable_authorized=true;
+        while(now<2000U && status==STATE_STEP_RUNNING)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_NEUTRAL_TARGET &&
+              boot.failed_axis==2 && fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT rejects neutral write/readback/width/drift failure before enable");
+    }
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;
 }

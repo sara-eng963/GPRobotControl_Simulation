@@ -36,7 +36,11 @@ typedef enum {
     DRIVE_COMMISSION_READ_MODE_DISPLAY,
     DRIVE_COMMISSION_READ_STATUSWORD,
     DRIVE_COMMISSION_WRITE_CONTROLWORD,    /* argument: 16-bit controlword */
-    DRIVE_COMMISSION_READ_ACTUAL_POSITION
+    DRIVE_COMMISSION_READ_ACTUAL_POSITION,
+    DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS,
+    DRIVE_COMMISSION_READ_STARTUP_CHECK, /* argument: profile check index */
+    DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET, /* argument: raw 6064 snapshot */
+    DRIVE_COMMISSION_READ_TARGET_POSITION
 } DriveCommissionOperation;
 
 typedef enum {
@@ -77,6 +81,10 @@ typedef struct {
     uint32_t expected_product_code;
     uint32_t expected_heartbeat_consumer;
     uint8_t expected_mode_display;
+    uint16_t required_heartbeat_period_ms;
+    uint8_t startup_check_count;
+    bool (*startup_requirement)(void *context, size_t axis, unsigned check,
+                                uint8_t *width, uint32_t *expected);
 } DriveCommissioningPort;
 
 static inline bool drive_commissioning_port_valid(
@@ -90,7 +98,10 @@ static inline bool drive_commissioning_port_valid(
            port->all_heartbeat_state != NULL &&
            port->begin_operation != NULL &&
            port->operation_result != NULL &&
-           port->clear_operation != NULL;
+           port->clear_operation != NULL &&
+           port->required_heartbeat_period_ms != 0U &&
+           port->startup_check_count != 0U &&
+           port->startup_requirement != NULL;
 }
 
 static inline bool drive_commissioning_port_begin(

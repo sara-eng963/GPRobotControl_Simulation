@@ -63,6 +63,18 @@ RPDO4 frames followed by SYNC.
 - Hard real-time 500 Hz timing and safety-rated stopping remain **unverified**
   on STM32 hardware. Passing PC SIL Kit tests is not hardware qualification.
 
+## Startup configuration contract
+
+The AVATAR M commissioning profile (`../AvatarM/avatar_m_commissioning_profile.h`)
+contains the required producer heartbeat, SYNC identifier and PDO4 communication
+and mapping values. BOOT uses a bounded nonblocking write/readback sequence through
+`DriveCommissioningPort`; it has no register addresses of its own. After heartbeat
+and mode setup, configure synchronous RPDO4 and verify all profile entries for all
+six axes before requesting NMT Start. Never rewrite mappings or persist parameters
+implicitly; reject missing responses, wrong widths and mismatched values. This
+implements the configuration contract, not the physical proof of mode 7 or SYNC
+latching. Existing operator authorization remains mandatory before drive enable.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

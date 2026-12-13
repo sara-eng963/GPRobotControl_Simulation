@@ -6,6 +6,7 @@
 #include "../../CiA402/cia402.h"
 #include "../avatar_m_pdo.h"
 #include "../avatar_m_registers.h"
+#include "../avatar_m_commissioning_profile.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -457,6 +458,17 @@ static AvatarMNodeResult handle_sdo_read(
         );
     }
 
+    /* Model the commissioned synchronous PDO contract, not unverified
+     * asynchronous actuator behavior. Heartbeat is read dynamically below. */
+    for(unsigned check=AVATAR_M_STARTUP_SYNC;check<AVATAR_M_STARTUP_CHECK_COUNT;check++){
+        AvatarMStartupRequirement entry;
+        if(avatar_m_startup_requirement(node->node_id,check,&entry) &&
+           index==entry.index && subindex==entry.subindex){
+            if(entry.width==1U)return sdo_read_u8(node,index,subindex,(uint8_t)entry.expected,response);
+            return sdo_read_u32(node,index,subindex,entry.expected,response);
+        }
+    }
+
     if (index == AVATAR_M_OD_HEARTBEAT_CONSUMER_TIME && subindex == 1U)
         return sdo_read_u32(node, index, subindex,
                             node->heartbeat_consumer_value, response);
@@ -492,6 +504,9 @@ static AvatarMNodeResult handle_sdo_read(
             response
         );
     }
+
+    if(index==AVATAR_M_OD_TARGET_POSITION && subindex==AVATAR_M_SUBINDEX_0)
+        return sdo_read_u32(node,index,subindex,(uint32_t)node->cached_target_position,response);
 
     if (
         index ==
@@ -562,6 +577,14 @@ static AvatarMNodeResult handle_sdo_write(
         );
     }
 
+    if(index==CANOPEN_OD_RPDO4_COMMUNICATION &&
+       subindex==CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE &&
+       input->data[0]==SDO_WRITE_U8){
+        if(input->data[4]!=AVATAR_M_REQUIRED_RPDO4_TYPE)
+            return sdo_abort(node,index,subindex,0x06090030UL,response);
+        return sdo_write_ok(node,index,subindex,response);
+    }
+
     if (index == AVATAR_M_OD_HEARTBEAT_CONSUMER_TIME &&
         subindex == 1U && input->data[0] == SDO_WRITE_U32)
     {
@@ -600,6 +623,20 @@ static AvatarMNodeResult handle_sdo_write(
             subindex,
             response
         );
+    }
+
+    /* Model only the neutral disabled-state SDO cache preparation used
+     * by BOOT; no motion or implicit SYNC. */
+    if(index==AVATAR_M_OD_TARGET_POSITION && subindex==AVATAR_M_SUBINDEX_0 &&
+       input->data[0]==SDO_WRITE_U32){
+        const uint16_t state=cia402_get_state(node->statusword);
+        const uint32_t raw=read_u32_le(&input->data[4]);
+        if((state!=CIA402_STATE_SWITCH_ON_DISABLED && state!=CIA402_STATE_READY_TO_SWITCH_ON &&
+            state!=CIA402_STATE_SWITCHED_ON) || raw!=(uint32_t)node->actual_position)
+            return sdo_abort(node,index,subindex,0x06090030UL,response);
+        memcpy(&node->cached_target_position,&raw,sizeof(raw));
+        node->cached_target_valid=true;
+        return sdo_write_ok(node,index,subindex,response);
     }
 
     if (

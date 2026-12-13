@@ -11,6 +11,7 @@
 #include "canopen_heartbeat.h"
 #include "canopen_ids.h"
 #include "canopen_objects.h"
+#include "../../../../../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
 #include "../../ServoDrive/CiA402/cia402.h"
 
 #include <stddef.h>
@@ -229,7 +230,8 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
      * Prevent a late 6040h acknowledgement from being reported as a
      * successful in-flight enable after permission was withdrawn. */
     if (!permitted && master->sdo.state == CANOPEN_MASTER_SDO_PENDING &&
-        !master->sdo.expects_read && master->sdo.index == 0x6040U)
+        !master->sdo.expects_read &&
+        (master->sdo.index == 0x6040U || master->sdo.index == 0x607AU))
     {
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
@@ -1136,6 +1138,38 @@ bool canopen_master_begin_set_heartbeat_period(
         );
 }
 
+bool canopen_master_begin_set_rpdo4_synchronous(
+    CanopenMaster *master, size_t node_index, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || !master ||
+        !master->initialized || node_index >= master->node_count ||
+        master->drive_command_permission)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_write_u8(master->drives[node_index].node_id,
+            CANOPEN_OD_RPDO4_COMMUNICATION, CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE,
+            AVATAR_M_REQUIRED_RPDO4_TYPE, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, CANOPEN_OD_RPDO4_COMMUNICATION,
+                     CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE, false, now_ms);
+}
+
+bool canopen_master_begin_read_startup_check(
+    CanopenMaster *master, size_t node_index, unsigned check, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || !master ||
+        !master->initialized || node_index >= master->node_count)
+        return false;
+    const uint8_t node = master->drives[node_index].node_id;
+    AvatarMStartupRequirement requirement;
+    CanFrame frame;
+    if (!avatar_m_startup_requirement(node, check, &requirement) ||
+        !canopen_sdo_build_read(node, requirement.index, requirement.subindex, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, requirement.index,
+                     requirement.subindex, true, now_ms);
+}
+
 bool canopen_master_begin_set_heartbeat_consumer(
     CanopenMaster *master,
     size_t node_index,
@@ -1272,6 +1306,33 @@ bool canopen_master_begin_read_statusword(
             true,
             now_ms
         );
+}
+
+/* BOOT-only neutral target initialization. Do not introduce a permission
+ * bypass for 607A: even a nominal hold target is actuation-capable. */
+bool canopen_master_begin_write_neutral_target(CanopenMaster *master, size_t node_index,
+                                                uint32_t raw_position, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || master == NULL ||
+        master->owner_check == NULL || !master->drive_command_permission ||
+        node_index >= master->node_count)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_write_u32(master->drives[node_index].node_id,
+                                    0x607AU, 0U, raw_position, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, 0x607AU, 0U, false, now_ms);
+}
+
+bool canopen_master_begin_read_target_position(CanopenMaster *master, size_t node_index,
+                                               uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || master == NULL || node_index >= master->node_count)
+        return false;
+    CanFrame frame;
+    if (!canopen_sdo_build_read(master->drives[node_index].node_id, 0x607AU, 0U, &frame))
+        return false;
+    return begin_sdo(master, node_index, &frame, 0x607AU, 0U, true, now_ms);
 }
 
 bool canopen_master_begin_read_actual_position(
