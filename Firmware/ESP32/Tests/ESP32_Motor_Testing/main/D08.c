@@ -915,6 +915,27 @@ static bool u_observe(const D2dRx *r){
         }
         u_hb_last=r->us;++u_hb_count;return true;
     }
+    /* AS observed periodic TPDO3 even with NMT04 after AP heartbeat
+     * withdrawal. Accept stationary diagnostic traffic only in this
+     * exact warm-entry phase. It does not authorize recovery; as_entry
+     * still requires CW0002, disabled SW, exact alarm and neutral cache. */
+    if(as_probe&&u_phase==U_COLD&&u_cold_state==4U){
+        if(f->id==0x180U+NODE){
+            if(f->dlc!=6U)return reject(f,"AS_FAULT_TPDO1_DLC");
+            uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+            u_last_sw=sw;
+            return (w_stationary_status(sw)&&
+                (!u_neutral_valid||raw_diff(u_le32(f->data),u_neutral)<=8))
+                ||reject(f,"AS_FAULT_TPDO1_STATE");
+        }
+        if(f->id==0x380U+NODE){
+            if(f->dlc!=8U)return reject(f,"AS_FAULT_TPDO3_DLC");
+            uint32_t v=u_le32(&f->data[4]);
+            return ((v==0U||v==1U||v==UINT32_MAX)&&
+                (!u_neutral_valid||raw_diff(u_le32(f->data),u_neutral)<=8))
+                ||reject(f,"AS_FAULT_TPDO3_STATE");
+        }
+    }
     /* On cold startup the drive can publish TPDO1/3 before its first
      * periodic heartbeat. These observations do not authorize commands.
      * During NMT Start, the same PDOs may precede the first 05 heartbeat. */
