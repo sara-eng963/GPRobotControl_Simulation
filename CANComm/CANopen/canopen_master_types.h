@@ -99,6 +99,13 @@ typedef struct
     /* Software veto only. Cleared at init and every new NMT reset cycle. */
     bool drive_command_permission;
 
+    /* Strict physical-cycle fault latch survives clear_runtime/NMT reset.
+     * Recreating the master does not prove remote pending cache clearance. */
+    bool confirmed_cycle_fault;
+    bool confirmed_poll_ready;
+    uint64_t confirmed_poll_start_us;
+    uint32_t confirmed_poll_ms;
+
     bool initialized;
 
     /* Bound once by the controller task after initialization and before use. */

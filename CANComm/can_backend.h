@@ -58,6 +58,23 @@ typedef void (*CanBackendCloseFunction)(
 );
 
 
+/* Optional real-time cycle contract. All timestamps use one monotonic
+ * microsecond clock. send_confirmed reports the actual successful TX
+ * completion of this exact frame, not FIFO acceptance. It must respect the
+ * absolute deadline and contain/cancel pending TX on failure; uncertain
+ * completion is an error. receive_until returns a frame with its actual
+ * receive timestamp (not dequeue time), WOULD_BLOCK at the deadline/no
+ * available frame, or ERROR. deadline == now requests nonblocking receive.
+ * Backends must report transport faults and cannot synthesize completion. */
+typedef struct
+{
+    uint64_t (*now_us)(void *context);
+    CanBackendResult (*send_confirmed)(void *context, const CanFrame *frame,
+                                      uint64_t deadline_us, uint64_t *tx_done_us);
+    CanBackendResult (*receive_until)(void *context, CanFrame *frame,
+                                     uint64_t deadline_us, uint64_t *rx_us);
+} CanBackendConfirmedCycle;
+
 /*
  * Generic CAN transport interface.
  *
@@ -71,6 +88,11 @@ typedef struct
     CanBackendSendFunction send;
     CanBackendReceiveFunction receive;
     CanBackendCloseFunction close;
+
+    /* Physical deployment must require this contract. Legacy queue-only
+     * simulation retains its existing behavior, never hardware evidence. */
+    bool confirmed_cycle_required;
+    const CanBackendConfirmedCycle *confirmed_cycle;
 
 } CanBackend;
 

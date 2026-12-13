@@ -110,7 +110,9 @@ bool canopen_master_send_sync(
 );
 
 /*
- * Send one RPDO4 target to each axis, then one SYNC.
+ * Physical backend: confirm each RPDO4 TX and validate its timestamped
+ * TPDO4 before sending confirmed SYNC within the poll-to-cycle deadline.
+ * Queue-only simulation retains its legacy six-RPDO4/SYNC behavior.
  *
  * Requires the commissioned AVATAR RPDO4 transport type = 1:
  * the position cache is updated by RPDO4 and released after the next SYNC.

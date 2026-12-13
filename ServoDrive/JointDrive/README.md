@@ -100,6 +100,23 @@ Register observations do not qualify torque inhibition, braking, physical
 stop, or an alternative AVATAR enable sequence. No powered motion approval
 or vendor-specific state remapping is introduced.
 
+### Confirmed physical cycle (P06 candidate)
+
+The physical FDCAN backend is marked as requiring a timestamped confirmed-cycle
+contract. Until it implements that contract, motion permission is denied.
+The master verifies six individual RPDO4 TX completions and six matching
+TPDO4 responses, with actual RX timestamps after their corresponding TX.
+Only after all six pass does it send confirmed SYNC. One 2 ms budget begins
+at the owner poll; the Supervisor release deadline remains a separate gate.
+Queue-only legacy simulation is explicitly not evidence of physical completion.
+Partial failures latch the software veto, suppress further SYNC and retain
+the latch across runtime reset. No pending remote cache clearance is inferred.
+Feedback has no transaction sequence on the wire: single-controller operation,
+no unsolicited TPDO4, timestamp quality, and late-response containment
+remain deployment prerequisites. A failed SYNC completion can be ambiguous
+on real hardware and must not be reported as proof that no drive moved.
+Six-axis timing and the actual STM32 completion implementation remain open.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

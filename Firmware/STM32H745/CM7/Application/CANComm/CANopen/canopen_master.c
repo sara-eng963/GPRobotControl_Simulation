@@ -213,9 +213,17 @@ void canopen_master_clear_runtime(
         memset(&master->latest_tpdo[i], 0, sizeof(master->latest_tpdo[i]));
     }
 
+    master->confirmed_poll_ready = false;
     canopen_master_sdo_clear(
         master
     );
+}
+
+static bool confirmed_cycle_supported(const CanopenMaster *master)
+{
+    if (!master || !master->backend) return false;
+    const CanBackendConfirmedCycle *ops = master->backend->confirmed_cycle;
+    return ops && ops->now_us && ops->send_confirmed && ops->receive_until;
 }
 
 void canopen_master_set_drive_permission(CanopenMaster *master,
@@ -236,7 +244,9 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
-    master->drive_command_permission = master->initialized && permitted;
+    master->drive_command_permission = master->initialized && permitted &&
+        !master->confirmed_cycle_fault &&
+        (!master->backend->confirmed_cycle_required || confirmed_cycle_supported(master));
 }
 
 void canopen_master_set_heartbeat_timeout(
@@ -462,6 +472,13 @@ bool canopen_master_poll(
         return false;
     }
 
+    master->confirmed_poll_ready = false;
+    const bool strict = master->backend->confirmed_cycle_required &&
+                        confirmed_cycle_supported(master);
+    if (strict)
+        master->confirmed_poll_start_us =
+            master->backend->confirmed_cycle->now_us(master->backend->context);
+
     if (!canopen_master_service_heartbeat(master, now_ms))
     {
         return false;
@@ -513,6 +530,17 @@ bool canopen_master_poll(
             now_ms
         );
 
+        /* Strict cyclic feedback is collected inside its transaction,
+         * not from an unrelated queue or an unsolicited PDO. */
+        if (strict && frame.id > CANOPEN_TPDO4_BASE &&
+            frame.id <= CANOPEN_TPDO4_BASE + CANOPEN_NODE_ID_MAX &&
+            find_node_index(master, (uint8_t)(frame.id - CANOPEN_TPDO4_BASE)) >= 0) {
+            if (master->drive_command_permission) {
+                master->confirmed_cycle_fault = true;
+                canopen_master_set_drive_permission(master, false);
+                return false;
+            }
+        } else {
         /* CANopen-owner receive observation, 1-ms quantized until
          * the platform supplies a hardware microsecond time source. */
         (void)process_tpdo4(
@@ -521,6 +549,7 @@ bool canopen_master_poll(
             (uint64_t)now_ms * UINT64_C(1000)
         );
 
+        }
         process_sdo_response(
             master,
             &frame
@@ -541,6 +570,10 @@ bool canopen_master_poll(
             CANOPEN_MASTER_SDO_TIMEOUT;
     }
 
+    if (strict) {
+        master->confirmed_poll_ms = now_ms;
+        master->confirmed_poll_ready = true;
+    }
     return true;
 }
 
@@ -601,6 +634,9 @@ bool canopen_master_send_sync(
         sizeof(frame)
     );
 
+    /* Physical SYNC is private to a fully validated target cycle. */
+    if (master->backend->confirmed_cycle_required) return false;
+
     frame.id =
         CANOPEN_COBID_SYNC;
 
@@ -612,6 +648,131 @@ bool canopen_master_send_sync(
             master,
             &frame
         );
+}
+
+/* One poll-to-SYNC budget. This does not replace the Supervisor's
+ * release-to-completion deadline or establish hardware WCET. */
+#define CONFIRMED_CYCLE_BUDGET_US UINT64_C(2000)
+#define CONFIRMED_CYCLE_RX_LIMIT 64U
+
+static bool confirmed_cycle_failed(CanopenMaster *master)
+{
+    master->confirmed_cycle_fault = true;
+    master->confirmed_poll_ready = false;
+    canopen_master_set_drive_permission(master, false);
+    return false;
+}
+
+static bool confirmed_cycle_control_rx(CanopenMaster *master, const CanFrame *frame)
+{
+    if (frame->id > CANOPEN_HEARTBEAT_BASE &&
+        frame->id <= CANOPEN_HEARTBEAT_BASE + CANOPEN_NODE_ID_MAX &&
+        find_node_index(master, (uint8_t)(frame->id - CANOPEN_HEARTBEAT_BASE)) >= 0) {
+        if (frame->dlc != 1U || frame->data[0] != CANOPEN_HEARTBEAT_OPERATIONAL)
+            return false;
+        /* Age is conservatively anchored to the preceding owner poll. */
+        process_heartbeat(master, frame, master->confirmed_poll_ms);
+    }
+    /* Another controller's SYNC/RPDO traffic invalidates correlation.
+     * The contract requires a single controller and no periodic TPDO4. */
+    if (frame->id == CANOPEN_COBID_SYNC ||
+        (frame->id > CANOPEN_RPDO4_BASE &&
+         frame->id <= CANOPEN_RPDO4_BASE + CANOPEN_NODE_ID_MAX))
+        return false;
+    return true;
+}
+
+static bool confirmed_target_cycle(CanopenMaster *master, const int32_t *targets)
+{
+    if (!confirmed_cycle_supported(master) || !master->confirmed_poll_ready ||
+        master->confirmed_cycle_fault || master->sdo.state == CANOPEN_MASTER_SDO_PENDING ||
+        master->node_count != JOINT_DRIVE_AXES ||
+        master->confirmed_poll_start_us > UINT64_MAX - CONFIRMED_CYCLE_BUDGET_US)
+        return confirmed_cycle_failed(master);
+
+    master->confirmed_poll_ready = false;
+    const CanBackendConfirmedCycle *ops = master->backend->confirmed_cycle;
+    void *ctx = master->backend->context;
+    const uint64_t start = master->confirmed_poll_start_us;
+    const uint64_t deadline = start + CONFIRMED_CYCLE_BUDGET_US;
+    const uint64_t first_now = ops->now_us(ctx);
+    if (first_now < start || first_now >= deadline ||
+        !canopen_master_healthy(master, master->confirmed_poll_ms +
+                               (uint32_t)((first_now-start)/1000U)))
+        return confirmed_cycle_failed(master);
+
+    unsigned remaining = CONFIRMED_CYCLE_RX_LIMIT;
+    /* Preflight: no old TPDO4 is eligible as evidence of this cycle.
+     * The timestamped receive callback is nonblocking for deadline=now. */
+    for (;;) {
+        const uint64_t now = ops->now_us(ctx);
+        if (remaining == 0U || now < first_now || now >= deadline)
+            return confirmed_cycle_failed(master);
+        --remaining;
+        CanFrame f;
+        uint64_t received = 0U;
+        const CanBackendResult result = ops->receive_until(ctx, &f, now, &received);
+        if (result == CAN_BACKEND_WOULD_BLOCK) break;
+        if (result != CAN_BACKEND_OK || received > now ||
+            (f.id > CANOPEN_TPDO4_BASE && f.id <= CANOPEN_TPDO4_BASE + CANOPEN_NODE_ID_MAX) ||
+            !confirmed_cycle_control_rx(master, &f))
+            return confirmed_cycle_failed(master);
+    }
+
+    CanFrame feedback[JOINT_DRIVE_AXES];
+    uint64_t feedback_us[JOINT_DRIVE_AXES];
+    uint64_t last = first_now;
+    for (uint8_t i = 0U; i < master->node_count; ++i) {
+        CanFrame target;
+        const uint64_t before = ops->now_us(ctx);
+        uint64_t tx_done = 0U;
+        if (before < last || before >= deadline || !master->drive_command_permission ||
+            !avatar_m_drive_build_rpdo4_target(&master->drives[i], targets[i], &target) ||
+            ops->send_confirmed(ctx, &target, deadline, &tx_done) != CAN_BACKEND_OK ||
+            tx_done < before || tx_done >= deadline || ops->now_us(ctx) < tx_done)
+            return confirmed_cycle_failed(master);
+        for (;;) {
+            if (remaining == 0U || ops->now_us(ctx) >= deadline)
+                return confirmed_cycle_failed(master);
+            --remaining;
+            CanFrame f;
+            uint64_t rx_us = 0U;
+            if (ops->receive_until(ctx, &f, deadline, &rx_us) != CAN_BACKEND_OK ||
+                rx_us >= deadline || ops->now_us(ctx) < rx_us)
+                return confirmed_cycle_failed(master);
+            if (f.id > CANOPEN_TPDO4_BASE &&
+                f.id <= CANOPEN_TPDO4_BASE + CANOPEN_NODE_ID_MAX) {
+                AvatarMFeedback parsed;
+                if (rx_us <= tx_done ||
+                    !avatar_m_parse_tpdo4(master->drives[i].node_id, &f, &parsed) ||
+                    cia402_get_state(parsed.statusword) != CIA402_STATE_OPERATION_ENABLED)
+                    return confirmed_cycle_failed(master);
+                feedback[i] = f;
+                feedback_us[i] = rx_us;
+                last = rx_us;
+                break;
+            }
+            if (!confirmed_cycle_control_rx(master, &f))
+                return confirmed_cycle_failed(master);
+        }
+    }
+
+    /* No feedback publication or SYNC until all six replies validate. */
+    const uint64_t before_sync = ops->now_us(ctx);
+    uint64_t sync_done = 0U;
+    CanFrame sync;
+    avatar_m_build_sync(&sync);
+    if (before_sync < last || before_sync >= deadline ||
+        !master->drive_command_permission ||
+        !canopen_master_healthy(master, master->confirmed_poll_ms +
+                               (uint32_t)((before_sync-start)/1000U)) ||
+        ops->send_confirmed(ctx, &sync, deadline, &sync_done) != CAN_BACKEND_OK ||
+        sync_done < before_sync || sync_done >= deadline ||
+        ops->now_us(ctx) < sync_done || ops->now_us(ctx) >= deadline)
+        return confirmed_cycle_failed(master);
+    for (uint8_t i = 0U; i < master->node_count; ++i)
+        (void)process_tpdo4(master, &feedback[i], feedback_us[i]);
+    return true;
 }
 
 bool canopen_master_send_target_cycle(
@@ -633,6 +794,12 @@ bool canopen_master_send_target_cycle(
     }
 
     TRACE_CAN_BEGIN();
+    if (master->backend->confirmed_cycle_required) {
+        const bool ok = confirmed_target_cycle(master, target_positions);
+        TRACE_CAN_END(ok);
+        return ok;
+    }
+    /* Queue-only legacy simulation, not the physical transaction path. */
     for (uint8_t i = 0U; i < master->node_count; ++i)
     {
         CanFrame frame;

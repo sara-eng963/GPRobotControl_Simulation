@@ -134,6 +134,10 @@ bool fdcan_classic_backend_open(FdcanClassicBackend *state,
     interface->send = fdcan_send;
     interface->receive = fdcan_receive;
     interface->close = fdcan_close;
+    /* FIFO submission is not TX completion. No powered cyclic permission
+     * until the real timestamped completion contract is implemented. */
+    interface->confirmed_cycle_required = true;
+    interface->confirmed_cycle = NULL;
     return true;
 }
 

@@ -371,6 +371,8 @@ bool silkit_can_backend_create(
 
         backend->close =
             silkit_close;
+        backend->confirmed_cycle_required = false;
+        backend->confirmed_cycle = nullptr;
 
         return true;
     }

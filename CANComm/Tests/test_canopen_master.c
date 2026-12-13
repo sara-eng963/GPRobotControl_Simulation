@@ -151,8 +151,119 @@ static void push_operational_nodes(
     }
 }
 
+/* Strict physical-contract replay: simulated time and explicitly
+ * timestamped TX/RX, never a physical WCET result. */
+typedef struct {
+    FakeCan bus;
+    uint64_t now, tx_done;
+    unsigned failure, axis;
+    bool reply;
+} ConfirmedFixture;
+
+static uint64_t confirmed_now(void *ctx)
+{ return ((ConfirmedFixture *)ctx)->now; }
+
+static CanBackendResult confirmed_send(void *ctx, const CanFrame *f,
+                                      uint64_t deadline, uint64_t *done)
+{
+    ConfirmedFixture *c=ctx;
+    if(c->failure==8U && f->id==0x080U) return CAN_BACKEND_ERROR;
+    if(f->id!=0x080U && ++c->axis==3U && c->failure==7U)
+        return CAN_BACKEND_ERROR;
+    c->now+=60U;
+    if(c->now>=deadline) return CAN_BACKEND_ERROR;
+    if(fake_send(&c->bus,f)!=CAN_BACKEND_OK) return CAN_BACKEND_ERROR;
+    c->tx_done=*done=c->now;
+    c->reply=f->id!=0x080U;
+    return CAN_BACKEND_OK;
+}
+static CanBackendResult confirmed_receive(void *ctx,CanFrame *f,
+                                           uint64_t deadline,uint64_t *stamp)
+{
+    ConfirmedFixture *c=ctx;
+    if(!c->reply) return CAN_BACKEND_WOULD_BLOCK;
+    c->reply=false;
+    if(c->axis==3U && c->failure==1U) return CAN_BACKEND_WOULD_BLOCK;
+    if(c->axis==3U && c->failure==6U) {
+        c->now=deadline;
+        return CAN_BACKEND_WOULD_BLOCK;
+    }
+    c->now+=80U;
+    if(c->now>=deadline) return CAN_BACKEND_WOULD_BLOCK;
+    uint8_t node=(uint8_t)c->axis;
+    uint16_t sw=0x0437U;
+    if(c->axis==3U && c->failure==3U) node=4U;
+    if(c->axis==3U && c->failure==5U) sw=0x0008U;
+    if(c->axis==3U && c->failure==9U) {
+        *f=(CanFrame){.id=0x703U,.dlc=1U,.data={0x04U}};
+    } else {
+        if(!avatar_m_build_tpdo4(node,1000*(int32_t)node,sw,f))
+            return CAN_BACKEND_ERROR;
+        if(c->axis==3U && c->failure==4U) f->dlc=7U;
+    }
+    *stamp=(c->axis==3U && c->failure==2U)?c->tx_done-1U:c->now;
+    return CAN_BACKEND_OK;
+}
+static CanBackendResult confirmed_queue_send(void *ctx,const CanFrame *f)
+{ return fake_send(&((ConfirmedFixture *)ctx)->bus,f); }
+static CanBackendResult confirmed_queue_receive(void *ctx,CanFrame *f)
+{ return fake_receive(&((ConfirmedFixture *)ctx)->bus,f); }
+
+static void test_confirmed_cycle(void)
+{
+    const CanBackendConfirmedCycle ops={confirmed_now,confirmed_send,confirmed_receive};
+    const int32_t targets[6]={1000,2000,3000,4000,5000,6000};
+    for(unsigned failure=0U;failure<=10U;++failure){
+        ConfirmedFixture c={.now=1000000U,.failure=failure};
+        CanBackend back={.context=&c,.send=confirmed_queue_send,
+            .receive=confirmed_queue_receive,.close=fake_close,
+            .confirmed_cycle_required=true,.confirmed_cycle=failure==10U?NULL:&ops};
+        CanopenMasterConfig cfg={.backend=&back,.node_ids={1,2,3,4,5,6},
+            .node_count=6U,.heartbeat_timeout_ms=300U,.sdo_timeout_ms=10U};
+        CanopenMaster m;
+        bool owner=true;
+        CHECK(canopen_master_init(&m,&cfg) &&
+              canopen_master_bind_runtime_owner(&m,fake_runtime_owner,&owner),
+              "Confirmed-cycle fixture initialized");
+        for(uint8_t node=1U;node<=6U;++node){
+            CanFrame hb={.id=(uint16_t)(0x700U+node),.dlc=1U,.data={5U}};
+            fake_push_rx(&c.bus,&hb);
+        }
+        CHECK(canopen_master_poll(&m,1000U),"Confirmed-cycle poll preflight");
+        canopen_master_set_drive_permission(&m,true);
+        fake_clear_tx(&c.bus);
+        CHECK(!canopen_master_send_sync(&m) && c.bus.tx_count==0U,
+              "Standalone SYNC cannot bypass physical cycle");
+        bool ok=canopen_master_send_target_cycle(&m,targets,6U);
+        if(failure==0U){
+            CHECK(ok && c.bus.tx_count==7U && c.bus.tx[6].id==0x080U &&
+                  canopen_master_all_feedback_valid(&m),
+                  "Six confirmed RPDO/TPDO pairs then confirmed SYNC");
+            for(unsigned i=0U;i<6U;++i)
+                CHECK(m.tpdo_rx_count[i]==1U && m.latest_tpdo[i].timestamp_us>1000000U,
+                      "Successful cycle publishes one fresh feedback per axis");
+        } else {
+            CHECK(!ok && !m.drive_command_permission &&
+                  !canopen_master_all_feedback_valid(&m),
+                  "Missing/stale/wrong/malformed/fault/late/TX/heartbeat/capability failure denies cycle");
+            bool sync_seen=false;
+            for(size_t j=0;j<c.bus.tx_count;++j)
+                if(c.bus.tx[j].id==0x080U) sync_seen=true;
+            CHECK(!sync_seen,"Failed cycle emits no confirmed SYNC");
+            const size_t before=c.bus.tx_count;
+            canopen_master_clear_runtime(&m);
+            canopen_master_set_drive_permission(&m,true);
+            CHECK(!m.drive_command_permission &&
+                  !canopen_master_send_target_cycle(&m,targets,6U) &&
+                  !canopen_master_send_sync(&m) && c.bus.tx_count==before,
+                  "Transport recovery/runtime reset cannot rearm failed physical cycle");
+        }
+    }
+}
+
 int main(void)
 {
+    test_confirmed_cycle();
     FakeCan fake =
         {0};
 
