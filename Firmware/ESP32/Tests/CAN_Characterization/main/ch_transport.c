@@ -51,7 +51,8 @@ static unsigned commission_probe_recovered;
 static unsigned commission_phase, commission_attempts, commission_acks, commission_gaps;
 static int64_t commission_last,commission_min,commission_max;
 static const char *d04i_nmt_result="UNSENT";
-static bool wd_scope, wd_readonly_pair;
+static bool wd_scope, wd_readonly_pair, wd_recovery;
+static int64_t wd_first_tx,wd_first7f,wd_snapshot_deadline;
 static unsigned wd_attempts,wd_sent;
 static int64_t wd_first04;
 void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
@@ -231,15 +232,20 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
     if(!initial_ready || stopped || !reply || !allowed(index,sub) || width>4 || monitoring)
         return stop("READ_NOT_ALLOWED");
     const bool one_shot_probe=timeout_probe||d04i_exception!=0U;
-    const bool alarm_pair=wd_scope&&wd_readonly_pair&&d04i_state==4U&&sub==0U&&(index==0x260eU||index==0x6041U||index==0x6040U||index==0x6060U);
+    const bool alarm_pair=wd_scope&&d04i_state==4U&&
+        ((wd_readonly_pair&&sub==0U&&(index==0x260eU||index==0x6041U||index==0x6040U||index==0x6060U))||
+         (wd_recovery&&((sub==0U&&(index==0x260eU||index==0x2615U||index==0x6040U||index==0x6041U||index==0x6060U||index==0x1017U))||
+                       (index==0x1016U&&sub==1U)||(index==0x1403U&&sub==2U))));
     const bool probe_ack_candidate=d04i_exception==0x6061U&&index==0x6061U&&sub==0U&&commission_scope&&commission_continue&&!timeout_probe;
     if(d04i_exception && (!d04i_scope||d04i_state!=0x7FU||index!=d04i_exception||sub!=0U)) return stop("CH12_PROBE_SCOPE");
     if(!quiet_until(not_before)) return false;
+    if(wd_snapshot_deadline&&!ch_wd_snapshot_room(now(),wd_snapshot_deadline))return stop("CH14N_SNAPSHOT_TIME_BUDGET");
     if(!last_hb || now()-last_hb>(d04i_scope?d04i_hb_limit:HB_MAX_US)) return stop("NO_FRESH_HEARTBEAT");
     *reply=(ChReply){0};
     ++logical;
     bool bit_retried=false;
     int64_t begin=now(), deadline=begin+((probe_ack_candidate||alarm_pair)?1200000LL:LOGICAL_US);
+    if(wd_snapshot_deadline&&deadline>wd_snapshot_deadline)deadline=wd_snapshot_deadline;
     for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
         if(now()>=deadline || !ch_poll_idle()) return stop("PRE_TX_GUARD");
         ChHealth before=baseline, after;
@@ -630,12 +636,14 @@ static bool wd_monitor_until(int64_t end,bool withdrawal,int64_t last_tx){
         while(xQueueReceive(rxq,&f,0)==pdTRUE){
             if(is_sdo(f.id)){frame_log("CH14_ORPHAN",f.id,f.len,f.data,f.us);return stop("CH14_ORPHAN_SDO");}
             if(f.id==0x706U&&f.len==1U){
-                if(!ch_wd_state_allowed(d04i_state,f.data[0],withdrawal,f.us,last_tx)){
+                bool restoring=ch_wd_recovery_transition(wd_recovery,withdrawal,d04i_state,f.data[0],wd_sent,f.us,wd_first_tx)&&!wd_first7f;
+                if(!restoring&&!ch_wd_state_allowed(d04i_state,f.data[0],withdrawal,f.us,last_tx)){
                     frame_log("CH14_UNEXPECTED_HB",f.id,f.len,f.data,f.us);return stop("CH14_STATE");
                 }
                 if(f.data[0]!=d04i_state){
-                    d04i_state=f.data[0];wd_first04=f.us;
-                    printf("CH14_OBSERVED_04,rx_us=%" PRId64 ",since_last_tx_us=%" PRId64 "\n",f.us,f.us-last_tx);
+                    d04i_state=f.data[0];
+                    if(restoring){wd_first7f=f.us;printf("CH14N_OBSERVED_7F,rx_us=%" PRId64 ",since_first_tx_us=%" PRId64 "\n",f.us,f.us-wd_first_tx);}
+                    else{wd_first04=f.us;printf("CH14_OBSERVED_04,rx_us=%" PRId64 ",since_last_tx_us=%" PRId64 "\n",f.us,f.us-last_tx);}
                 }
             }
             if(!other(&f))return false;
@@ -647,8 +655,11 @@ static bool wd_monitor_until(int64_t end,bool withdrawal,int64_t last_tx){
     return false;
 }
 static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
-    if(!wd_scope||stopped||d04i_state!=0x7fU||wd_attempts>=30U||
-       !wd_monitor_until(due,false,previous)||!last_hb||now()-last_hb>300000LL)
+    if(!wd_scope||stopped||wd_attempts>=30U||
+       !wd_monitor_until(due,false,previous)||
+       (d04i_state!=0x7fU&&!(wd_recovery&&d04i_state==4U&&!wd_first7f))||
+       !last_hb||now()-last_hb>300000LL||
+       (wd_recovery&&wd_first_tx&&!wd_first7f&&now()-wd_first_tx>500000LL))
         return stop("CH14_HB_PRECHECK");
     if(!ch_wd_release_ok(now(),due,previous))return stop("CH14_RELEASE_OVERRUN");
     ChHealth before=baseline,after={0};
@@ -665,12 +676,13 @@ static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
         if(xQueueReceive(doneq,&d,0)==pdTRUE){received=true;break;}
         vTaskDelay(1);
     }
+    printf("CH14_HB_CALLBACK,n=%u,received=%u,match=%u,ok=%u,us=%" PRId64 "\n",wd_attempts,(unsigned)received,(unsigned)d.match,(unsigned)d.ok,d.us);
     if(!health(&after)||!received||!d.match||!d.ok||d.us<sent||d.us>=limit||
        !ch_no_new_error(before,after)||uxQueueMessagesWaiting(doneq)||uxQueueMessagesWaiting(errq)){
         print_health("CH14_HB_FAILED",after);
         return wd_fail("CH14_HB_TX_UNCONFIRMED_NO_REPLAY");
     }
-    baseline=after;++wd_sent;*completed=d.us;
+    baseline=after;++wd_sent;*completed=d.us;if(wd_sent==1U)wd_first_tx=d.us;
     printf("CH14_CONTROLLER_HB_DONE,n=%u,us=%" PRId64 "\n",wd_sent,d.us);
     if(previous&&!ch_wd_interval_ok(d.us-previous))return stop("CH14_HB_INTERVAL");
     return true;
@@ -760,4 +772,94 @@ bool ch_watchdog_alarm_pair(void){
     printf("CH14M_RESULT,paired=%s,extension=%s,controller_hb=0,drive_recovery=NOT_RUN,motion=BLOCKED\n",
         paired?"COMPLETE":"INCOMPLETE",ext?"COMPLETE":paired?"INCOMPLETE":"NOT_RUN");
     return paired&&ext;
+}
+
+/* D04N paired strict heartbeat train with bounded upload recovery in alarm
+ * state only. No retransmission of heartbeat after a fault, no auto re-arm.
+ * Second explicit operator confirmation is required after clean entry. */
+static bool wd_n_eq(uint16_t i,uint8_t s,uint8_t w,uint32_t expected,unsigned budget){
+    ChReply p={0};
+    if(!ch_upload(i,s,w,false,&p,budget))return false;
+    if(p.abort||p.width!=w||p.value!=expected){
+        printf("CH14N_MISMATCH,0x%04X,%u,actual=0x%08" PRIX32 ",expected=0x%08" PRIX32 "\n",(unsigned)i,(unsigned)s,p.value,expected);
+        return stop("CH14N_BASELINE_MISMATCH");
+    }
+    return true;
+}
+static bool wd_n_snapshot(uint32_t alarm,unsigned budget){
+    return wd_n_eq(0x260e,0,2,alarm,budget)&&wd_n_eq(0x2615,0,2,6,budget)&&
+        wd_n_eq(0x6040,0,2,2,budget)&&wd_n_eq(0x6041,0,2,0x0414,budget)&&
+        wd_n_eq(0x6060,0,1,7,budget)&&wd_n_eq(0x1016,1,4,0x007f03e8,budget)&&
+        wd_n_eq(0x1017,0,2,100,budget)&&wd_n_eq(0x1403,2,1,1,budget);
+}
+/* Once a transport stop latches, receive only; never reuse the TX buffer or
+ * treat this observation as an authorization to restore heartbeats. */
+static void wd_n_passive(void){
+    int64_t end=now()+3500000LL;
+    unsigned pre=0,alarm=0,unexpected=0;
+    do{
+        Rx f;
+        while(now()<end&&xQueueReceive(rxq,&f,0)==pdTRUE){
+            if(f.id==0x706U&&f.len==1U&&f.data[0]==0x7fU)++pre;
+            else if(f.id==0x706U&&f.len==1U&&f.data[0]==4U)++alarm;
+            else ++unexpected;
+            frame_log("CH14N_STOP_RX",f.id,f.len,f.data,f.us);
+        }
+        if(now()>=end)break;
+        vTaskDelay(1);
+    }while(true);
+    printf("CH14N_STOP_OBS,preop=%u,state04=%u,unexpected=%u,tx=0\n",pre,alarm,unexpected);
+}
+bool ch_watchdog_recovery_pair(bool (*confirm)(void)){
+    if(!initial_ready||stopped||wd_scope||!confirm)return stop("CH14N_ENTRY");
+    wd_scope=true;wd_recovery=true;d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
+    bool entry=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&ch_poll_idle();
+    printf("CH14N_ENTRY,acquisition=%s,known=%u\n",entry?"COMPLETE":"INCOMPLETE",stats.valid_reads);
+    bool armed=false,train=false,recovered=false,withdrawal=false,final=false;
+    int64_t last=0,first=0,min=0,max=0;
+    unsigned hb_before=heartbeat_count;
+    if(entry){
+        armed=confirm()&&ch_poll_idle()&&d04i_state==4U&&d04i_observe_window(4U);
+        if(!armed&&!stopped)stop("CH14N_RECOVERY_NOT_CONFIRMED");
+    }
+    if(armed){
+        hb_before=heartbeat_count;
+        bool ok=true;
+        int64_t due=now()+20000LL;
+        for(unsigned i=0;i<30U&&ok;++i){
+            int64_t done=0;ok=wd_send(due,last,&done);
+            if(ok){if(!i)first=done;else{int64_t gap=done-last;if(i==1U||gap<min)min=gap;if(i==1U||gap>max)max=gap;}
+                last=done;due+=100000LL;}
+        }
+        train=ok&&wd_sent==30U&&heartbeat_count-hb_before>=20U&&wd_first7f&&d04i_state==0x7fU;
+        if(!train&&!stopped)stop("CH14N_TRAIN_INCOMPLETE");
+    }
+    printf("CH14N_TRAIN,acquisition=%s,attempts=%u,tx=%u,drive_hb=%u,min_us=%" PRId64 ",mean_us=%" PRId64 ",max_us=%" PRId64 "\n",
+        train?"COMPLETE":armed?"INCOMPLETE":"NOT_RUN",wd_attempts,wd_sent,heartbeat_count-hb_before,min,wd_sent>1U&&last>first?(last-first)/(int64_t)(wd_sent-1U):0,max);
+    if(train){
+        unsigned before=stats.valid_reads;
+        wd_snapshot_deadline=last+850000LL;
+        /* No retry inside recovered window; eight normal 50ms reply windows
+         * spaced at 100ms. Never issue additional heartbeats to finish reads. */
+        recovered=wd_n_snapshot(0,0)&&ch_poll_idle()&&now()<wd_snapshot_deadline&&stats.valid_reads-before==8U;
+        printf("CH14N_RECOVERY_SNAPSHOT,acquisition=%s,known=%u,elapsed_us=%" PRId64 "\n",
+            recovered?"COMPLETE":"INCOMPLETE",stats.valid_reads-before,now()-last);
+        wd_snapshot_deadline=0;
+        if(!recovered&&!stopped)stop("CH14N_RECOVERY_UNVERIFIED");
+    }else puts("CH14N_RECOVERY_SNAPSHOT,acquisition=NOT_RUN");
+    if(recovered){
+        withdrawal=wd_monitor_until(last+3000000LL,true,last)&&wd_first04&&d04i_state==4U;
+        if(!withdrawal&&!stopped)stop("CH14N_WITHDRAWAL_UNVERIFIED");
+        printf("CH14N_WITHDRAWAL,observed04=%u,elapsed_us=%" PRId64 ",intervening_sdo=8\n",
+            (unsigned)withdrawal,wd_first04?wd_first04-last:(int64_t)-1);
+    }
+    if(withdrawal){
+        unsigned before=stats.valid_reads;
+        final=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&d04i_observe_window(4U)&&ch_poll_idle()&&stats.valid_reads-before==8U;
+        printf("CH14N_FINAL_SNAPSHOT,acquisition=%s,known=%u\n",final?"COMPLETE":"INCOMPLETE",stats.valid_reads-before);
+    }
+    if(!final&&wd_attempts)wd_n_passive();
+    printf("CH14N_RESULT,acquisition=%s,known=%u,hb_tx=%u,recovered=%u,relatched=%u,final=%u,motion=BLOCKED\n",
+        final&&recovered&&train&&entry?"COMPLETE":"INCOMPLETE",stats.valid_reads,wd_sent,(unsigned)recovered,(unsigned)withdrawal,(unsigned)final);
+    return final&&recovered&&train&&entry;
 }

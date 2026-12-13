@@ -13,4 +13,10 @@ static inline bool ch_wd_interval_ok(int64_t gap){return gap>=80000LL&&gap<=1200
 static inline bool ch_wd_alarm_allowed(bool scope,uint8_t state,uint32_t value){
     return value==0U||(scope&&state==0x04U&&value==0x20U);
 }
+static inline bool ch_wd_recovery_transition(bool scope,bool withdrawal,uint8_t state,uint8_t actual,unsigned confirmed,int64_t rx,int64_t first_tx){
+    return scope&&!withdrawal&&state==4U&&actual==0x7fU&&confirmed>0U&&first_tx>0&&rx>=first_tx;
+}
+static inline bool ch_wd_snapshot_room(int64_t current,int64_t deadline){
+    return deadline>current&&deadline-current>=80000LL;
+}
 #endif

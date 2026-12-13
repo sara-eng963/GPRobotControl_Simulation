@@ -22,5 +22,14 @@ int main(void){
     assert(!ch_wd_alarm_allowed(true,0x7f,0x20));
     assert(ch_wd_alarm_allowed(true,4,0x20));
     assert(!ch_wd_alarm_allowed(true,4,0x21));
-    puts("CH14 watchdog policy: 20 assertions specified");
+    assert(ch_wd_recovery_transition(true,false,4,0x7f,1,101,100));
+    assert(!ch_wd_recovery_transition(false,false,4,0x7f,1,101,100));
+    assert(!ch_wd_recovery_transition(true,true,4,0x7f,1,101,100));
+    assert(!ch_wd_recovery_transition(true,false,4,0x7f,0,101,100));
+    assert(!ch_wd_recovery_transition(true,false,4,0x7f,1,99,100));
+    assert(!ch_wd_recovery_transition(true,false,0x7f,4,1,101,100));
+    assert(ch_wd_snapshot_room(100000,180000));
+    assert(!ch_wd_snapshot_room(100001,180000));
+    assert(!ch_wd_snapshot_room(180001,180000));
+    puts("CH14 watchdog policy: 29 assertions specified");
 }
