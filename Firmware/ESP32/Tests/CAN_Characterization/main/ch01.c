@@ -41,8 +41,10 @@ void app_main(void){
     puts("5 CH04-R (D03 r)  6 CH04-A (D03 a)");
     puts("7 CH06-V (D03 v)  8 CH06-EXTRA (D03 extra)");
     puts("9 CH05 (D04)  0 Exit");
+    puts("b CH07 (20 reads, bit candidate)  t CH08 (timeout isolation)");
+    puts("d CH09 (222 reads, bit candidate)  s/v CH10 (snapshot/feedback, bit candidate)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||b[0]<'1'||b[0]>'9')return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsv",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -56,16 +58,19 @@ void app_main(void){
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
+    if(test=='b'||test=='d'||test=='s'||test=='v') ch_enable_bit_candidate();
     if(!ch_init(6)){ch_summary();return;}
     bool ok=ch_wait_ms(1500);
     if(ok){
-        if(test=='1'||test=='2')ok=d02(test=='1'?20:222);
+        if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
+        else if(test=='t')ok=ch_d03('t');
+        else if(test=='s'||test=='v')ok=ch_d03(test=='s'?'4':'7');
         else if(test=='9')ok=ch_d04(hb,fb,duration);
         else ok=ch_d03(test);
     }
     if(ok&&test!='9')ok=ch_poll_idle();
     ChStats s=ch_stats();ch_summary();
     printf("CH_RESULT,selection=%c,acquisition=%s,strict_transport=%s,motion=BLOCKED\n",test,ok?"COMPLETE":"INCOMPLETE",
-        s.ack_errors||s.other_failures?"FAIL":ok?"NO_TX_ERRORS_OBSERVED":"NOT_QUALIFIED");
+        s.ack_errors||s.bit_errors||s.other_failures?"FAIL":ok?"NO_TX_ERRORS_OBSERVED":"NOT_QUALIFIED");
     puts("No further application TX. Review result; reset only after review. No motion authorization.");
 }

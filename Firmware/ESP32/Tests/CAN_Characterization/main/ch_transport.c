@@ -34,6 +34,9 @@ static int64_t last_hb, not_before;
 static const char *reason = "NONE";
 static bool stopped, initial_ready;
 static bool monitoring;
+static bool bit_candidate, timeout_probe, probe_timed_out;
+static unsigned heartbeat_count;
+void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
 
 static bool stop(const char *why) {
     if (!stopped) { reason = why; stopped = true; printf("CH_STOP,%s\n", why); }
@@ -96,7 +99,7 @@ static bool other(const Rx *r) {
             frame_log("UNEXPECTED_HEARTBEAT",r->id,r->len,r->data,r->us);
             return stop("HEARTBEAT_NOT_OPERATIONAL");
         }
-        last_hb=r->us;
+        last_hb=r->us; ++heartbeat_count;
     }
     if(r->id==0x80U+address) {
         frame_log("EMCY",r->id,r->len,r->data,r->us);
@@ -155,6 +158,7 @@ bool ch_init(unsigned node) {
     return true;
 }
 static bool allowed(uint16_t i,uint8_t s) {
+    if(timeout_probe && i==0x1018U && s==5U) return true;
     if((i>=0x1600 && i<=0x1603)||(i>=0x1a00 && i<=0x1a03)) return s<=64;
     if((i>=0x1400 && i<=0x1403)||(i>=0x1800 && i<=0x1803)) return s==1||s==2||(i==0x1803&&(s==3||s==5));
     if(i==0x1016) return s<=127;
@@ -188,6 +192,9 @@ static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,in
         if(index==0x2615U && v!=address) return stop("NODE_MISMATCH");
         reply->value=v;reply->width=w;return true;
     }
+    if(timeout_probe && index==0x1018U && sub==5U && !stopped) {
+        probe_timed_out=true; return true;
+    }
     return stop("SDO_RESPONSE_TIMEOUT");
 }
 bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *reply,unsigned budget) {
@@ -197,6 +204,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
     if(!last_hb || now()-last_hb>HB_MAX_US) return stop("NO_FRESH_HEARTBEAT");
     *reply=(ChReply){0};
     ++logical;
+    bool bit_retried=false;
     int64_t begin=now(), deadline=begin+LOGICAL_US;
     for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
         if(now()>=deadline || !ch_poll_idle()) return stop("PRE_TX_GUARD");
@@ -233,11 +241,17 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
             if(!ch_no_new_error(before,after) || uxQueueMessagesWaiting(errq) ||
                uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
             baseline=after;
-            int64_t end=d.us+RESPONSE_US; if(end>deadline) end=deadline;
+            int64_t end=d.us+(timeout_probe?250000LL:RESPONSE_US); if(end>deadline) end=deadline;
             if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
             if(!quiet_until(end)) return false;
             if(now()>=deadline) return stop("LOGICAL_DEADLINE");
+            if(timeout_probe) {
+                if(!probe_timed_out) return stop("PROBE_UNEXPECTED_REPLY");
+                ++stats.expected_timeouts;
+                return true;
+            }
+            if(bit_retried && !reply->abort) ++stats.bit_recovered;
             if(reply->abort) ++stats.optional_aborts; else ++stats.valid_reads;
             if(attempt==1U) ++stats.first_attempt_reads; else ++stats.recovered_reads;
             int64_t elapsed=now()-begin;
@@ -249,12 +263,19 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
         Err e={0};
         bool one=xQueueReceive(errq,&e,0)==pdTRUE && !uxQueueMessagesWaiting(errq);
         if(one) printf("CH_ERROR,%u,%u,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",logical,attempt,e.flags,e.us);
-        if(!one || e.us<sent || e.us>d.us || e.flags!=CH_ACK_FLAG) {
+        if(!one || e.us<sent || e.us>d.us || timeout_probe || (e.flags!=CH_ACK_FLAG && (!bit_candidate || e.flags!=CH_BIT_FLAG))) {
             ++stats.other_failures; return stop("NON_ACK_OR_AMBIGUOUS_ERROR");
         }
-        ++stats.ack_errors;
-        if(!ch_ack_retry_allowed(before,after,e.flags,d.match,attempt,stats.ack_errors,budget))
-            return stop("ACK_RETRY_BUDGET_OR_HEALTH");
+        if(e.flags==CH_BIT_FLAG) {
+            ++stats.bit_errors;
+            if(!ch_bit_retry_allowed(before,after,e.flags,d.match,attempt,stats.bit_errors,stats.ack_errors+stats.bit_errors,budget))
+                return stop("BIT_RETRY_BUDGET_OR_HEALTH");
+            bit_retried=true;
+        } else {
+            ++stats.ack_errors;
+            if(bit_retried || !ch_ack_retry_allowed(before,after,e.flags,d.match,attempt,stats.ack_errors+stats.bit_errors,budget))
+                return stop("ACK_RETRY_BUDGET_OR_HEALTH");
+        }
         baseline=after;
         if(uxQueueMessagesWaiting(doneq)) return stop("EXTRA_CALLBACK");
         /* Entire 50 ms normal reply window plus 20 ms guard. Any SDO here
@@ -265,6 +286,21 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
         printf("CH_RETRY_ALLOWED,%u,next=%u,guard_us=%lld\n",logical,attempt+1,(long long)GUARD_US);
     }
     return stop("ATTEMPT_EXHAUSTED");
+}
+/* Only this fixed probe may continue after an application timeout.
+ * No retries of the invalid request; no other SDO accepted during quarantine. */
+bool ch_timeout_probe(void) {
+    ChReply p={0};
+    if(stopped || timeout_probe || stats.expected_timeouts) return stop("PROBE_GUARD");
+    unsigned hb=heartbeat_count;
+    timeout_probe=true; probe_timed_out=false;
+    bool ok=ch_upload(0x1018U,5U,0U,false,&p,0U);
+    timeout_probe=false;
+    if(!ok || !probe_timed_out || heartbeat_count==hb) return stop("PROBE_TIMEOUT_OR_HEARTBEAT");
+    hb=heartbeat_count;
+    if(!quiet_until(now()+250000LL) || heartbeat_count==hb) return stop("PROBE_QUARANTINE");
+    printf("CH_EXPECTED_TIMEOUT_QUARANTINE_COMPLETE\n");
+    return true;
 }
 bool ch_read(uint16_t index,uint32_t *value,unsigned budget) {
     ChReply p={0};
@@ -292,6 +328,7 @@ void ch_summary(void) {
         while(xQueueReceive(errq,&e,0)==pdTRUE)
             printf("CH_PENDING_ERROR,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",e.flags,e.us);
     }
+    printf("CH_EXTENDED,bit_errors=%u,bit_recovered=%u,expected_timeouts=%u\n",stats.bit_errors,stats.bit_recovered,stats.expected_timeouts);
     printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,optional_aborts=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
            logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.optional_aborts,stats.first_attempt_reads,
            stats.recovered_reads,stats.ack_errors,stats.other_failures,stats.max_transaction_us,reason);

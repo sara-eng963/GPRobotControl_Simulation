@@ -123,7 +123,22 @@ static bool pdo_group(bool tpdo,unsigned group) {
 
 bool ch_d03(char selection) {
     uint32_t v=0;bool ok=true;good=unsupported=0;discrepancy=false;
-    if(selection=='3'){
+    if(selection=='t'){
+        static const Object context[]={
+            {0x6041,0,2,true,"statusword","bits"},
+            {0x260E,0,2,true,"alarm","code"},
+            {0x6040,0,2,true,"controlword","bits"},
+            {0x1018,1,4,true,"vendor","raw"},
+            {0x6060,0,1,true,"requested_mode","code"}
+        };
+        static const uint32_t expected[]={0x0414,0,2,0x331,1};
+        for(unsigned i=0;i<5&&ok;++i)ok=read_object(context[i],&v)==OK&&v==expected[i];
+        if(ok)ok=ch_timeout_probe();
+        for(unsigned i=0;i<5&&ok;++i)ok=read_object(context[i],&v)==OK&&v==expected[i];
+        printf("CH08_RESULT,%s,valid=%u,expected_timeouts=%u\n",
+            ok&&good==10&&ch_stats().expected_timeouts==1?"COMPLETE_READ_ONLY":"STOPPED",good,ch_stats().expected_timeouts);
+        ok=ok&&good==10&&ch_stats().expected_timeouts==1;
+    }else if(selection=='3'){
         static const Object startup[] = {
             {0x2615,0,2,true,"node_address","raw"},
             {0x6040,0,2,true,"controlword","bits"},

@@ -31,4 +31,16 @@ static inline bool ch_ack_retry_allowed(ChHealth a, ChHealth b,
            b.events == a.events + 1U && b.tec == a.tec + 8U &&
            attempt < CH_MAX_ATTEMPTS && used < budget;
 }
+/* Extended diagnostics only: one pure bit-error retry per run.
+ * Same strict counter/callback requirements as ACK policy. */
+#define CH_BIT_FLAG 0x02U
+static inline bool ch_bit_retry_allowed(ChHealth a, ChHealth b,
+                                       uint32_t flags, bool matching_callback,
+                                       unsigned attempt, unsigned bit_errors,
+                                       unsigned total_errors, unsigned budget) {
+    return ch_healthy(a) && ch_healthy(b) && matching_callback &&
+           flags == CH_BIT_FLAG && a.tec == 0U && b.tec == 8U &&
+           b.bus_errors == a.bus_errors + 1U && b.events == a.events + 1U &&
+           attempt == 1U && bit_errors == 1U && total_errors < budget;
+}
 #endif
