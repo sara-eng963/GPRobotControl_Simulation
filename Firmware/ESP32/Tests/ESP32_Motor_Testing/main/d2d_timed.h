@@ -18,6 +18,9 @@ void d2d_print_errors(void);
 bool d2d_bus_init(void);
 bool d2d_bus_quiet(void);
 bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done);
+bool d2d_send_read_retry(const CanFrame *f,int64_t deadline,int64_t *done);
+uint32_t d2d_arbitration_recovered(void);
+void d2d_print_arbitration(void);
 bool d2d_pop(D2dRx *r);
 bool d2d_wait(int64_t deadline); /* wait for RX/TX event or absolute deadline */
 bool d2d_info(D2dBusInfo *out);
