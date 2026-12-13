@@ -75,6 +75,7 @@ typedef struct {
 } twai_event_callbacks_t;
 typedef struct {struct {int tx,rx,quanta_clk_out,bus_off_indicator;} io_cfg;
     struct {unsigned bitrate;} bit_timing;int fail_retry_cnt,tx_queue_depth;
+    struct {unsigned enable_self_test,enable_loopback;} flags;
 } twai_onchip_node_config_t;
 typedef struct {unsigned tx_error_count,rx_error_count;int state;} twai_node_status_t;
 typedef struct {unsigned bus_err_num;} twai_node_record_t;
@@ -83,7 +84,7 @@ static twai_node_status_t status;
 static twai_node_record_t record;
 static unsigned sends,scenario;
 static int twai_new_node_onchip(const twai_onchip_node_config_t *c,twai_node_handle_t *h){
-    assert(c->fail_retry_cnt==0);*h=(void*)1;return 0;
+    assert(c->fail_retry_cnt==0&&!c->flags.enable_self_test&&!c->flags.enable_loopback);*h=(void*)1;return 0;
 }
 static int twai_node_register_event_callbacks(twai_node_handle_t h,const twai_event_callbacks_t *c,void *ctx){
     (void)h;(void)ctx;callbacks=*c;return 0;
