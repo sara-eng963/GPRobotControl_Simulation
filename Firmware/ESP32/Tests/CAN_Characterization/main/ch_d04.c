@@ -43,7 +43,9 @@ bool ch_d04(unsigned hb_ms,unsigned fb_ms,unsigned duration){
     uint32_t producer=0,count=0,raw=0,cob=0,m1=0,m2=0;
     if(upload(0x1017,0,2,false,&producer)!=1)return false;
     int r=upload(0x1016,0,1,true,&count);
-    if(r<0)return false;if(!r)count=1;if(count>127)return false;
+    if(r<0)return false;
+    if(!r)count=1;
+    if(count>127)return false;
     for(unsigned i=1;i<=count;++i){
         r=upload(0x1016,(uint8_t)i,4,true,&raw);if(r<0)return false;
         if(r)printf("CONSUMER,%u,node=%u,timeout_ms=%u\n",i,(unsigned)((raw>>16)&255),(unsigned)(raw&65535));
