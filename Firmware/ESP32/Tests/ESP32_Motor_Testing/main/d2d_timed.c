@@ -3,6 +3,8 @@
  * Callback timestamps are software timestamps, not hardware bus timestamps. */
 #include "d2d_timed.h"
 #include <string.h>
+#include <stdio.h>
+#include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -11,7 +13,24 @@
 #include "esp_twai_onchip.h"
 #define RX_CAP 64
 static twai_node_handle_t node;
-static QueueHandle_t rxq,txq;
+static QueueHandle_t rxq,txq,errorq;
+typedef struct {int64_t us;twai_error_flags_t flags;} D2dErrorEvent;
+static volatile uint32_t error_events,error_trace_drops;
+static bool error_cb(twai_node_handle_t h,const twai_error_event_data_t *e,void *ctx){
+    (void)h;(void)ctx;BaseType_t wake=pdFALSE;
+    D2dErrorEvent event={.us=esp_timer_get_time(),.flags=e->err_flags};
+    ++error_events;
+    if(xQueueSendFromISR(errorq,&event,&wake)!=pdTRUE)++error_trace_drops;
+    return wake==pdTRUE;
+}
+/* Called only after the experiment has stopped; no ISR or motion-loop prints. */
+void d2d_print_errors(void){
+    printf("D2D_ERROR_SUMMARY,events=%" PRIu32 ",trace_drops=%" PRIu32 "\n",error_events,error_trace_drops);
+    D2dErrorEvent e;
+    while(errorq&&xQueueReceive(errorq,&e,0)==pdTRUE){
+        printf("D2D_BUS_ERROR,t_us=%" PRId64 ",flags=%08" PRIX32 ",arb_lost=%u,bit_err=%u,form_err=%u,stuff_err=%u,ack_err=%u\n",e.us,(uint32_t)e.flags.val,(unsigned)e.flags.arb_lost,(unsigned)e.flags.bit_err,(unsigned)e.flags.form_err,(unsigned)e.flags.stuff_err,(unsigned)e.flags.ack_err);
+    }
+}
 static TaskHandle_t owner;
 static esp_timer_handle_t timer;
 static volatile uint32_t drops,high_water;
@@ -40,12 +59,13 @@ static bool tx_cb(twai_node_handle_t h,const twai_tx_done_event_data_t *e,void *
 static void timer_cb(void *arg){(void)arg;xTaskNotifyGive(owner);}
 bool d2d_bus_init(void){
     owner=xTaskGetCurrentTaskHandle();rxq=xQueueCreate(RX_CAP,sizeof(D2dRx));txq=xQueueCreate(1,sizeof(TxDone));
-    if(!rxq||!txq)return false;
+    errorq=xQueueCreate(32,sizeof(D2dErrorEvent));
+    if(!rxq||!txq||!errorq)return false;
     esp_timer_create_args_t t={.callback=timer_cb,.name="d2d_wait"};
     if(esp_timer_create(&t,&timer)!=ESP_OK)return false;
     twai_onchip_node_config_t cfg={.io_cfg.tx=21,.io_cfg.rx=22,.io_cfg.quanta_clk_out=-1,.io_cfg.bus_off_indicator=-1,.bit_timing.bitrate=1000000,.fail_retry_cnt=0,.tx_queue_depth=1};
     if(twai_new_node_onchip(&cfg,&node)!=ESP_OK)return false;
-    twai_event_callbacks_t cb={.on_rx_done=rx_cb,.on_tx_done=tx_cb};
+    twai_event_callbacks_t cb={.on_rx_done=rx_cb,.on_tx_done=tx_cb,.on_error=error_cb};
     return twai_node_register_event_callbacks(node,&cb,NULL)==ESP_OK&&twai_node_enable(node)==ESP_OK;
 }
 bool d2d_transport_ok(void){return !failed&&!drops;}
