@@ -283,6 +283,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
             baseline=after;
             int64_t end=d.us+((one_shot_probe||(wd_scope&&d04i_state==0x04U))?250000LL:RESPONSE_US);
             if(one_shot_probe && end>=deadline) return stop("PROBE_WINDOW_DEADLINE");
+            if(wd_snapshot_deadline&&end>=deadline)return stop("CH14N_FULL_REPLY_WINDOW_UNAVAILABLE");
             if(end>deadline) end=deadline;
             if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
@@ -838,7 +839,7 @@ bool ch_watchdog_recovery_pair(bool (*confirm)(void)){
         train?"COMPLETE":armed?"INCOMPLETE":"NOT_RUN",wd_attempts,wd_sent,heartbeat_count-hb_before,min,wd_sent>1U&&last>first?(last-first)/(int64_t)(wd_sent-1U):0,max);
     if(train){
         unsigned before=stats.valid_reads;
-        wd_snapshot_deadline=last+850000LL;
+        wd_snapshot_deadline=last+900000LL;
         /* No retry inside recovered window; eight normal 50ms reply windows
          * spaced at 100ms. Never issue additional heartbeats to finish reads. */
         recovered=wd_n_snapshot(0,0)&&ch_poll_idle()&&now()<wd_snapshot_deadline&&stats.valid_reads-before==8U;
