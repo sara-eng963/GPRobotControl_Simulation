@@ -128,6 +128,37 @@ static bool idle(CanBackend *b, int64_t until) {
     } while(esp_timer_get_time()<until);
     return true;
 }
+#ifdef MOTOR_REGRESSION_IMAGE
+/* J2-only terminal timeout characterization. Receive-only quarantine in the
+ * SAME driver instance; never discard a late SDO by resetting first.
+ * A finite observation is bench evidence, not a proven late-response bound.
+ * The original acquisition verdict and repetition counts remain unchanged. */
+static bool reg_timeout_quarantine(CanBackend *b)
+{
+    const uint8_t state=hb_last;
+    unsigned seen=0;
+    if(!hb_count||(state!=0x05U&&state!=0x7FU))return false;
+    const int64_t end=esp_timer_get_time()+2500000LL;
+    while(esp_timer_get_time()<end){
+        CanFrame f={0};
+        CanBackendResult rc=can_backend_receive(b,&f);
+        if(rc==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
+        if(rc!=CAN_BACKEND_OK)return false;
+        if(is_sdo(&f)){trace("REG_ORPHAN_SDO",&f,esp_timer_get_time());return false;}
+        if(f.id>=0x701U&&f.id<=0x77FU){
+            if(f.id!=0x700U+node||f.dlc!=1U||f.data[0]!=state){
+                trace("REG_UNEXPECTED_HEARTBEAT",&f,esp_timer_get_time());return false;
+            }
+            ++seen;
+        }
+        if(f.id>=0x081U&&f.id<=0x0FFU){
+            trace("REG_UNEXPECTED_EMCY",&f,esp_timer_get_time());return false;
+        }
+        observe(&f);
+    }
+    return seen>=2U;
+}
+#endif
 static int64_t signed_value(uint32_t v, uint8_t w) {
     unsigned bits=w*8U;
     return (v & (UINT32_C(1) << (bits-1))) ? (int64_t)v-(INT64_C(1)<<bits) : (int64_t)v;
@@ -417,6 +448,17 @@ void app_main(void) {
         }
     }
     if(ok) ok=idle(&b,esp_timer_get_time()+1000000);
+#ifdef MOTOR_REGRESSION_IMAGE
+    if(TEST_JOINT==2U&&TEST_NODE==2U&&node==2U&&!ok&&last_sdo_timeout&&
+       errors==1U&&unsupported==0U&&
+       ((snapshot&&seq==30U&&good==29U)||
+        ((mode_probe||limit_probe)&&seq==3U&&good==2U))){
+        const unsigned object=mode_probe?0x6061U:0x2620U;
+        const bool quiet=reg_timeout_quarantine(&b);
+        printf("REG_OD_TIMEOUT_QUARANTINE,index=%04X,seq=%u,good=%u,result=%s\n",
+               object,seq,good,quiet?"PASS_RECEIVE_ONLY":"BLOCKED");
+    }
+#endif
     const bool acquisition_pass=ok&&errors==(recovery_probe?1U:0U)&&(!recovery_probe||good==8U);
     can_twai_print_status();
     printf("SUMMARY,valid=%u,optional_unsupported=%u,errors=%u,tpdo_seen=%u,tpdo_logged=%u,other=%u\n",good,unsupported,errors,pdo_seen,pdo_seen<PDO_LOG_LIMIT?pdo_seen:PDO_LOG_LIMIT,other);
