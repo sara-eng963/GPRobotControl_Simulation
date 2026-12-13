@@ -12,6 +12,15 @@
     },
     {
       "batch": 1,
+      "id": "D03-cold",
+      "image": "D03",
+      "selector": "cold",
+      "mode": "AUTO",
+      "scope": "Cold configuration snapshot",
+      "reason": "Actual cold motor startup before any configuration change; power provenance required. ESP32 reset is not a motor power cycle."
+    },
+    {
+      "batch": 1,
       "id": "D02",
       "image": "D02",
       "selector": "r,c",
@@ -35,15 +44,6 @@
       "selector": "a",
       "mode": "AUTO",
       "scope": "All eight PDO mappings",
-      "reason": ""
-    },
-    {
-      "batch": 1,
-      "id": "D03-cold",
-      "image": "D03",
-      "selector": "cold",
-      "mode": "AUTO",
-      "scope": "Cold configuration snapshot",
       "reason": ""
     },
     {
@@ -165,15 +165,6 @@
     },
     {
       "batch": 1,
-      "id": "D04",
-      "image": "D04",
-      "selector": "r",
-      "mode": "AUTO",
-      "scope": "Heartbeat/feedback freshness observation with explicitly approved timing",
-      "reason": "Requires per-drive approved timeouts and duration"
-    },
-    {
-      "batch": 1,
       "id": "D03-s",
       "image": "D03",
       "selector": "s",
@@ -201,6 +192,15 @@
     },
     {
       "batch": 1,
+      "id": "D04",
+      "image": "D04",
+      "selector": "r",
+      "mode": "AUTO",
+      "scope": "Heartbeat/feedback freshness observation with explicitly approved timing",
+      "reason": "Final independent passive observation; original cold 1000ms producer case. Approved timing required; expected idle-feedback latch must not precede other cases."
+    },
+    {
+      "batch": 1,
       "id": "D05-d",
       "image": "D05",
       "selector": "d",
@@ -224,7 +224,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_CONFIG",
+      "entry": "Verified disabled operational baseline; original individual config checks",
+      "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "power": "Retain motor power; verify after each ESP32 reset"
     },
     {
       "batch": 2,
@@ -233,7 +237,24 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_CONFIG",
+      "entry": "Verified disabled operational baseline; original individual config checks",
+      "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "power": "Retain motor power; verify after each ESP32 reset"
+    },
+    {
+      "batch": 2,
+      "id": "D04-fast",
+      "image": "D04",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original D04 passive retest after 100ms producer configuration",
+      "reason": "After D04C before D04D; J2 historical 300ms heartbeat timeout, 3000ms feedback timeout, 10s observation; per-unit approved timing",
+      "stage": "2A_CONFIG",
+      "entry": "Verified disabled operational baseline; original individual config checks",
+      "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "power": "Retain motor power; verify after each ESP32 reset"
     },
     {
       "batch": 2,
@@ -242,7 +263,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_NMT",
+      "entry": "Operational configured baseline after D04C",
+      "exit": "NMT STOP; do not recover until post-STOP observations",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -251,7 +276,11 @@
       "selector": "",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_STOP_OBSERVATION",
+      "entry": "State retained from D04D STOP",
+      "exit": "Post-stop silence/read evidence",
+      "power": "Retain motor power; no NMT restart or heartbeat"
     },
     {
       "batch": 2,
@@ -260,7 +289,11 @@
       "selector": "",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_STOP_OBSERVATION",
+      "entry": "State retained from D04D STOP",
+      "exit": "Post-stop silence/read evidence",
+      "power": "Retain motor power; no NMT restart or heartbeat"
     },
     {
       "batch": 2,
@@ -269,7 +302,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_PREOP_RECOVERY",
+      "entry": "D04E/F evidence; original silent/stopped or PRE-OP entry checks",
+      "exit": "PRE-OP; three repeatability cycles in H",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -278,7 +315,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2A_PREOP_RECOVERY",
+      "entry": "D04E/F evidence; original silent/stopped or PRE-OP entry checks",
+      "exit": "PRE-OP; three repeatability cycles in H",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -287,7 +328,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_COLD",
+      "entry": "Actual cold motor power-up, original 05/0002/0414/alarm0/mode1/1000ms/type255 baseline",
+      "exit": "PRE-OP; 6061/2620 characterization",
+      "power": "Separate operator-controlled cold checkpoint after H; no automatic repower"
     },
     {
       "batch": 2,
@@ -296,7 +341,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_CONFIG",
+      "entry": "D04I PRE-OP mode1 then D04J mode7; original verified profile",
+      "exit": "PRE-OP mode7/100ms/type1",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -305,7 +354,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_CONFIG",
+      "entry": "D04I PRE-OP mode1 then D04J mode7; original verified profile",
+      "exit": "PRE-OP mode7/100ms/type1",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -314,7 +367,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
     },
     {
       "batch": 2,
@@ -323,7 +380,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
     },
     {
       "batch": 2,
@@ -332,7 +393,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
     },
     {
       "batch": 2,
@@ -341,7 +406,11 @@
       "selector": "abort",
       "mode": "LEGACY",
       "scope": "Invalid identity subindex abort characterization",
-      "reason": "Requires original PRE-OP/mode prerequisites"
+      "reason": "Requires original PRE-OP/mode prerequisites",
+      "stage": "2B_OD_DIAGNOSTICS",
+      "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
+      "exit": "Read-only result; terminal timeout may need review before another test",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -350,7 +419,11 @@
       "selector": "modes",
       "mode": "LEGACY",
       "scope": "Supported modes query",
-      "reason": "Requires original PRE-OP/mode prerequisites"
+      "reason": "Requires original PRE-OP/mode prerequisites",
+      "stage": "2B_OD_DIAGNOSTICS",
+      "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
+      "exit": "Read-only result; terminal timeout may need review before another test",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -359,7 +432,11 @@
       "selector": "recover",
       "mode": "LEGACY",
       "scope": "Same-session timeout recovery and quarantine",
-      "reason": "Requires original PRE-OP/mode prerequisites"
+      "reason": "Requires original PRE-OP/mode prerequisites",
+      "stage": "2B_OD_DIAGNOSTICS",
+      "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
+      "exit": "Read-only result; terminal timeout may need review before another test",
+      "power": "Retain motor power"
     },
     {
       "batch": 2,
@@ -368,7 +445,11 @@
       "selector": "p",
       "mode": "LEGACY",
       "scope": "Profile retention",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_MODE1",
+      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "exit": "Original bounded profile/controlword characterization; verify final state",
+      "power": "Warm only if guards match; no forced state writes"
     },
     {
       "batch": 2,
@@ -377,7 +458,11 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Recovery readiness",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_MODE1",
+      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "exit": "Original bounded profile/controlword characterization; verify final state",
+      "power": "Warm only if guards match; no forced state writes"
     },
     {
       "batch": 2,
@@ -386,7 +471,11 @@
       "selector": "t",
       "mode": "BLOCKED",
       "scope": "Controlword/cache",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_MODE1",
+      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "exit": "Original bounded profile/controlword characterization; verify final state",
+      "power": "Warm only if guards match; no forced state writes"
     },
     {
       "batch": 2,
@@ -458,7 +547,11 @@
       "selector": "i",
       "mode": "BLOCKED",
       "scope": "Cold initialization",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "2D_COLD_INIT",
+      "entry": "I requires fresh cold 05/mode1/cache0/1000ms/type255; C exact I PRE-OP mode7/cache0/100ms/type1",
+      "exit": "C initializes verified neutral cache",
+      "power": "Cold checkpoint before I, retain motor power between I and C"
     },
     {
       "batch": 2,
@@ -467,7 +560,11 @@
       "selector": "c",
       "mode": "BLOCKED",
       "scope": "Guarded cold PRE-OP neutral cache",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "2D_COLD_INIT",
+      "entry": "I requires fresh cold 05/mode1/cache0/1000ms/type255; C exact I PRE-OP mode7/cache0/100ms/type1",
+      "exit": "C initializes verified neutral cache",
+      "power": "Cold checkpoint before I, retain motor power between I and C"
     },
     {
       "batch": 2,
@@ -476,7 +573,11 @@
       "selector": "n",
       "mode": "BLOCKED",
       "scope": "One-shot neutral cache initialization",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "3_LEGACY_ALARM",
+      "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
+      "exit": "Original guard/diagnostic result only",
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
     },
     {
       "batch": 2,
@@ -485,7 +586,11 @@
       "selector": "v",
       "mode": "BLOCKED",
       "scope": "Post-write cache verification",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "3_LEGACY_ALARM",
+      "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
+      "exit": "Original guard/diagnostic result only",
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
     },
     {
       "batch": 2,
@@ -494,7 +599,11 @@
       "selector": "A",
       "mode": "BLOCKED",
       "scope": "Position RPDO1/2 acceptance",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "2E_POSITION_INTERFACE",
+      "entry": "A(read-only lowercase a) actual cold disabled mode1; AP uppercase A exact disabled operational mode1/verified map",
+      "exit": "AP neutral cache + lower profile and heartbeat withdrawal",
+      "power": "Cold checkpoint before a; retain motor power only if AP entry passes"
     },
     {
       "batch": 2,
@@ -503,7 +612,11 @@
       "selector": "a",
       "mode": "BLOCKED",
       "scope": "Read-only position-interface map audit",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "stage": "2E_POSITION_INTERFACE",
+      "entry": "A(read-only lowercase a) actual cold disabled mode1; AP uppercase A exact disabled operational mode1/verified map",
+      "exit": "AP neutral cache + lower profile and heartbeat withdrawal",
+      "power": "Cold checkpoint before a; retain motor power only if AP entry passes"
     },
     {
       "batch": 2,
@@ -566,7 +679,11 @@
       "selector": "t",
       "mode": "BLOCKED",
       "scope": "1000 read-only SDO benchmark",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_LEGACY_ALARM",
+      "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
+      "exit": "Original guard/diagnostic result only",
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
     },
     {
       "batch": 3,
@@ -575,7 +692,11 @@
       "selector": "b,B",
       "mode": "BLOCKED",
       "scope": "Inhibited heartbeat and timed SDO",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_LEGACY_ALARM",
+      "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
+      "exit": "Original guard/diagnostic result only",
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
     },
     {
       "batch": 3,
@@ -584,7 +705,11 @@
       "selector": "z,Z",
       "mode": "BLOCKED",
       "scope": "5000 paired SDO cycles",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_SEPARATE_STARTUP",
+      "entry": "Each original cold/passive startup guard applies",
+      "exit": "Original result only",
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
     },
     {
       "batch": 3,
@@ -593,7 +718,11 @@
       "selector": "u,U",
       "mode": "BLOCKED",
       "scope": "250 stationary CAN cycles",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_SEPARATE_STARTUP",
+      "entry": "Each original cold/passive startup guard applies",
+      "exit": "Original result only",
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
     },
     {
       "batch": 3,
@@ -602,7 +731,11 @@
       "selector": "S,S",
       "mode": "BLOCKED",
       "scope": "Changed-target cache markers",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_CACHE_CHAIN",
+      "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
+      "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "power": "Warm permitted only where original guards and shutdown requirements allow"
     },
     {
       "batch": 3,
@@ -611,7 +744,11 @@
       "selector": "T,T",
       "mode": "BLOCKED",
       "scope": "5000 changing cache cycles",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_CACHE_CHAIN",
+      "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
+      "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "power": "Warm permitted only where original guards and shutdown requirements allow"
     },
     {
       "batch": 3,
@@ -620,7 +757,11 @@
       "selector": "F,F",
       "mode": "BLOCKED",
       "scope": "Missing/duplicate SYNC and replacement",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_CACHE_CHAIN",
+      "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
+      "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "power": "Warm permitted only where original guards and shutdown requirements allow"
     },
     {
       "batch": 3,
@@ -629,7 +770,11 @@
       "selector": "U,U",
       "mode": "BLOCKED",
       "scope": "Controller reset containment",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_RESET_TERMINAL",
+      "entry": "Known guarded AS-like disabled entry; independent inhibition across ESP32 reboot",
+      "exit": "Pending target may remain; no further SYNC, no auto recovery",
+      "power": "Terminal test; existing shutdown instruction retained"
     },
     {
       "batch": 3,
@@ -656,7 +801,11 @@
       "selector": "k,P",
       "mode": "BLOCKED",
       "scope": "Passive startup",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_SEPARATE_STARTUP",
+      "entry": "Each original cold/passive startup guard applies",
+      "exit": "Original result only",
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
     },
     {
       "batch": 3,
@@ -665,7 +814,11 @@
       "selector": "k,T",
       "mode": "BLOCKED",
       "scope": "Phase-targeted arbitration",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_SEPARATE_STARTUP",
+      "entry": "Each original cold/passive startup guard applies",
+      "exit": "Original result only",
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
     },
     {
       "batch": 3,
@@ -674,7 +827,11 @@
       "selector": "g,G",
       "mode": "BLOCKED",
       "scope": "Watchdog under SDO observation",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_FAULT_TERMINAL",
+      "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
+      "exit": "Existing terminal fault/shutdown instructions",
+      "power": "Separate supervised experiments; no automatic next test"
     },
     {
       "batch": 3,
@@ -683,7 +840,11 @@
       "selector": "g,P",
       "mode": "BLOCKED",
       "scope": "Passive watchdog",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_FAULT_TERMINAL",
+      "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
+      "exit": "Existing terminal fault/shutdown instructions",
+      "power": "Separate supervised experiments; no automatic next test"
     },
     {
       "batch": 3,
@@ -692,7 +853,11 @@
       "selector": "R,R",
       "mode": "BLOCKED",
       "scope": "Reviewed hardware recovery gate",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "stage": "3_FAULT_TERMINAL",
+      "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
+      "exit": "Existing terminal fault/shutdown instructions",
+      "power": "Separate supervised experiments; no automatic next test"
     },
     {
       "batch": 3,
