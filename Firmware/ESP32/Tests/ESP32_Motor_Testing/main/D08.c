@@ -1939,6 +1939,7 @@ static void k_test(void){
        (unsigned)k_sdo_index,k_sdo_start,k_sdo_reply,(unsigned)k_tx.id,k_tx.stage,k_tx.submit_rc,(unsigned)k_tx.callback_seen,(unsigned)k_tx.callback_ok,k_tx.callback_us,k_tx.deadline_us,k_tx.return_us);
     printf("D08_K_LAST_TX,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",
        (unsigned)d.id,d.stage,d.submit_rc,(unsigned)d.callback_seen,(unsigned)d.callback_ok,d.start_us,d.callback_us,d.deadline_us,d.return_us);
+    printf("D08_K_ENTRY,state=%02X,hb_rx=%u,bootup=%u,early_tpdo1=%u,early_tpdo3=%u,phase=%u\n",(unsigned)u_cold_state,u_hb_count,(unsigned)u_bootup_seen,u_early_pdo1,u_early_pdo3,u_phase);
     printf("D08_K_RX,bad_id=%03X,bad_dlc=%u,data=",(unsigned)bad_id,(unsigned)bad_dlc);
     for(unsigned i=0;i<bad_dlc&&i<8U;++i){printf("%02X",bad_data[i]);}putchar('\n');
     d2d_print_errors();d2d_print_arbitration();
@@ -1948,6 +1949,28 @@ static void k_test(void){
     printf("Switch off motor power using independent cutoff. No motion authorization or automatic recovery.\n");
 }
 
+/* Passive reproduction of the exact K/W startup observer, before
+ * u_prepare can send any SDO, heartbeat or NMT. No guard changes. */
+static void k_startup_probe(void){
+    w_mode=true;
+    if(!d2d_bus_init()){printf("D08_KP_END,STOPPED,reason=INIT\n");return;}
+    bool ok=u_clean();
+    int64_t end=now()+4000000LL;
+    while(ok&&now()<end&&u_hb_count<3U){
+        ok=u_drain()&&u_clean();
+        if(ok&&u_hb_count<3U)(void)d2d_wait(end);
+    }
+    if(ok&&(u_hb_count<3U||!u_fresh()))ok=fail("U_ENTRY_HEARTBEAT");
+    bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    printf("D08_KP_END,%s,reason=%s,state=%02X,hb_rx=%u,bootup=%u,early_tpdo1=%u,early_tpdo3=%u,phase=%u,config=%u,hb_tx=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u\n",
+        ok?"OBSERVED":"STOPPED",reason,(unsigned)u_cold_state,u_hb_count,(unsigned)u_bootup_seen,u_early_pdo1,u_early_pdo3,u_phase,u_config,u_hb_tx,
+        (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet);
+    printf("D08_KP_RX,bad_id=%03X,bad_dlc=%u,data=",(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
+    putchar('\n');
+    printf("Passive startup observer only; no application TX or motion authorization.\n");
+}
 static void w_test(void){
     w_mode=true;
     if(!d2d_bus_init()){printf("D08_W_END,STOPPED,reason=INIT\n");return;}
@@ -2126,11 +2149,12 @@ void app_main(void){
     }
     if(c=='k'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_K_BLOCKED_JOINT\n");return;}
-        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. K = original 4000 reads; A = 16000 reads with phase sweep and one classified arbitration-only retry per read. Confirm K or A only when all safeguards verified.\n");
+        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. K = original 4000 reads; A = 16000 reads with phase sweep and one classified arbitration-only retry per read. P = passive startup observer only, no application TX. Confirm K, A or P only when all safeguards verified.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count==1U&&(first=='K'||first=='A')){k_arb=first=='A';k_test();}else printf("D08_K_CANCELLED\n");
+        if(count==1U&&first=='P')k_startup_probe();
+        else if(count==1U&&(first=='K'||first=='A')){k_arb=first=='A';k_test();}else printf("D08_K_CANCELLED\n");
         return;
     }
     if(c=='w'){
