@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES
+from run_regression import assess, Bench, CASES, known_od_timeout
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -46,6 +46,42 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(assess(case("D06-c"),CLEAN+["D06_REFERENCE,CAPTURE_COMPLETE_REVIEW_REQUIRED,samples=15,mean_raw=1.000,span_counts=1,trace_overflow=0"])[0],"FAIL")
     def test_d04_review_only(self):
         self.assertEqual(assess(case("D04"),CLEAN+["D04: REVIEW REQUIRED","SUMMARY,hb=12,intervals=11,fb=0,malformed=0,hb_loss=0,hb_return=0,fb_loss=1,fb_return=0,latch=0x02"])[0],"REVIEW")
+    def timeout_fixture(self, id="D03-mode"):
+        idx,seq,good={"D03-mode":("6061",3,2),"D03-limit":("2620",3,2),"D03-s":("2620",30,29)}[id]
+        counters=CLEAN[:-1]+[CLEAN[-1].replace("222",str(seq))]
+        rows=[f"OBJECT,{i},2,0x6041,0,baseline,OK,2" for i in range(1,seq)]
+        return counters+rows+[f"OBJECT,{seq},2,0x{idx},0,optional,TIMEOUT,0",
+            f"REG_OD_TIMEOUT_QUARANTINE,index={idx},seq={seq},good={good},result=PASS_RECEIVE_ONLY",
+            f"SUMMARY,valid={good},optional_unsupported=0,errors=1,tpdo_seen=0",
+            "D03 ACQUISITION: FAIL/STOPPED"]
+    def test_known_timeout_stays_fail(self):
+        for id in ("D03-s","D03-mode","D03-limit"):
+            with self.subTest(id=id):
+                lines=self.timeout_fixture(id)
+                self.assertEqual(assess(case(id),lines)[0],"FAIL")
+                self.assertTrue(known_od_timeout(case(id),lines,2,2))
+    def test_no_inherited_exception_on_other_joint(self):
+        self.assertFalse(known_od_timeout(case("D03-mode"),self.timeout_fixture(),3,2))
+        self.assertFalse(known_od_timeout(case("D03-mode"),self.timeout_fixture(),2,3))
+    def test_quarantine_required_and_clean(self):
+        lines=self.timeout_fixture()
+        for extra in (["TEC: 1"],["FRAME,4,1,REG_ORPHAN_SDO,0x582,8"],["REG_UNEXPECTED_HEARTBEAT"],["rst:0xc"]):
+            self.assertFalse(known_od_timeout(case("D03-mode"),lines+extra,2,2))
+        self.assertFalse(known_od_timeout(case("D03-mode"),[l for l in lines if not l.startswith("REG_OD_TIMEOUT_QUARANTINE")],2,2))
+        self.assertFalse(known_od_timeout(case("D03-mode"),[l.replace("PASS_RECEIVE_ONLY","BLOCKED") for l in lines],2,2))
+    def test_wrong_object_or_extra_failure_not_eligible(self):
+        lines=self.timeout_fixture()
+        self.assertFalse(known_od_timeout(case("D03-mode"),[l.replace("0x6061","0x2620") for l in lines],2,2))
+        self.assertFalse(known_od_timeout(case("D03-mode"),[l.replace("baseline,OK","baseline,TIMEOUT",1) for l in lines],2,2))
+        self.assertFalse(known_od_timeout(case("D03-mode"),[l.replace("errors=1,","errors=2,") for l in lines],2,2))
+    def test_cold_and_fast_heartbeat_sequence(self):
+        ids=[c["id"] for c in CASES]
+        self.assertLess(ids.index("D03-cold"),ids.index("D02"))
+        self.assertLess(ids.index("D03-limit"),ids.index("D04"))
+        self.assertLess(ids.index("D04C"),ids.index("D04-fast"))
+        self.assertLess(ids.index("D04-fast"),ids.index("D04D"))
+        self.assertEqual(case("D04I")["stage"],"2B_COLD")
+        self.assertEqual(case("D08-AR")["stage"],"3_RESET_TERMINAL")
     def mock(self, lines):
         b=Bench.__new__(Bench)
         b.ready="REG_READY,version=1,joint=3,node=9"
