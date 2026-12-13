@@ -25,6 +25,7 @@ bool ch_watchdog(void);
 bool ch_watchdog_alarm_pair(void);
 bool ch_watchdog_recovery_pair(bool (*confirm)(void),bool candidate,bool phase_compare);
 bool ch_watchdog_omission(bool (*confirm)(void));
+bool ch_watchdog_probe_compare(bool (*confirm)(void),bool probe);
 bool ch_poll_idle(void);
 bool ch_read(uint16_t index, uint32_t *value, unsigned error_budget);
 void ch_summary(void);

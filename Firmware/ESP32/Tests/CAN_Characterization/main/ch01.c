@@ -67,8 +67,10 @@ void app_main(void){
     puts("y CH14N-B (inhibited diagnostic: one guarded missed periodic slot; no replay)");
     puts("z CH14Z (inhibited deliberate omission, passive watchdog timing; no CAN fault injection)");
     puts("f CH14N-F (same y candidate; 50ms initial phase-offset comparison)");
+    puts("g CH14P-0 (10 strict heartbeats; passive withdrawal control)");
+    puts("h CH14P-1 (same control plus one read-only alarm probe at 400ms)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmnoqwxyzf",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmnoqwxyzfgh",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -90,6 +92,7 @@ void app_main(void){
     if(test=='y'||test=='f')puts("Experimental single missed slot tolerance only in verified PRE-OP, no replay, no continuation after state04, second error or stale heartbeat. Independent physical inhibition required throughout. Not a production supervisor.");
     if(test=='z')puts("CH14Z: deliberately omit scheduled slot 15, only if PRE-OP is confirmed. No replay, no induced CAN error. Stop on any actual heartbeat TX fault, stale or unexpected drive state. After final heartbeat, receive only for 3s before final alarm reads. Independent physical inhibition required throughout.");
     if(test=='f')puts("CH14N-F: same bounded y experiment, one initial 50ms phase anchor from a fresh motor heartbeat. Guard actual phase 40-70ms, no change to error budget, watchdog or absolute 100ms cadence.");
+    if(test=='g'||test=='h')puts("CH14P: fresh stable04/0020 and verified independent physical inhibition, secured unloaded fixture, approved supply, independent stop and sole controller. Separate c authorizes 10 strict heartbeat slots. g then silence; h one alarm read at 400ms then silence. No heartbeat replay, retries in probe, automatic restart or motion. Stop on any fault. Do not use SDO as heartbeat substitute.");
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
@@ -102,6 +105,7 @@ void app_main(void){
     else if(test=='q'||test=='w')ok=ch_watchdog_alarm_pair();
     else if(test=='x'||test=='y'||test=='f')ok=ch_watchdog_recovery_pair(confirm_wd_recovery,test!='x',test=='f');
     else if(test=='z')ok=ch_watchdog_omission(confirm_wd_recovery);
+    else if(test=='g'||test=='h')ok=ch_watchdog_probe_compare(confirm_wd_recovery,test=='h');
     else if((ok=ch_wait_ms(1500))){
         if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
         else if(test=='t')ok=ch_d03('t');

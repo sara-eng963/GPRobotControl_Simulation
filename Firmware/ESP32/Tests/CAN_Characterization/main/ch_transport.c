@@ -682,7 +682,7 @@ static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
     int64_t sent=now();
     esp_err_t rc=twai_node_transmit(dev,&tx,0);
     frame_log("CH14_CONTROLLER_HB_TX",0x77f,1,bytes,sent);
-    if(wd_tolerate){
+    if(wd_tolerate||wd_phase_compare){
         int64_t phase=sent-last_hb;
         if(!wd_phase_min||phase<wd_phase_min)wd_phase_min=phase;
         if(phase>wd_phase_max)wd_phase_max=phase;
@@ -999,4 +999,67 @@ bool ch_watchdog_omission(bool (*confirm)(void)){
     printf("CH14Z_RESULT,acquisition=%s,known=%u,planned_omissions=%u,confirmed=%u,preop_seen=%u,withdrawal=%u,final=%u,actual_ack_tolerance=NOT_TESTED,alarm_free_snapshot=NOT_RUN,motion=BLOCKED\n",
         entry&&train&&withdrawal&&final?"COMPLETE":"INCOMPLETE",stats.valid_reads,omitted,wd_sent,(unsigned)(wd_first7f!=0),(unsigned)withdrawal,(unsigned)final);
     return entry&&train&&withdrawal&&final;
+}
+
+/* Matched withdrawal diagnostic: 10 strictly confirmed periodic heartbeats,
+ * then no application TX, except one fixed read-only probe in the probe arm.
+ * Independent physical inhibition is required throughout. Never use SDO
+ * traffic as a heartbeat substitute, never extend or restart the train. */
+bool ch_watchdog_probe_compare(bool (*confirm)(void),bool probe){
+    if(!initial_ready||stopped||wd_scope||!confirm)return stop("CH14P_ENTRY");
+    wd_scope=true;wd_recovery=true;wd_tolerate=false;wd_phase_compare=true;
+    d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
+    bool entry=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&ch_poll_idle();
+    printf("CH14P_ENTRY,probe=%u,acquisition=%s,known=%u\n",(unsigned)probe,entry?"COMPLETE":"INCOMPLETE",stats.valid_reads);
+    bool armed=false,train=false,probe_ok=false,withdrawal=false,final=false;
+    int64_t last=0,due=0,probe_start=0,probe_end=0;
+    if(entry){
+        armed=confirm()&&ch_poll_idle()&&d04i_state==4U&&d04i_observe_window(4U);
+        if(!armed&&!stopped)stop("CH14P_NOT_CONFIRMED");
+    }
+    unsigned hb_before=heartbeat_count;
+    if(armed){
+        bool ok=wd_phase_start(&due);
+        for(unsigned i=0;i<10U&&ok;++i){
+            int64_t done=0;
+            ok=wd_send(due,last,&done);
+            if(ok&&done){last=done;due+=100000LL;}
+            else if(ok)ok=stop("CH14P_UNEXPECTED_MISS");
+        }
+        train=ok&&wd_attempts==10U&&wd_sent==10U&&wd_first7f&&
+            d04i_state==0x7fU&&heartbeat_count-hb_before>=6U;
+        if(!train&&!stopped)stop("CH14P_TRAIN_INCOMPLETE");
+    }
+    printf("CH14P_TRAIN,acquisition=%s,attempts=%u,confirmed=%u,last_confirmed_us=%" PRId64 ",phase_min_us=%" PRId64 ",phase_max_us=%" PRId64 "\n",
+        train?"COMPLETE":armed?"INCOMPLETE":"NOT_RUN",wd_attempts,wd_sent,last,wd_phase_min,wd_phase_max);
+    if(train&&probe){
+        /* Exactly one upload scheduled 400ms after final confirmed HB;
+         * no retry, no further probe, no additional heartbeat. */
+        bool ready=wd_monitor_until(last+400000LL,false,last)&&d04i_state==0x7fU;
+        if(ready&&now()<=last+420000LL){
+            probe_start=now();
+            wd_snapshot_deadline=last+550000LL;
+            probe_ok=wd_n_eq(0x260e,0,2,0,0)&&ch_poll_idle();
+            probe_end=now();wd_snapshot_deadline=0;
+        }else if(!stopped)stop("CH14P_PROBE_SCHEDULE");
+        printf("CH14P_PROBE,acquisition=%s,start_us=%" PRId64 ",end_us=%" PRId64 ",since_last_hb_us=%" PRId64 ",retry=0\n",
+            probe_ok?"COMPLETE":"INCOMPLETE",probe_start,probe_end,probe_start?probe_start-last:(int64_t)-1);
+    }
+    if(train&&(!probe||probe_ok)){
+        withdrawal=wd_monitor_until(last+3000000LL,true,last)&&wd_first04&&d04i_state==4U;
+        if(!withdrawal&&!stopped)stop("CH14P_WITHDRAWAL_UNVERIFIED");
+        printf("CH14P_WITHDRAWAL,observed04=%u,last_confirmed_us=%" PRId64 ",first04_us=%" PRId64 ",elapsed_us=%" PRId64 ",probe=%u\n",
+            (unsigned)withdrawal,last,wd_first04,wd_first04?wd_first04-last:(int64_t)-1,(unsigned)probe);
+    }
+    if(withdrawal){
+        unsigned before=stats.valid_reads;
+        final=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&d04i_observe_window(4U)&&
+            ch_poll_idle()&&stats.valid_reads-before==8U;
+        printf("CH14P_FINAL,acquisition=%s,known=%u\n",final?"COMPLETE":"INCOMPLETE",stats.valid_reads-before);
+    }
+    if(!final&&wd_attempts)wd_n_passive();
+    bool complete=entry&&train&&(!probe||probe_ok)&&withdrawal&&final;
+    printf("CH14P_RESULT,acquisition=%s,probe=%u,known=%u,hb_tx=%u,withdrawal=%u,final=%u,motion=BLOCKED\n",
+        complete?"COMPLETE":"INCOMPLETE",(unsigned)probe,stats.valid_reads,wd_sent,(unsigned)withdrawal,(unsigned)final);
+    return complete;
 }
