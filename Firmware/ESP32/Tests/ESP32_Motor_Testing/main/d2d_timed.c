@@ -16,6 +16,9 @@ static twai_node_handle_t node;
 static QueueHandle_t rxq,txq,errorq;
 typedef struct {int64_t us;twai_error_flags_t flags;} D2dErrorEvent;
 static volatile uint32_t error_events,error_trace_drops;
+#ifdef D2D_TX_IDLE_FENCE
+static uint32_t fence_before,fence_after,fence_fail;
+#endif
 static bool error_cb(twai_node_handle_t h,const twai_error_event_data_t *e,void *ctx){
     (void)h;(void)ctx;BaseType_t wake=pdFALSE;
     D2dErrorEvent event={.us=esp_timer_get_time(),.flags=e->err_flags};
@@ -25,6 +28,9 @@ static bool error_cb(twai_node_handle_t h,const twai_error_event_data_t *e,void 
 }
 /* Called only after the experiment has stopped; no ISR or motion-loop prints. */
 void d2d_print_errors(void){
+#ifdef D2D_TX_IDLE_FENCE
+    printf("D2D_TX_FENCE,enabled=1,before=%" PRIu32 ",after=%" PRIu32 ",fail=%" PRIu32 "\n",fence_before,fence_after,fence_fail);
+#endif
     printf("D2D_ERROR_SUMMARY,events=%" PRIu32 ",trace_drops=%" PRIu32 "\n",error_events,error_trace_drops);
     D2dErrorEvent e;
     while(errorq&&xQueueReceive(errorq,&e,0)==pdTRUE){
@@ -93,12 +99,28 @@ static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allo
     D2dBusInfo before={0};
     const uint32_t event_before=error_events;
     if(allow_arb&&(!d2d_info(&before)||before.tec||before.rec||before.drops||before.errors!=arbitration_recovered||event_before!=arbitration_recovered||error_trace_drops)){failed=true;return tx_result(1,false);}
+#ifdef D2D_TX_IDLE_FENCE
+    /* Candidate: driver TX callback alone does not certify idle.
+     * Nonblocking query; never extend transaction deadline or retry
+     * if the internal TX lifecycle is still outstanding. */
+    if(twai_node_transmit_wait_all_done(node,0)!=ESP_OK||esp_timer_get_time()>=deadline){
+        ++fence_fail;failed=true;return tx_result(9,false);
+    }
+    ++fence_before;
+#endif
     memset(&tx,0,sizeof tx);memcpy(data,f->data,f->dlc);tx.header.id=f->id;tx.header.dlc=f->dlc;tx.buffer=data;tx.buffer_len=f->dlc;
     last_tx.submit_rc=twai_node_transmit(node,&tx,0);
     if(last_tx.submit_rc!=ESP_OK){failed=true;return tx_result(3,false);}
     do {
         if(xQueueReceive(txq,&d,0)==pdTRUE){
             *done=d.us;last_tx.callback_seen=true;last_tx.callback_ok=d.ok;last_tx.callback_us=d.us;
+#ifdef D2D_TX_IDLE_FENCE
+            if(!d.matched||twai_node_transmit_wait_all_done(node,0)!=ESP_OK||
+               esp_timer_get_time()>=deadline){
+                ++fence_fail;failed=true;return tx_result(10,false);
+            }
+            ++fence_after;
+#endif
             if(d.matched&&d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok())return tx_result(7,true);
             /* Single-shot failed before a full frame was transmitted.
              * Accept only one positively correlated pure arbitration loss.
