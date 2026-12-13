@@ -7,3 +7,7 @@ Operator reports J6 responds at equipment6 after address-change procedure. Updat
 ## 2026-12-13 — Final vendor UI readback PASS
 
 MOTOR_INFOR screenshot equipment6, selected bitrate1000K, producer100ms, consumer node0x7F/2000ms, identity vendor0x331/product0x1/revision0x100/serial0x237 (same reported identity as J4/J5, not unique). UI voltage24.62V, current0.01A, speed0, output0%, enable0, displayed mode0, normal operation. Combined with prior PDO screenshots, intended communication configuration verified at UI scope. Original baseline, exact nameplate, raw mapping widths, actual wire timing and persistence remain unverified. Shared tip checked cbe733b164a70cb8f66f78c61a1e0d7a276f5b6c. No shared firmware edits.
+
+## 2026-12-13 — D01 controller initialization PASS
+
+Operator console: TWAI backend ready 1 Mbit/s TX21 RX22, state0, TEC0 REC0 bus errors0 RX drops0 TX blocked NO, attempts0 successes0 failureNONE, callback drops0 error events0 error trace drops0 TX queue free4. D01 BACKEND INIT PASS; application TX disabled; physical motor verification NOT RUN. Generic BOYA flash driver and 4MB physical vs 2MB image header warnings, nonblocking for initialization. Exact flashed ELF and local SHA not supplied. Shared remote tip checked cbe733b164a70cb8f66f78c61a1e0d7a276f5b6c. Next D03 cold at confirmed node6 under independent motion inhibition.
