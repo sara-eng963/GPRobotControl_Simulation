@@ -29,3 +29,10 @@ if(NOT "${TEST_JOINT}" MATCHES "^[0-6]$")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_NODE=${TEST_NODE} TEST_JOINT=${TEST_JOINT})
 message(STATUS "Motor test=${TEST}; physical joint=${TEST_JOINT}; selected CAN node=${TEST_NODE}")
+
+# Experimental transport lifecycle guard; default OFF, no motion release.
+option(D2D_TX_IDLE_FENCE "Require driver idle around timed TX buffer reuse" OFF)
+if(D2D_TX_IDLE_FENCE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE D2D_TX_IDLE_FENCE=1)
+    message(STATUS "D2D experimental TX idle fence ON")
+endif()
