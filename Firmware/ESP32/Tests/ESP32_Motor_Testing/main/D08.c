@@ -755,6 +755,7 @@ static D2dBusInfo u_bus;
  * enable profile. All U stationary guards remain unchanged in U. */
 static bool w_mode,w_live,w_enabled,w_recovering,w_warm;
 static bool w_manual,w_stop_requested,w_console_done,w_timeout_stop,w_manual_early_stop;
+static bool w_high_speed,w_manual_reached;
 static bool k_stress,g_fault,g_passive,g_silent,a_position_readonly;
 static bool r_disable_authorized,r_disable_attempted;
 #if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
@@ -774,6 +775,10 @@ static int64_t k_sdo_start,k_sdo_reply;
 static D2dTxDiagnostic k_tx;
 #define W_MANUAL_RPM 100
 #define W_MANUAL_MS 10000U
+/* Higher-speed candidate: separate review gate; never auto-arm. */
+static int32_t w_manual_rpm(void){return w_high_speed?500:W_MANUAL_RPM;}
+static unsigned w_manual_ms(void){return w_high_speed?8000U:W_MANUAL_MS;}
+static unsigned w_manual_stop_ms(void){return w_high_speed?6500U:1800U;}
 static bool w_stop(void){return __atomic_load_n(&w_stop_requested,__ATOMIC_ACQUIRE);}
 static void w_console_stop(void *arg){
     (void)arg;
@@ -788,7 +793,7 @@ static void w_console_stop(void *arg){
     }
     vTaskDelete(NULL);
 }
-static int32_t w_speed_limit(void){return w_manual?1500:500;}
+static int32_t w_speed_limit(void){return w_high_speed?5500:(w_manual?1500:500);}
 static uint32_t w_entry_mode,w_entry_alarm,w_entry_cache,w_entry_profile,w_entry_type,w_entry_period;
 static uint32_t w_sync_entry,w_sync_final,w_entry_cw,w_entry_sw;
 static uint32_t w_stationary_vel[3],w_stationary_pos[3];
@@ -1348,7 +1353,7 @@ static void u_test(void){
  * No new nonzero command after any error. */
 static bool w_command(uint16_t cw,int32_t target){
     bool allowed=(cw==0x000FU&&(target==0||
-         (w_manual?target==W_MANUAL_RPM:(target==30||target== -30))))||
+         (w_manual?target==w_manual_rpm():(target==30||target== -30))))||
          ((cw==0x010FU||cw==2U)&&target==0);
     if(w_manual&&target!=0&&w_stop())return fail("W_STOP_BEFORE_TX");
     if(!w_mode||!w_live||u_phase!=U_OP||!allowed||
@@ -1411,13 +1416,14 @@ static bool w_segment(unsigned stage,uint16_t cw,int32_t target,unsigned duratio
         if(target==0)consecutive=zero?consecutive+1U:0U;
         else if(reached)attained=true;
         if(w_manual&&target!=0&&w_stop()){key_stop=true;break;}
-        int64_t next=now()+(w_manual?25000LL:10000LL);
+        int64_t next=now()+(w_high_speed?40000LL:(w_manual?25000LL:10000LL));
         if(next<end&&!u_wait(next))return false;
     }
     if(target==0&&consecutive<3U)return fail("W_ZERO_NOT_CONFIRMED");
     if(w_manual&&target!=0){
         w_manual_early_stop=key_stop;
         w_timeout_stop=!key_stop;
+        w_manual_reached=attained;
         /* A user stop before reaching speed is a normal stop request,
          * not evidence of achieved speed. Always continue to zero demand. */
         return true;
@@ -1433,10 +1439,10 @@ static bool w_run(void){
      * verified CW, SW, alarm, measured zero speed and target readback. */
     if(w_manual){
         if(!w_segment(1U,0x000FU,0,500U))return false;
-        if(!w_stop()&&!w_segment(2U,0x000FU,W_MANUAL_RPM,W_MANUAL_MS))return false;
-        /* No disputed halt command. Verified zero-speed command first;
-         * allow 1.8 s for the nominal 100 rpm/s ramp and zero samples. */
-        if(!w_segment(3U,0x000FU,0,1800U)||!w_segment(7U,2U,0,600U))
+        if(!w_stop()&&!w_segment(2U,0x000FU,w_manual_rpm(),w_manual_ms()))return false;
+        /* No disputed halt command. Use zero-speed demand and a
+         * speed-dependent settling budget at verified 100 rpm/s. */
+        if(!w_segment(3U,0x000FU,0,w_manual_stop_ms())||!w_segment(7U,2U,0,600U))
             return false;
     }else if(!w_segment(1U,0x000FU,0,500U)||
        !w_segment(2U,0x000FU,30,800U)||
@@ -1833,6 +1839,7 @@ static void w_test(void){
     if(w_manual&&xTaskCreate(w_console_stop,"w_stop",3072,NULL,2,NULL)!=pdPASS)
         ok=fail("W_CONSOLE_TASK");
     if(ok)ok=u_clean()&&w_run();
+    D2dTxDiagnostic last_before_cleanup=d2d_last_tx();
     __atomic_store_n(&w_console_done,true,__ATOMIC_RELEASE);
     if(!ok)fail("W_STOPPED");
     /* One best-effort non-enable zero-demand RPDO3 on a failed active
@@ -1871,7 +1878,9 @@ static void w_test(void){
     printf("D08_W_SYNC,entry=%" PRIu32 ",final=%" PRIu32 "\n",w_sync_entry,w_sync_final);
     printf("D08_W_MANUAL,active=%u,stop_key=%u,timeout=%u,early_stop=%u,max_ms=%u\n",
         (unsigned)w_manual,(unsigned)w_stop(),(unsigned)w_timeout_stop,
-        (unsigned)w_manual_early_stop,(unsigned)W_MANUAL_MS);
+        (unsigned)w_manual_early_stop,w_manual_ms());
+    printf("D08_W_MANUAL_PROFILE,requested_rpm=%" PRId32 ",reached=%u,stop_budget_ms=%u\n",w_manual_rpm(),(unsigned)w_manual_reached,w_manual_stop_ms());
+    printf("D08_W_LAST_TX_BEFORE_CLEANUP,id=%03X,stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 ",deadline_us=%" PRId64 ",return_us=%" PRId64 "\n",(unsigned)last_before_cleanup.id,last_before_cleanup.stage,last_before_cleanup.submit_rc,(unsigned)last_before_cleanup.callback_seen,(unsigned)last_before_cleanup.callback_ok,last_before_cleanup.start_us,last_before_cleanup.callback_us,last_before_cleanup.deadline_us,last_before_cleanup.return_us);
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
     for(unsigned i=1U;i<8U;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
@@ -1953,10 +1962,21 @@ void app_main(void){
     }
     if(c=='w'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_W_BLOCKED_JOINT\n");return;}
-        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
+        printf("D08-W INTENTIONAL MOTION: J2 only, unloaded securely mounted motor, clear guarded rotation area, no arm/load, rated supply, sole CAN controller and verified independent cutoff within reach. ±30 motor rpm, zero-speed enable, forward/zero/reverse/zero/halt/disable. Keep operator at cutoff; cut power immediately on unexpected movement, overspeed, fault or STOPPED, and after completion. Confirm W for original test or s for +100 motor rpm up to 10 seconds, 0 to stop (ordinary zero velocity command, not emergency stop). V selects the separate locked 500 rpm candidate. Warm start only from verified stationary known state; no forced reset. Confirm only with all safeguards; otherwise cancel.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
+        if(count==1U&&first=='V'){
+#if defined(D08_REVIEWED_HIGH_SPEED_FIXTURE) && D08_REVIEWED_HIGH_SPEED_FIXTURE == 1
+            printf("D08-WV candidate: 500 motor rpm, 8 s maximum, 0 requests normal stop. Independent reviewed stopping arrangement and free unloaded rotation mandatory. Enter V only after fixture and stop review.\n");
+            fflush(stdout);unsigned n=0;int ch0=0;
+            for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)ch0=ch;if(n<2U)++n;}
+            if(n!=1U||ch0!='V'){printf("D08_WV_CANCELLED\n");return;}
+            w_high_speed=true;w_manual=true;w_test();return;
+#else
+            printf("D08_WV_BLOCKED: independent stop/fixture review required; no CAN initialized.\n");return;
+#endif
+        }
         if(count!=1U||(first!='W'&&first!='s')){printf("D08_W_CANCELLED\n");return;}
         w_manual=first=='s';
         w_test();return;
