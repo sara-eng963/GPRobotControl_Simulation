@@ -1,0 +1,1013 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "batch": 1,
+      "id": "D01",
+      "image": "D01",
+      "selector": "",
+      "mode": "AUTO",
+      "scope": "Controller initialization; no application TX",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D02",
+      "image": "D02",
+      "selector": "r,c",
+      "mode": "AUTO",
+      "scope": "111 position + 111 status uploads; original operator reference comparison retained",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-r",
+      "image": "D03",
+      "selector": "r",
+      "mode": "AUTO",
+      "scope": "Production PDO4 map",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-a",
+      "image": "D03",
+      "selector": "a",
+      "mode": "AUTO",
+      "scope": "All eight PDO mappings",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-cold",
+      "image": "D03",
+      "selector": "cold",
+      "mode": "AUTO",
+      "scope": "Cold configuration snapshot",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-p",
+      "image": "D03",
+      "selector": "p",
+      "mode": "AUTO",
+      "scope": "D05 read-only preflight",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-v",
+      "image": "D03",
+      "selector": "v",
+      "mode": "AUTO",
+      "scope": "Supplemental OD sweep",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-1",
+      "image": "D03",
+      "selector": "1",
+      "mode": "AUTO",
+      "scope": "606C",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-2",
+      "image": "D03",
+      "selector": "2",
+      "mode": "AUTO",
+      "scope": "6078",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-3",
+      "image": "D03",
+      "selector": "3",
+      "mode": "AUTO",
+      "scope": "6079",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-4",
+      "image": "D03",
+      "selector": "4",
+      "mode": "AUTO",
+      "scope": "2612",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-5",
+      "image": "D03",
+      "selector": "5",
+      "mode": "AUTO",
+      "scope": "2613",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-6",
+      "image": "D03",
+      "selector": "6",
+      "mode": "AUTO",
+      "scope": "607A",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-7",
+      "image": "D03",
+      "selector": "7",
+      "mode": "AUTO",
+      "scope": "60FF",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-8",
+      "image": "D03",
+      "selector": "8",
+      "mode": "AUTO",
+      "scope": "1803:03",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-9",
+      "image": "D03",
+      "selector": "9",
+      "mode": "AUTO",
+      "scope": "1803:05",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-extra",
+      "image": "D03",
+      "selector": "extra",
+      "mode": "AUTO",
+      "scope": "Remaining manual OD probes",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D06-c",
+      "image": "D06C",
+      "selector": "c",
+      "mode": "AUTO",
+      "scope": "16 stationary reference captures; physical scale/angle still requires review",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D04",
+      "image": "D04",
+      "selector": "r",
+      "mode": "AUTO",
+      "scope": "Heartbeat/feedback freshness observation with explicitly approved timing",
+      "reason": "Requires per-drive approved timeouts and duration"
+    },
+    {
+      "batch": 1,
+      "id": "D03-s",
+      "image": "D03",
+      "selector": "s",
+      "mode": "AUTO",
+      "scope": "Full OD snapshot; original stop-on-timeout unchanged",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-mode",
+      "image": "D03",
+      "selector": "mode",
+      "mode": "AUTO",
+      "scope": "6061 compatibility",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D03-limit",
+      "image": "D03",
+      "selector": "limit",
+      "mode": "AUTO",
+      "scope": "2620 compatibility",
+      "reason": ""
+    },
+    {
+      "batch": 1,
+      "id": "D05-d",
+      "image": "D05",
+      "selector": "d",
+      "mode": "LEGACY",
+      "scope": "Read-only D05 discovery",
+      "reason": "Not linked into discovery image yet"
+    },
+    {
+      "batch": 1,
+      "id": "2A-UI",
+      "image": "vendor software",
+      "selector": "",
+      "mode": "MANUAL",
+      "scope": "Original UI/nameplate/supply/node/firmware/identity/map/heartbeat/electronic gear/acceleration/current/limits checks and recorded physical observations",
+      "reason": ""
+    },
+    {
+      "batch": 2,
+      "id": "D04B",
+      "image": "D04B",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04C",
+      "image": "D04C",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04D",
+      "image": "D04D",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04E",
+      "image": "D04E",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04F",
+      "image": "D04F",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04G",
+      "image": "D04G",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04H",
+      "image": "D04H",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04I",
+      "image": "D04I",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04J",
+      "image": "D04J",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04K",
+      "image": "D04K",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04L",
+      "image": "D04L",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04M",
+      "image": "D04M",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D04N",
+      "image": "D04N",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
+    },
+    {
+      "batch": 2,
+      "id": "D03-abort",
+      "image": "D03",
+      "selector": "abort",
+      "mode": "LEGACY",
+      "scope": "Invalid identity subindex abort characterization",
+      "reason": "Requires original PRE-OP/mode prerequisites"
+    },
+    {
+      "batch": 2,
+      "id": "D03-modes",
+      "image": "D03",
+      "selector": "modes",
+      "mode": "LEGACY",
+      "scope": "Supported modes query",
+      "reason": "Requires original PRE-OP/mode prerequisites"
+    },
+    {
+      "batch": 2,
+      "id": "D03-recover",
+      "image": "D03",
+      "selector": "recover",
+      "mode": "LEGACY",
+      "scope": "Same-session timeout recovery and quarantine",
+      "reason": "Requires original PRE-OP/mode prerequisites"
+    },
+    {
+      "batch": 2,
+      "id": "D05-p",
+      "image": "D05",
+      "selector": "p",
+      "mode": "LEGACY",
+      "scope": "Profile retention",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-r",
+      "image": "D05",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Recovery readiness",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-t",
+      "image": "D05",
+      "selector": "t",
+      "mode": "BLOCKED",
+      "scope": "Controlword/cache",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-k",
+      "image": "D05",
+      "selector": "k",
+      "mode": "BLOCKED",
+      "scope": "NMT reset communication",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-a",
+      "image": "D05",
+      "selector": "a",
+      "mode": "BLOCKED",
+      "scope": "NMT reset application",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-o",
+      "image": "D05",
+      "selector": "o",
+      "mode": "BLOCKED",
+      "scope": "Neutral-cache / NMT Start",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-g",
+      "image": "D05",
+      "selector": "g",
+      "mode": "BLOCKED",
+      "scope": "PRE-OP marker gate",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-s",
+      "image": "D05",
+      "selector": "s",
+      "mode": "BLOCKED",
+      "scope": "Stopped marker gate",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-m",
+      "image": "D05",
+      "selector": "m",
+      "mode": "BLOCKED",
+      "scope": "Mode 1/3/7 requests",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D05-v",
+      "image": "D05",
+      "selector": "v",
+      "mode": "BLOCKED",
+      "scope": "Zero-demand RPDO3",
+      "reason": "Original prerequisites and per-joint reviews retained"
+    },
+    {
+      "batch": 2,
+      "id": "D08-i",
+      "image": "D08",
+      "selector": "i",
+      "mode": "BLOCKED",
+      "scope": "Cold initialization",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-c",
+      "image": "D08",
+      "selector": "c",
+      "mode": "BLOCKED",
+      "scope": "Guarded cold PRE-OP neutral cache",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-n",
+      "image": "D08",
+      "selector": "n",
+      "mode": "BLOCKED",
+      "scope": "One-shot neutral cache initialization",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-v",
+      "image": "D08",
+      "selector": "v",
+      "mode": "BLOCKED",
+      "scope": "Post-write cache verification",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-A",
+      "image": "D08",
+      "selector": "A",
+      "mode": "BLOCKED",
+      "scope": "Position RPDO1/2 acceptance",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-a",
+      "image": "D08",
+      "selector": "a",
+      "mode": "BLOCKED",
+      "scope": "Read-only position-interface map audit",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "D08-p",
+      "image": "D08",
+      "selector": "p",
+      "mode": "BLOCKED",
+      "scope": "Read-only limits preflight",
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+    },
+    {
+      "batch": 2,
+      "id": "2A-PERSISTENCE",
+      "image": "vendor software",
+      "selector": "",
+      "mode": "MANUAL",
+      "scope": "Node/consumer/acceleration persistence, RPDO4/producer cold-start volatility; explicit save and power-cycle evidence",
+      "reason": ""
+    },
+    {
+      "batch": 3,
+      "id": "D07-r",
+      "image": "D07",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Inhibited RPDO4 reply",
+      "reason": "Preserve exact entry state; no inherited approval"
+    },
+    {
+      "batch": 3,
+      "id": "D07-x",
+      "image": "D07",
+      "selector": "x",
+      "mode": "BLOCKED",
+      "scope": "Disable characterization",
+      "reason": "Preserve exact entry state; no inherited approval"
+    },
+    {
+      "batch": 3,
+      "id": "D07-y",
+      "image": "D07",
+      "selector": "y",
+      "mode": "BLOCKED",
+      "scope": "Heartbeat-only isolation",
+      "reason": "Preserve exact entry state; no inherited approval"
+    },
+    {
+      "batch": 3,
+      "id": "D07-z",
+      "image": "D07",
+      "selector": "z",
+      "mode": "BLOCKED",
+      "scope": "RPDO4 enable-like effect characterization",
+      "reason": "Preserve exact entry state; no inherited approval"
+    },
+    {
+      "batch": 3,
+      "id": "D08-t",
+      "image": "D08",
+      "selector": "t",
+      "mode": "BLOCKED",
+      "scope": "1000 read-only SDO benchmark",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-b",
+      "image": "D08",
+      "selector": "b,B",
+      "mode": "BLOCKED",
+      "scope": "Inhibited heartbeat and timed SDO",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-z",
+      "image": "D08",
+      "selector": "z,Z",
+      "mode": "BLOCKED",
+      "scope": "5000 paired SDO cycles",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-u",
+      "image": "D08",
+      "selector": "u,U",
+      "mode": "BLOCKED",
+      "scope": "250 stationary CAN cycles",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-AS",
+      "image": "D08",
+      "selector": "S,S",
+      "mode": "BLOCKED",
+      "scope": "Changed-target cache markers",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-AT",
+      "image": "D08",
+      "selector": "T,T",
+      "mode": "BLOCKED",
+      "scope": "5000 changing cache cycles",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-AF",
+      "image": "D08",
+      "selector": "F,F",
+      "mode": "BLOCKED",
+      "scope": "Missing/duplicate SYNC and replacement",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-AR",
+      "image": "D08",
+      "selector": "U,U",
+      "mode": "BLOCKED",
+      "scope": "Controller reset containment",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-K",
+      "image": "D08",
+      "selector": "k,K",
+      "mode": "BLOCKED",
+      "scope": "4000 reads",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-KA",
+      "image": "D08",
+      "selector": "k,A",
+      "mode": "BLOCKED",
+      "scope": "16000 reads, arbitration retry",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-KP",
+      "image": "D08",
+      "selector": "k,P",
+      "mode": "BLOCKED",
+      "scope": "Passive startup",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-KT",
+      "image": "D08",
+      "selector": "k,T",
+      "mode": "BLOCKED",
+      "scope": "Phase-targeted arbitration",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-G",
+      "image": "D08",
+      "selector": "g,G",
+      "mode": "BLOCKED",
+      "scope": "Watchdog under SDO observation",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-GP",
+      "image": "D08",
+      "selector": "g,P",
+      "mode": "BLOCKED",
+      "scope": "Passive watchdog",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-RH",
+      "image": "D08",
+      "selector": "R,R",
+      "mode": "BLOCKED",
+      "scope": "Reviewed hardware recovery gate",
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+    },
+    {
+      "batch": 3,
+      "id": "D08-x",
+      "image": "D08",
+      "selector": "x",
+      "mode": "SYSTEM",
+      "scope": "Isolated no-ACK",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-y",
+      "image": "D08",
+      "selector": "y",
+      "mode": "SYSTEM",
+      "scope": "Isolated real-driver self-reception",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-o",
+      "image": "D08",
+      "selector": "o",
+      "mode": "SYSTEM",
+      "scope": "Two-board contention",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-e",
+      "image": "D08",
+      "selector": "e",
+      "mode": "SYSTEM",
+      "scope": "Synthetic peer",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-l",
+      "image": "D08",
+      "selector": "l",
+      "mode": "SYSTEM",
+      "scope": "Nominal synthetic controller",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-f",
+      "image": "D08",
+      "selector": "f",
+      "mode": "SYSTEM",
+      "scope": "Missing feedback synthetic controller",
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+    },
+    {
+      "batch": 3,
+      "id": "D08-offline-s",
+      "image": "D08",
+      "selector": "s",
+      "mode": "SYSTEM",
+      "scope": "Virtual six-node scheduler",
+      "reason": "System-level regression; do not transfer physical PASS"
+    },
+    {
+      "batch": 3,
+      "id": "D08-offline-h",
+      "image": "D08",
+      "selector": "h",
+      "mode": "SYSTEM",
+      "scope": "Virtual heartbeat",
+      "reason": "System-level regression; do not transfer physical PASS"
+    },
+    {
+      "batch": 3,
+      "id": "D08-offline-q",
+      "image": "D08",
+      "selector": "q",
+      "mode": "SYSTEM",
+      "scope": "Virtual trajectory",
+      "reason": "System-level regression; do not transfer physical PASS"
+    },
+    {
+      "batch": 3,
+      "id": "D08-offline-j",
+      "image": "D08",
+      "selector": "j",
+      "mode": "SYSTEM",
+      "scope": "Real-clock synthetic scheduler",
+      "reason": "System-level regression; do not transfer physical PASS"
+    },
+    {
+      "batch": 3,
+      "id": "D08-offline-r",
+      "image": "D08",
+      "selector": "r",
+      "mode": "SYSTEM",
+      "scope": "Offline recovery gate",
+      "reason": "System-level regression; do not transfer physical PASS"
+    },
+    {
+      "batch": 3,
+      "id": "D05-offline-x",
+      "image": "D05",
+      "selector": "x",
+      "mode": "SYSTEM",
+      "scope": "PDO/SYNC codec",
+      "reason": "Host/offline shared protocol coverage"
+    },
+    {
+      "batch": 3,
+      "id": "D05-offline-y",
+      "image": "D05",
+      "selector": "y",
+      "mode": "SYSTEM",
+      "scope": "Addressing",
+      "reason": "Host/offline shared protocol coverage"
+    },
+    {
+      "batch": 3,
+      "id": "D05-offline-w",
+      "image": "D05",
+      "selector": "w",
+      "mode": "SYSTEM",
+      "scope": "SDO codec",
+      "reason": "Host/offline shared protocol coverage"
+    },
+    {
+      "batch": 3,
+      "id": "HOST-test_d06_profile.py",
+      "image": "tools/test_d06_profile.py",
+      "selector": "",
+      "mode": "SYSTEM",
+      "scope": "Original host regression retained",
+      "reason": ""
+    },
+    {
+      "batch": 3,
+      "id": "HOST-test_d06_move.py",
+      "image": "tools/test_d06_move.py",
+      "selector": "",
+      "mode": "SYSTEM",
+      "scope": "Original host regression retained",
+      "reason": ""
+    },
+    {
+      "batch": 3,
+      "id": "HOST-test_timed_arbitration.py",
+      "image": "tools/test_timed_arbitration.py",
+      "selector": "",
+      "mode": "SYSTEM",
+      "scope": "Original host regression retained",
+      "reason": ""
+    },
+    {
+      "batch": 3,
+      "id": "HOST-test_wl_integration.py",
+      "image": "tools/test_wl_integration.py",
+      "selector": "",
+      "mode": "SYSTEM",
+      "scope": "Original host regression retained",
+      "reason": ""
+    },
+    {
+      "batch": 3,
+      "id": "D13.01",
+      "image": "hardware",
+      "selector": "",
+      "mode": "MANUAL",
+      "scope": "Independent power-disconnection confirmation; not a safety-rated or moving stop",
+      "reason": ""
+    },
+    {
+      "batch": 4,
+      "id": "D08-W",
+      "image": "D08",
+      "selector": "w,W",
+      "mode": "BLOCKED",
+      "scope": "Signed low-speed velocity",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D08-W100",
+      "image": "D08",
+      "selector": "w,s",
+      "mode": "BLOCKED",
+      "scope": "100 RPM normal stop/timeout",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D08-WV",
+      "image": "D08",
+      "selector": "w,V,V",
+      "mode": "BLOCKED",
+      "scope": "Bounded 500 RPM",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D08-WC",
+      "image": "D08",
+      "selector": "w,C,C",
+      "mode": "BLOCKED",
+      "scope": "Continuous velocity/manual stop",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D08-WL",
+      "image": "D08",
+      "selector": "w,L,L",
+      "mode": "BLOCKED",
+      "scope": "Live velocity changes",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D08-WA",
+      "image": "D08",
+      "selector": "w,A,A",
+      "mode": "BLOCKED",
+      "scope": "Automated 500/250/100/500 trial",
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+    },
+    {
+      "batch": 4,
+      "id": "D06-m",
+      "image": "D06",
+      "selector": "m",
+      "mode": "BLOCKED",
+      "scope": "Eight bounded position moves and calibration",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D07-m",
+      "image": "D07",
+      "selector": "m",
+      "mode": "BLOCKED",
+      "scope": "Single-axis PDO/SYNC streaming",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D08-m",
+      "image": "D08",
+      "selector": "m",
+      "mode": "BLOCKED",
+      "scope": "Locked streaming path",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D09",
+      "image": "D09",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Two-axis synchronized group",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D10",
+      "image": "D10",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Three-axis synchronized group",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D11",
+      "image": "D11",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Single-axis timing",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "D12",
+      "image": "D12",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Single-axis trajectory",
+      "reason": "Original locked profile and physical prerequisites retained"
+    },
+    {
+      "batch": 4,
+      "id": "PHYSICAL-CALIBRATION",
+      "image": "hardware",
+      "selector": "",
+      "mode": "MANUAL",
+      "scope": "Independent angle, direction, zero, physical scale, multi-turn repeatability and rated mechanical travel",
+      "reason": ""
+    },
+    {
+      "batch": 4,
+      "id": "PHYSICAL-FAULT-STOP",
+      "image": "hardware",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Moving watchdog/fault-stop, brake and restart qualification",
+      "reason": "Requires reviewed fixture and stopping instrumentation"
+    },
+    {
+      "batch": 4,
+      "id": "SIX-AXIS",
+      "image": "hardware",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "All six actuators, production backend and physical 2 ms coordinated timing",
+      "reason": "Requires full robot and release gate"
+    }
+  ]
+}
