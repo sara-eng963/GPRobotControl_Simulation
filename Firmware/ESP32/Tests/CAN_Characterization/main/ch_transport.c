@@ -1,5 +1,6 @@
 #include "ch_transport.h"
 #include "retry_policy.h"
+#include "ch_d04i_policy.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -36,6 +37,12 @@ static bool stopped, initial_ready;
 static bool monitoring;
 static bool bit_candidate, timeout_probe, probe_timed_out;
 static unsigned heartbeat_count;
+/* CH12 only. Legacy selections stay operational-only. */
+static bool d04i_scope, d04i_nmt_attempted;
+static uint8_t d04i_state=0x05U;
+static uint16_t d04i_exception;
+static unsigned d04i_probe_read,d04i_probe_abort,d04i_probe_silent;
+static const char *d04i_nmt_result="UNSENT";
 void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
 
 static bool stop(const char *why) {
@@ -95,11 +102,16 @@ static void frame_log(const char *tag, uint32_t id, uint8_t len, const uint8_t *
 static bool is_sdo(uint32_t id) { return id>=0x580U && id<=0x5ffU; }
 static bool other(const Rx *r) {
     if(r->id==0x700U+address) {
-        if(r->len!=1 || r->data[0]!=0x05U) {
+        if(r->len!=1 || r->data[0]!=(d04i_scope?d04i_state:0x05U)) {
             frame_log("UNEXPECTED_HEARTBEAT",r->id,r->len,r->data,r->us);
             return stop("HEARTBEAT_NOT_OPERATIONAL");
         }
+        if(d04i_scope && last_hb && (r->us<=last_hb || r->us-last_hb>300000LL)) return stop("CH12_HEARTBEAT_GAP");
         last_hb=r->us; ++heartbeat_count;
+    }
+    if(d04i_scope && r->id!=0x700U+address){
+        bool pdo=r->id==0x186U||r->id==0x286U||r->id==0x386U||r->id==0x486U;
+        if(!pdo||d04i_state==0x7FU){frame_log("CH12_UNEXPECTED",r->id,r->len,r->data,r->us);return stop("CH12_UNEXPECTED_TRAFFIC");}
     }
     if(r->id==0x80U+address) {
         frame_log("EMCY",r->id,r->len,r->data,r->us);
@@ -115,7 +127,7 @@ static bool check_idle(void) {
         print_health("IDLE_FAULT",h); return stop("UNEXPECTED_IDLE_TRANSPORT_EVENT");
     }
     baseline=h;
-    if(!monitoring && last_hb && now()-last_hb>HB_MAX_US) return stop("HEARTBEAT_STALE");
+    if(!monitoring && last_hb && now()-last_hb>(d04i_scope?300000LL:HB_MAX_US)) return stop("HEARTBEAT_STALE");
     return true;
 }
 bool ch_poll_idle(void) {
@@ -179,7 +191,7 @@ static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,in
             return stop("INVALID_ABORT_OR_LATE_SDO");
         uint32_t v=(uint32_t)r.data[4]|((uint32_t)r.data[5]<<8)|((uint32_t)r.data[6]<<16)|((uint32_t)r.data[7]<<24);
         if(r.data[0]==0x80U) {
-            if(!optional || (v!=0x06020000U && v!=0x06090011U)) return stop("SDO_ABORT");
+            if(!(d04i_exception==index && sub==0U && v!=0U) && (!optional || (v!=0x06020000U && v!=0x06090011U))) return stop("SDO_ABORT");
             reply->abort=v; reply->width=0; return true;
         }
         uint8_t w=0;
@@ -192,7 +204,7 @@ static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,in
         if(index==0x2615U && v!=address) return stop("NODE_MISMATCH");
         reply->value=v;reply->width=w;return true;
     }
-    if(timeout_probe && index==0x1018U && sub==5U && !stopped) {
+    if(!stopped && ((timeout_probe && index==0x1018U && sub==5U)||(d04i_exception && index==d04i_exception && sub==0U))) {
         probe_timed_out=true; return true;
     }
     return stop("SDO_RESPONSE_TIMEOUT");
@@ -200,8 +212,10 @@ static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,in
 bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *reply,unsigned budget) {
     if(!initial_ready || stopped || !reply || !allowed(index,sub) || width>4 || monitoring)
         return stop("READ_NOT_ALLOWED");
+    const bool one_shot_probe=timeout_probe||d04i_exception!=0U;
+    if(d04i_exception && (!d04i_scope||d04i_state!=0x7FU||index!=d04i_exception||sub!=0U)) return stop("CH12_PROBE_SCOPE");
     if(!quiet_until(not_before)) return false;
-    if(!last_hb || now()-last_hb>HB_MAX_US) return stop("NO_FRESH_HEARTBEAT");
+    if(!last_hb || now()-last_hb>(d04i_scope?300000LL:HB_MAX_US)) return stop("NO_FRESH_HEARTBEAT");
     *reply=(ChReply){0};
     ++logical;
     bool bit_retried=false;
@@ -241,13 +255,18 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
             if(!ch_no_new_error(before,after) || uxQueueMessagesWaiting(errq) ||
                uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
             baseline=after;
-            int64_t end=d.us+(timeout_probe?250000LL:RESPONSE_US);
-            if(timeout_probe && end>=deadline) return stop("PROBE_WINDOW_DEADLINE");
+            int64_t end=d.us+(one_shot_probe?250000LL:RESPONSE_US);
+            if(one_shot_probe && end>=deadline) return stop("PROBE_WINDOW_DEADLINE");
             if(end>deadline) end=deadline;
             if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
             if(!quiet_until(end)) return false;
             if(now()>=deadline) return stop("LOGICAL_DEADLINE");
+            if(d04i_exception) {
+                if(last_hb<sent || last_hb>=end) return stop("CH12_PROBE_NO_HEARTBEAT");
+                not_before=begin+INTERVAL_US;
+                return true;
+            }
             if(timeout_probe) {
                 if(!probe_timed_out) return stop("PROBE_UNEXPECTED_REPLY");
                 if(last_hb<sent || last_hb>=end) return stop("PROBE_NO_HEARTBEAT_IN_WINDOW");
@@ -267,7 +286,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
         Err e={0};
         bool one=xQueueReceive(errq,&e,0)==pdTRUE && !uxQueueMessagesWaiting(errq);
         if(one) printf("CH_ERROR,%u,%u,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",logical,attempt,e.flags,e.us);
-        if(!one || e.us<sent || e.us>d.us || timeout_probe || (e.flags!=CH_ACK_FLAG && (!bit_candidate || e.flags!=CH_BIT_FLAG))) {
+        if(!one || e.us<sent || e.us>d.us || one_shot_probe || (e.flags!=CH_ACK_FLAG && (!bit_candidate || e.flags!=CH_BIT_FLAG))) {
             ++stats.other_failures; return stop("NON_ACK_OR_AMBIGUOUS_ERROR");
         }
         if(e.flags==CH_BIT_FLAG) {
@@ -336,4 +355,117 @@ void ch_summary(void) {
     printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,optional_aborts=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
            logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.optional_aborts,stats.first_attempt_reads,
            stats.recovered_reads,stats.ack_errors,stats.other_failures,stats.max_transaction_us,reason);
+}
+
+/* CH12: fixed D04I sequence. No generic state-changing API, no NMT retries. */
+static bool d04i_observe_window(uint8_t state) {
+    if(d04i_state!=state)return stop("CH12_STATE_GUARD");
+    unsigned before=heartbeat_count;
+    int64_t start=now();
+    if(!ch_wait_ms(3500))return false;
+    printf("CH12_OBS,state=0x%02X,hb=%u,elapsed_us=%" PRId64 "\n",(unsigned)state,heartbeat_count-before,now()-start);
+    if(heartbeat_count-before<3U || !last_hb || now()-last_hb>300000LL)
+        return stop("CH12_NO_FRESH_HEARTBEAT");
+    return true;
+}
+static bool d04i_eq(uint16_t i,uint8_t s,uint8_t w,uint32_t expected) {
+    ChReply p={0};
+    if(!ch_upload(i,s,w,false,&p,5))return false;
+    if(p.width!=w||p.abort||p.value!=expected) {
+        printf("CH12_MISMATCH,0x%04X,%u,expected=0x%08" PRIX32 ",actual=0x%08" PRIX32 "\n",(unsigned)i,(unsigned)s,expected,p.value);
+        return stop("CH12_BASELINE_MISMATCH");
+    }
+    return true;
+}
+static bool d04i_baseline(void) {
+    return d04i_eq(0x2615,0,2,6)&&d04i_eq(0x6040,0,2,2)&&
+           d04i_eq(0x6041,0,2,0x0414)&&d04i_eq(0x260E,0,2,0)&&
+           d04i_eq(0x6060,0,1,1)&&d04i_eq(0x1017,0,2,100)&&d04i_eq(0x1403,2,1,1);
+}
+static bool d04i_preop_once(void) {
+    if(stopped||!d04i_scope||d04i_state!=0x05U||d04i_nmt_attempted||
+       !quiet_until(not_before)||!last_hb||now()-last_hb>300000LL)
+        return stop("CH12_NMT_PRECHECK");
+    ChHealth before=baseline,after={0};
+    d04i_nmt_attempted=true;
+    memset(bytes,0,sizeof bytes);bytes[0]=0x80;bytes[1]=6;
+    memset(&tx,0,sizeof tx);tx.header.id=0;tx.header.dlc=2;tx.buffer=bytes;tx.buffer_len=2;
+    int64_t sent=now();esp_err_t rc=twai_node_transmit(dev,&tx,0);
+    frame_log("CH12_NMT_TX",0,2,bytes,sent);
+    Done d={0};bool received=false;
+    if(rc==ESP_OK){
+        while(now()<sent+TX_WAIT_US){
+            if(xQueueReceive(doneq,&d,0)==pdTRUE){received=true;break;}
+            vTaskDelay(1);
+        }
+    }
+    bool got_health=health(&after);
+    bool confirmed=rc==ESP_OK&&received&&d.ok&&d.match&&d.us>=sent&&d.us<sent+TX_WAIT_US;
+    bool clean=got_health&&ch_no_new_error(before,after)&&!uxQueueMessagesWaiting(doneq)&&!uxQueueMessagesWaiting(errq);
+    printf("CH12_NMT,submit=%s,callback=%u,ok=%u,match=%u,us=%" PRId64 ",clean=%u\n",esp_err_to_name(rc),(unsigned)received,(unsigned)d.ok,(unsigned)d.match,d.us,(unsigned)clean);
+    if(got_health)print_health("CH12_NMT_AFTER",after);
+    if(!confirmed||!clean){++stats.other_failures;d04i_nmt_result="UNCONFIRMED";stop("CH12_NMT_UNCONFIRMED_NO_REPLAY");}
+    else {d04i_nmt_result="TX_CONFIRMED";baseline=after;}
+    /* On any ambiguity, stopped is already latched. Observe only new frames.
+       No application TX occurs in this bounded raw observer. */
+    int64_t start=confirmed&&clean?d.us:now(),end=start+3500000LL;
+    ChD04iObservation o={0};
+    do{
+        Rx r;
+        while(now()<end && xQueueReceive(rxq,&r,0)==pdTRUE){
+            if(r.us<start){
+                if(confirmed&&clean && (is_sdo(r.id)||r.id==0x86U||r.id==0x77fU))++o.unexpected;
+                continue;
+            }
+            if(r.us>=end){++o.unexpected;continue;}
+            ch_d04i_observe_frame(&o,r.id,r.len,r.data[0],r.us);
+        }
+        if(now()<end)vTaskDelay(1);
+    }while(now()<end);
+    ChHealth final={0};
+    bool post_health=health(&final)&&confirmed&&clean&&ch_no_new_error(baseline,final)&&
+        !uxQueueMessagesWaiting(doneq)&&!uxQueueMessagesWaiting(errq);
+    printf("CH12_NMT_OBS,hb05=%u,hb7f=%u,hb04=%u,hb00=%u,hb_other=%u,pdo=%u,unexpected=%u,gap=%u,post_health=%u\n",o.hb05,o.hb7f,o.hb04,o.hb00,o.hb_other,o.pdo,o.unexpected,(unsigned)o.gap,(unsigned)post_health);
+    if(!confirmed||!clean)return false;
+    if(!post_health){++stats.other_failures;return stop("CH12_POST_NMT_TRANSPORT");}
+    if(!ch_d04i_can_continue(confirmed,post_health,o,start,end))return stop("CH12_PREOP_UNVERIFIED");
+    baseline=final;d04i_state=0x7FU;last_hb=o.last7f;heartbeat_count+=o.hb7f;
+    d04i_nmt_result="PREOP_VERIFIED";
+    return ch_poll_idle();
+}
+static bool d04i_probe(uint16_t i) {
+    if(stopped||d04i_state!=0x7FU||(i!=0x6061U&&i!=0x2620U))return stop("CH12_PROBE_GUARD");
+    ChReply p={0};unsigned hb=heartbeat_count;
+    d04i_exception=i;probe_timed_out=false;
+    bool ok=ch_upload(i,0,0,false,&p,0);
+    d04i_exception=0;
+    if(!ok||heartbeat_count==hb)return stop("CH12_PROBE_INCOMPLETE");
+    if(probe_timed_out){
+        ++d04i_probe_silent;++stats.expected_timeouts;
+        printf("CH12_PROBE,0x%04X,TIMEOUT_250MS\n",(unsigned)i);
+        hb=heartbeat_count;
+        if(!quiet_until(now()+250000LL)||heartbeat_count==hb)return stop("CH12_PROBE_QUARANTINE");
+    }else if(p.abort){
+        ++d04i_probe_abort;
+        printf("CH12_PROBE,0x%04X,ABORT,0x%08" PRIX32 "\n",(unsigned)i,p.abort);
+    }else if(p.width){
+        ++d04i_probe_read;
+        printf("CH12_PROBE,0x%04X,READ,width=%u,value=0x%08" PRIX32 "\n",(unsigned)i,(unsigned)p.width,p.value);
+    }else return stop("CH12_PROBE_NO_VERDICT");
+    return true;
+}
+bool ch_d04i(char selection) {
+    if(!initial_ready||stopped||(selection!='i'&&selection!='j'))return stop("CH12_ENTRY");
+    d04i_scope=true;d04i_state=selection=='i'?0x05U:0x7FU;
+    unsigned expected=selection=='i'?23U:16U;
+    bool ok=d04i_observe_window(d04i_state);
+    if(ok&&selection=='i')ok=d04i_baseline()&&d04i_preop_once();
+    if(ok)ok=d04i_baseline();
+    if(ok)ok=d04i_probe(0x6061)&&d04i_eq(0x6041,0,2,0x0414)&&d04i_observe_window(0x7FU);
+    if(ok)ok=d04i_probe(0x2620)&&d04i_eq(0x6041,0,2,0x0414)&&d04i_observe_window(0x7FU)&&d04i_baseline();
+    if(ok)ok=ch_poll_idle();
+    ok=ok&&stats.valid_reads==expected&&d04i_probe_read+d04i_probe_abort+d04i_probe_silent==2U;
+    printf("CH12_RESULT,entry=%s,acquisition=%s,known=%u,expected=%u,probe_read=%u,probe_abort=%u,probe_silent=%u,nmt=%s,nmt_attempted=%u,motion=BLOCKED\n",
+       selection=='i'?"FULL":"PREOP_ONLY",ok?"COMPLETE":"INCOMPLETE",stats.valid_reads,expected,d04i_probe_read,d04i_probe_abort,d04i_probe_silent,d04i_nmt_result,(unsigned)d04i_nmt_attempted);
+    return ok;
 }

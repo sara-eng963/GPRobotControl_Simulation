@@ -44,8 +44,9 @@ void app_main(void){
     puts("b CH07 (20 reads, bit candidate)  t CH08 (timeout isolation)");
     puts("d CH09 (222 reads, bit candidate)  s/v CH10 (snapshot/feedback, bit candidate)");
     puts("p CH11-P (D03 read-only preflight, ACK-only)");
+    puts("i CH12 (D04I full, one PRE-OP attempt)  j CH12-P (already PRE-OP, read-only)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvp",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpij",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -56,13 +57,15 @@ void app_main(void){
            !number("Same approved feedback timeout as original D04 (ms):",1,600000,&fb)||
            !number("Same observation duration as original D04 (s):",1,3600,&duration))return;
     }
+    if(test=='i'||test=='j')puts("CH12: independently verify rated terminal supply, secure unloaded fixture, brake, torque inhibition, independent stop and exclusion zone. i permits one PRE-OP attempt; j is read-only and requires reviewed PRE-OP evidence. No automatic replay.");
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
     if(test=='b'||test=='d'||test=='s'||test=='v') ch_enable_bit_candidate();
     if(!ch_init(6)){ch_summary();return;}
-    bool ok=ch_wait_ms(1500);
-    if(ok){
+    bool ok;
+    if(test=='i'||test=='j')ok=ch_d04i(test);
+    else if((ok=ch_wait_ms(1500))){
         if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
         else if(test=='t')ok=ch_d03('t');
         else if(test=='s'||test=='v')ok=ch_d03(test=='s'?'4':'7');
