@@ -60,10 +60,12 @@ typedef void (*CanBackendCloseFunction)(
 
 /* Optional real-time cycle contract. All timestamps use one monotonic
  * microsecond clock. send_confirmed reports the actual successful TX
- * completion of this exact frame, not FIFO acceptance. It must respect the
- * absolute deadline and contain/cancel pending TX on failure; uncertain
- * completion is an error. receive_until returns a frame with its actual
- * receive timestamp (not dequeue time), WOULD_BLOCK at the deadline/no
+ * completion of this exact frame, not FIFO acceptance. tx_done_us is the
+ * actual completion time or a conservative upper bound from observation.
+ * It must respect the absolute deadline and request containment/cancellation
+ * of pending TX on failure; uncertain completion is an error. receive_until
+ * returns a frame with its hardware receive timestamp or conservative lower
+ * bound in the same clock domain (not dequeue time), WOULD_BLOCK at deadline/no
  * available frame, or ERROR. deadline == now requests nonblocking receive.
  * Backends must report transport faults and cannot synthesize completion. */
 typedef struct

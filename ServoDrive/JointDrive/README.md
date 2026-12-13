@@ -117,6 +117,25 @@ remain deployment prerequisites. A failed SYNC completion can be ambiguous
 on real hardware and must not be reported as proof that no drive moved.
 Six-axis timing and the actual STM32 completion implementation remain open.
 
+### FDCAN completion candidate (P07)
+
+The board adapter now supports marker-matched HAL TX-event confirmation,
+bounded deadline polling, best-effort cancellation/stop on uncertain TX,
+sticky local transport fault and hardware RX SOF timestamp correlation
+with a qualified external monotonic clock. HAL TX event timestamps are
+SOF, so successful event observation supplies a conservative completion
+upper bound; the RX timestamp is a conservative lower bound. A reply
+that is too fast to establish this ordering is rejected. The 10 ms FIFO
+empty-observation window prevents ambiguous 16-bit wrap under the stated
+clock qualification. No hardware timing guarantee is inferred.
+
+The current generated CM7 configuration has TxEventsNbr=0 and the
+production board provider is absent. The adapter remains unbound in the
+actual production composition. CubeMX must allocate TX events and the
+real board must establish 1 Mbit/s and bound clock-correlation error
+before attaching the candidate. No generated configuration or board
+authorization is silently changed. HAL mocks are not physical evidence.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t FrameFormat, Mode, TxFifoQueueMode;
     uint32_t TxFifoQueueElmtsNbr, RxFifo0ElmtsNbr;
     uint32_t TxElmtSize, RxFifo0ElmtSize;
+    uint32_t TxEventsNbr, TxBuffersNbr, AutoRetransmission;
 } FDCAN_InitTypeDef;
 typedef struct {
     FDCAN_InitTypeDef Init;
@@ -33,9 +34,13 @@ typedef struct {
 } FDCAN_TxHeaderTypeDef;
 typedef struct {
     uint32_t Identifier, IdType, RxFrameType, DataLength, ErrorStateIndicator;
-    uint32_t BitRateSwitch, FDFormat;
+    uint32_t BitRateSwitch, FDFormat, RxTimestamp;
 } FDCAN_RxHeaderTypeDef;
-typedef struct { uint32_t BusOff; } FDCAN_ProtocolStatusTypeDef;
+typedef struct {
+    uint32_t Identifier, IdType, TxFrameType, DataLength, ErrorStateIndicator;
+    uint32_t BitRateSwitch, FDFormat, TxTimestamp, MessageMarker, EventType;
+} FDCAN_TxEventFifoTypeDef;
+typedef struct { uint32_t BusOff, ErrorPassive; } FDCAN_ProtocolStatusTypeDef;
 
 #define FDCAN_FRAME_CLASSIC 0x10U
 #define FDCAN_MODE_NORMAL 0x11U
@@ -51,6 +56,24 @@ typedef struct { uint32_t BusOff; } FDCAN_ProtocolStatusTypeDef;
 #define FDCAN_ACCEPT_IN_RX_FIFO0 0x1BU
 #define FDCAN_REJECT 0x1CU
 #define FDCAN_REJECT_REMOTE 0x1DU
+#define DISABLE 0U
+#define FDCAN_TIMESTAMP_PRESC_1 0U
+#define FDCAN_TIMESTAMP_INTERNAL 1U
+#define FDCAN_STORE_TX_EVENTS 0x20U
+#define FDCAN_TX_EVENT 0x40U
+#define FDCAN_FLAG_TX_EVT_FIFO_NEW_DATA 1U
+#define FDCAN_FLAG_TX_EVT_FIFO_ELT_LOST 2U
+#define FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST 4U
+uint32_t mock_flag(uint32_t flag);
+void mock_clear_flag(uint32_t flag);
+#define __HAL_FDCAN_GET_FLAG(h,f) mock_flag(f)
+#define __HAL_FDCAN_CLEAR_FLAG(h,f) mock_clear_flag(f)
+HAL_StatusTypeDef HAL_FDCAN_ConfigTimestampCounter(FDCAN_HandleTypeDef *,uint32_t);
+HAL_StatusTypeDef HAL_FDCAN_EnableTimestampCounter(FDCAN_HandleTypeDef *,uint32_t);
+HAL_StatusTypeDef HAL_FDCAN_GetTxEvent(FDCAN_HandleTypeDef *, FDCAN_TxEventFifoTypeDef *);
+uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *);
+HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *,uint32_t);
+uint16_t HAL_FDCAN_GetTimestampCounter(const FDCAN_HandleTypeDef *);
 #define FDCAN_DLC_BYTES_0 0U
 #define FDCAN_DLC_BYTES_1 1U
 #define FDCAN_DLC_BYTES_2 2U
@@ -88,6 +111,31 @@ static int started, stopped, global_filter_calls, tx_calls;
 static FDCAN_TxHeaderTypeDef last_tx;
 static FDCAN_RxHeaderTypeDef next_rx;
 static uint8_t rx_data[64];
+static uint32_t flags, aborts, event_case;
+static uint64_t tick_us;
+static bool frozen_clock;
+static uint64_t clock_now(void *unused)
+{ (void)unused; if(!frozen_clock) ++tick_us; return tick_us; }
+uint32_t mock_flag(uint32_t flag) { return flags & flag; }
+void mock_clear_flag(uint32_t flag) { flags &= ~flag; }
+HAL_StatusTypeDef HAL_FDCAN_ConfigTimestampCounter(FDCAN_HandleTypeDef *h,uint32_t p)
+{ assert(h->State==HAL_FDCAN_STATE_READY && p==FDCAN_TIMESTAMP_PRESC_1); return HAL_OK; }
+HAL_StatusTypeDef HAL_FDCAN_EnableTimestampCounter(FDCAN_HandleTypeDef *h,uint32_t p)
+{ assert(h->State==HAL_FDCAN_STATE_READY && p==FDCAN_TIMESTAMP_INTERNAL); return HAL_OK; }
+uint16_t HAL_FDCAN_GetTimestampCounter(const FDCAN_HandleTypeDef *h)
+{ (void)h; return (uint16_t)tick_us; }
+uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *h)
+{ (void)h; return 4U; }
+HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *h,uint32_t m)
+{ (void)h; assert(m==4U); ++aborts; return HAL_OK; }
+HAL_StatusTypeDef HAL_FDCAN_GetTxEvent(FDCAN_HandleTypeDef *h,FDCAN_TxEventFifoTypeDef *e)
+{ (void)h; *e=(FDCAN_TxEventFifoTypeDef){.Identifier=last_tx.Identifier,
+    .IdType=last_tx.IdType,.TxFrameType=last_tx.TxFrameType,.DataLength=last_tx.DataLength,
+    .FDFormat=last_tx.FDFormat,.BitRateSwitch=last_tx.BitRateSwitch,
+    .MessageMarker=last_tx.MessageMarker,.EventType=FDCAN_TX_EVENT};
+  if(event_case==2U) ++e->MessageMarker;
+  if(event_case==3U) e->EventType=0x80U;
+  return HAL_OK; }
 
 HAL_FDCAN_StateTypeDef HAL_FDCAN_GetState(const FDCAN_HandleTypeDef *h)
 { return h->State; }
@@ -117,6 +165,8 @@ HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(
     assert(d != NULL);
     last_tx = *t;
     tx_calls++;
+    if(t->TxEventFifoControl==FDCAN_STORE_TX_EVENTS && event_case!=1U)
+        flags |= FDCAN_FLAG_TX_EVT_FIFO_NEW_DATA;
     return HAL_OK;
 }
 uint32_t HAL_FDCAN_GetRxFifoFillLevel(const FDCAN_HandleTypeDef *h, uint32_t fifo)
@@ -191,6 +241,46 @@ int main(void)
     assert(stopped==1 && !state.started);
     assert(can_backend_send(&bus,&f)==CAN_BACKEND_ERROR);
 
+    assert(bus.confirmed_cycle_required && bus.confirmed_cycle==NULL);
+    assert(!fdcan_classic_backend_bind_confirmed(&state,&bus,clock_now,NULL,2U));
+    for(unsigned trial=0;trial<=5U;++trial){
+        h.State=HAL_FDCAN_STATE_READY; h.Init.TxEventsNbr=4U;
+        flags=0U; free_slots=16U; available_rx=0U; tick_us=65520U;
+        frozen_clock=false; event_case=trial<=3U?trial:0U;
+        assert(fdcan_classic_backend_open(&state,&bus,&h));
+        assert(fdcan_classic_backend_bind_confirmed(&state,&bus,clock_now,NULL,2U));
+        const CanBackendConfirmedCycle *ops=bus.confirmed_cycle;
+        CanFrame target={.id=0x501U,.dlc=4U};
+        uint64_t done=0U, deadline=tick_us+100U;
+        const unsigned old_aborts=aborts;
+        if(trial==4U){frozen_clock=true;event_case=1U;}
+        if(trial==5U) flags=FDCAN_FLAG_TX_EVT_FIFO_ELT_LOST;
+        const CanBackendResult result=ops->send_confirmed(&state,&target,deadline,&done);
+        if(trial==0U){
+            assert(result==CAN_BACKEND_OK && done<deadline);
+            assert(last_tx.TxEventFifoControl==FDCAN_STORE_TX_EVENTS);
+            uint64_t received=0U;
+            tick_us=65550U; /* raw 16-bit counter has wrapped */
+            next_rx=(FDCAN_RxHeaderTypeDef){.Identifier=0x481U,.IdType=FDCAN_STANDARD_ID,
+                .RxFrameType=FDCAN_DATA_FRAME,.FDFormat=FDCAN_CLASSIC_CAN,
+                .DataLength=6U,.RxTimestamp=65545U%65536U};
+            available_rx=1U;
+            assert(ops->receive_until(&state,&f,65600U,&received)==CAN_BACKEND_OK);
+            assert(received<=65545U && received>done && f.id==0x481U);
+            tick_us+=20000U;
+            assert(ops->receive_until(&state,&f,tick_us+100U,&received)==CAN_BACKEND_ERROR);
+            assert(state.transport_fault);
+        }else{
+            assert(result==CAN_BACKEND_ERROR && done==0U);
+            if(trial!=5U){
+                assert(state.transport_fault && aborts==old_aborts+1U);
+                assert(can_backend_send(&bus,&target)==CAN_BACKEND_ERROR);
+            }
+        }
+        frozen_clock=false;
+        can_backend_close(&bus);
+    }
+    puts("PASS: HAL1 confirmed TX events, timeout, marker, abort, stopped clock and RX timestamp wrap tests");
     puts("PASS: HAL1 Classic CAN backend mock frame and failure-path tests");
     return 0;
 }
