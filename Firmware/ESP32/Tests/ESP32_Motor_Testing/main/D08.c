@@ -768,7 +768,9 @@ static uint64_t w_cont_steady_n;
 static int64_t w_cont_steady_sum;
 static int32_t w_cont_steady_min=INT32_MAX,w_cont_steady_max=INT32_MIN;
 static bool k_stress,k_arb,g_fault,g_passive,g_silent,a_position_readonly;
-static bool position_pdo_probe;
+static bool position_pdo_probe,ap_heartbeat_authorized;
+static unsigned ap_idle_checks;
+static uint32_t ap_target;
 static unsigned position_pdo2_rx;
 static bool r_disable_authorized,r_disable_attempted;
 #if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
@@ -983,7 +985,7 @@ static bool u_fresh(void){
     return (u_hb_last&&now()-u_hb_last<=u_fresh_limit)||fail("U_HB_STALE");
 }
 static bool u_service(int64_t deadline){
-    if(a_position_readonly&&u_hb_due)return fail("A_HEARTBEAT_FORBIDDEN");
+    if(a_position_readonly&&u_hb_due&&!(position_pdo_probe&&ap_heartbeat_authorized))return fail("A_HEARTBEAT_FORBIDDEN");
     if(g_silent&&u_hb_due)return fail("G_SILENT_HEARTBEAT_FORBIDDEN");
     if(!u_hb_due||now()<u_hb_due)return true;
     int64_t end=u_hb_due+2000LL;if(deadline<end)end=deadline;
@@ -1883,7 +1885,7 @@ static void a_position_test(void){
 
 /* D08-AP: disabled, independently torque-inhibited register-level
  * RPDO1/RPDO2 acceptance. Manual sections 8.2 and 10.1. No position
- * enable/trigger, SYNC, NMT, SDO downloads, or controller heartbeat.
+ * enable/trigger, SYNC, NMT or SDO downloads. Heartbeat only after full disabled entry gate.
  * Separate from D08-A, whose application TX remains SDO uploads only. */
 static bool ap_state(uint32_t target,uint32_t profile){
     uint32_t sw=0,pos=0,vel=0;
@@ -1904,8 +1906,14 @@ static bool ap_run(void){
        voltage*10U<324U*327U||voltage*10U>396U*327U||
        !u_eq(0x6083,0,4,100U)||!u_eq(0x261C,0,2,0U)||
        !w_stationary_sample(&raw,&vel)||raw_diff(raw,u_neutral)>8||
-       !ap_state(original,1500U)||original==raw)
+       !ap_state(original,1500U)||original==raw||
+       !u_eq(0x1016,0,1,1U)||!u_eq(0x1016,1,4,0x007F07D0U)||
+       !u_drain()||!u_fresh()||!u_clean()||u_cold_state!=5U)
         return fail("AP_BASELINE");
+    /* No recovery from 04 or an enabled state. Heartbeat permitted only
+     * after the full disabled, operational, alarm-free entry gate. */
+    ap_heartbeat_authorized=true;u_hb_due=now();
+    if(!u_service(now()+2000LL)||!ap_state(original,1500U))return fail("AP_HB_ENTRY");
     /* Fresh actual position only; controlword stays 0002, mode stays 1.
      * Never send a non-neutral target or an execution bit. */
     CanFrame one={.id=0x200U+NODE,.dlc=7U,
@@ -1928,19 +1936,40 @@ static bool ap_run(void){
     if(!ap_state(raw,100U))return fail("AP_RPDO2_READBACK");
     printf("D08_AP_RPDO2,PASS_REGISTER_ONLY,id=%03X,dlc=8,target=%08" PRIX32 ",profile=100\n",
         (unsigned)two.id,raw);
+    ap_target=raw;
     return u_wait(now()+200000LL)&&ap_state(raw,100U);
+}
+/* Keep the same disabled session alive through repeated idle status
+ * checks. Automatic, bounded, no additional PDOs or target writes.
+ * No heartbeat restoration after a fault, no enable path. */
+static bool ap_idle(void){
+    int64_t start=now();
+    for(unsigned i=1;i<=20U;++i){
+        if(!u_wait(start+(int64_t)i*1000000LL)||
+           !ap_state(ap_target,100U))return fail("AP_IDLE_STATE");
+        ++ap_idle_checks;
+    }
+    return u_clean()&&u_fresh();
 }
 static void ap_test(void){
     a_position_readonly=true;position_pdo_probe=true;
     if(!d2d_bus_init()){printf("D08_AP_END,FAIL,reason=INIT\n");return;}
-    bool ok=u_clean()&&ap_run();
+    bool ok=u_clean()&&ap_run()&&ap_idle();
+    u_hb_due=0;ap_heartbeat_authorized=false;
     bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops||
-       u_rpdo!=2U||u_config||u_hb_tx||u_sync)ok=false;
+       u_rpdo!=2U||u_config||!u_hb_tx||u_hb_gap>102000LL||u_sync||
+       ap_idle_checks!=20U)ok=false;
+    printf("D08_AP_IDLE,checks=%u,expected=20,hb_tx=%u,hb_max_gap_us=%" PRId64 "\n",
+        ap_idle_checks,u_hb_tx,u_hb_gap);
     printf("D08_AP_END,%s,rpdo=%u,tpdo2_observed=%u,sdo_writes=%u,hb_tx=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
         ok?"PASS_REGISTER_ONLY":"STOPPED",u_rpdo,position_pdo2_rx,u_config,u_hb_tx,u_sync,
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
-    printf("Switch off motor power safely. No enable or movement authorized; cache/profile may have changed. No automatic restore or restart.\n");
+    printf("D08_AP_RX,state=%02X,hb_rx=%u,bad_id=%03X,bad_dlc=%u,data=",
+        (unsigned)u_cold_state,u_hb_count,(unsigned)bad_id,(unsigned)bad_dlc);
+    for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",bad_data[i]);
+    putchar('\n');
+    printf("Session finished: heartbeat stopped. Switch off motor power safely. No enable or movement authorized; cache/profile may have changed. No automatic restore or restart.\n");
 }
 
 /* D08-Z: sustained paired feedback uploads, no actuation-capable
@@ -2492,7 +2521,7 @@ void app_main(void){
     }
     if(c=='A'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_AP_BLOCKED_JOINT\n");return;}
-        printf("D08-AP: RPDO1/RPDO2 REGISTER ACCEPTANCE ONLY. Independently verified continuous physical torque inhibition while CAN remains alive is mandatory; cutoff alone is not inhibition. Secured unloaded fixture, rated supply, independent cutoff, sole controller, cold disabled mode1. Exactly two PDOs: CW0002/fresh neutral cache, then same neutral cache with lower profile speed. No enable or trigger, NMT, HB or SYNC. Enter A only if every prerequisite is verified; otherwise cancel.\n");
+        printf("D08-AP: RPDO1/RPDO2 REGISTER ACCEPTANCE ONLY. Independently verified continuous physical torque inhibition while CAN remains alive is mandatory; cutoff alone is not inhibition. Secured unloaded fixture, rated supply, independent cutoff, sole controller, verified disabled operational mode1. Exactly two PDOs: CW0002/fresh neutral cache, then same neutral cache with lower profile speed. After full entry checks, maintain 100ms controller heartbeat through both PDO checks and 20 seconds of disabled supervision. No enable or trigger, NMT, SDO writes or SYNC. No power cycle between stages. No recovery from faults. Enter A only if every prerequisite is verified; otherwise cancel.\n");
         fflush(stdout);unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
         if(count==1U&&first=='A')ap_test();else printf("D08_AP_CANCELLED\n");
