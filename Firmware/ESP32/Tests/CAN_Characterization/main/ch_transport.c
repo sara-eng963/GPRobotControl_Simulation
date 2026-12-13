@@ -1,0 +1,257 @@
+#include "ch_transport.h"
+#include "retry_policy.h"
+#include <stdio.h>
+#include <string.h>
+#include <inttypes.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+#include "esp_timer.h"
+#include "esp_err.h"
+
+#define RESPONSE_US 50000LL
+#define GUARD_US 70000LL
+#define LOGICAL_US 400000LL
+#define TX_WAIT_US 100000LL
+#define INTERVAL_US 100000LL
+#define HB_MAX_US 1500000LL
+
+typedef struct { uint32_t id; uint8_t len, data[8]; int64_t us; } Rx;
+typedef struct { bool ok, match; int64_t us; } Done;
+typedef struct { uint32_t flags; int64_t us; } Err;
+
+static twai_node_handle_t dev;
+static QueueHandle_t rxq, doneq, errq;
+static volatile uint32_t rx_drops, tx_drops, err_drops, events;
+static twai_frame_t tx;
+static uint8_t bytes[8];
+static unsigned address, logical;
+static ChStats stats;
+static ChHealth baseline;
+static int64_t last_hb, not_before;
+static const char *reason = "NONE";
+static bool stopped, initial_ready;
+
+static bool stop(const char *why) {
+    if (!stopped) { reason = why; stopped = true; printf("CH_STOP,%s\n", why); }
+    return false;
+}
+static int64_t now(void) { return esp_timer_get_time(); }
+
+static bool on_rx(twai_node_handle_t h, const twai_rx_done_event_data_t *e, void *ctx) {
+    (void)e; (void)ctx;
+    Rx r = {0};
+    twai_frame_t f = {.buffer=r.data,.buffer_len=sizeof r.data};
+    BaseType_t wake = pdFALSE;
+    if (twai_node_receive_from_isr(h,&f) != ESP_OK) { ++rx_drops; return false; }
+    if (f.header.ide || f.header.rtr || f.header.fdf || f.header.dlc>8) {
+        ++rx_drops; return false;
+    }
+    r.id=f.header.id; r.len=f.header.dlc; r.us=now();
+    if (xQueueSendFromISR(rxq,&r,&wake)!=pdTRUE) ++rx_drops;
+    return wake==pdTRUE;
+}
+static bool on_done(twai_node_handle_t h, const twai_tx_done_event_data_t *e, void *ctx) {
+    (void)h; (void)ctx;
+    Done d={.ok=e->is_tx_success,.match=e->done_tx_frame==&tx,.us=now()};
+    BaseType_t wake=pdFALSE;
+    if(xQueueSendFromISR(doneq,&d,&wake)!=pdTRUE) ++tx_drops;
+    return wake==pdTRUE;
+}
+static bool on_err(twai_node_handle_t h, const twai_error_event_data_t *e, void *ctx) {
+    (void)h; (void)ctx;
+    Err v={.flags=e->err_flags.val,.us=now()};
+    BaseType_t wake=pdFALSE;
+    ++events;
+    if(xQueueSendFromISR(errq,&v,&wake)!=pdTRUE) ++err_drops;
+    return wake==pdTRUE;
+}
+static bool health(ChHealth *v) {
+    twai_node_status_t s={0}; twai_node_record_t r={0};
+    if(twai_node_get_info(dev,&s,&r)!=ESP_OK) return stop("GET_INFO");
+    *v=(ChHealth){.state=(uint32_t)s.state,.tec=s.tx_error_count,
+        .rec=s.rx_error_count,.bus_errors=r.bus_err_num,.events=events,
+        .rx_drops=rx_drops,.tx_drops=tx_drops,.error_drops=err_drops,
+        .tx_free=s.tx_queue_remaining};
+    return true;
+}
+static void print_health(const char *tag, ChHealth h) {
+    printf("CH_HEALTH,%s,state=%" PRIu32 ",tec=%" PRIu32 ",rec=%" PRIu32
+           ",bus=%" PRIu32 ",events=%" PRIu32 ",rx_drop=%" PRIu32
+           ",callback_drop=%" PRIu32 ",error_drop=%" PRIu32 ",tx_free=%" PRIu32 "\n",
+           tag,h.state,h.tec,h.rec,h.bus_errors,h.events,h.rx_drops,h.tx_drops,h.error_drops,h.tx_free);
+}
+static void frame_log(const char *tag, uint32_t id, uint8_t len, const uint8_t *d, int64_t us) {
+    printf("CH_FRAME,%u,%s,%" PRId64 ",%03" PRIX32 ",%u,",logical,tag,us,id,(unsigned)len);
+    for(unsigned i=0;i<len;++i) printf("%02X",(unsigned)d[i]);
+    putchar('\n');
+}
+static bool is_sdo(uint32_t id) { return id>=0x580U && id<=0x5ffU; }
+static bool other(const Rx *r) {
+    if(r->id==0x700U+address) {
+        if(r->len!=1 || r->data[0]!=0x05U) {
+            frame_log("UNEXPECTED_HEARTBEAT",r->id,r->len,r->data,r->us);
+            return stop("HEARTBEAT_NOT_OPERATIONAL");
+        }
+        last_hb=r->us;
+    }
+    if(r->id==0x80U+address) {
+        frame_log("EMCY",r->id,r->len,r->data,r->us);
+        return stop("EMERGENCY_FRAME");
+    }
+    return true;
+}
+static bool check_idle(void) {
+    ChHealth h;
+    if(!health(&h)) return false;
+    if(!ch_no_new_error(baseline,h) || uxQueueMessagesWaiting(doneq) ||
+       uxQueueMessagesWaiting(errq)) {
+        print_health("IDLE_FAULT",h); return stop("UNEXPECTED_IDLE_TRANSPORT_EVENT");
+    }
+    baseline=h;
+    if(last_hb && now()-last_hb>HB_MAX_US) return stop("HEARTBEAT_STALE");
+    return true;
+}
+bool ch_poll_idle(void) {
+    if(stopped) return false;
+    Rx r;
+    while(xQueueReceive(rxq,&r,0)==pdTRUE) {
+        if(is_sdo(r.id)) {
+            frame_log("IDLE_SDO",r.id,r.len,r.data,r.us);
+            return stop("UNEXPECTED_OR_LATE_SDO");
+        }
+        if(!other(&r)) return false;
+    }
+    return check_idle();
+}
+static bool quiet_until(int64_t end) {
+    do {
+        if(!ch_poll_idle()) return false;
+        if(now()>=end) return true;
+        vTaskDelay(1);
+    } while(!stopped);
+    return false;
+}
+bool ch_init(unsigned node) {
+    if(node!=6U) return stop("CH01_ONLY_NODE6");
+    address=node;
+    rxq=xQueueCreate(128,sizeof(Rx)); doneq=xQueueCreate(2,sizeof(Done)); errq=xQueueCreate(16,sizeof(Err));
+    if(!rxq || !doneq || !errq) return stop("QUEUE_ALLOC");
+    twai_onchip_node_config_t cfg={
+        .io_cfg.tx=21,.io_cfg.rx=22,.io_cfg.quanta_clk_out=-1,.io_cfg.bus_off_indicator=-1,
+        .bit_timing.bitrate=1000000,.fail_retry_cnt=0,.tx_queue_depth=CH_TX_QUEUE_DEPTH};
+    if(twai_new_node_onchip(&cfg,&dev)!=ESP_OK) return stop("TWAI_CREATE");
+    twai_event_callbacks_t cb={.on_rx_done=on_rx,.on_tx_done=on_done,.on_error=on_err};
+    if(twai_node_register_event_callbacks(dev,&cb,NULL)!=ESP_OK ||
+       twai_node_enable(dev)!=ESP_OK) return stop("TWAI_ENABLE");
+    if(!health(&baseline) || !ch_healthy(baseline) || baseline.tec || baseline.bus_errors)
+        return stop("START_HEALTH");
+    initial_ready=true;
+    print_health("START",baseline);
+    printf("CH_READY,node=6,bitrate=1000000,tx=21,rx=22,single_shot=1\n");
+    return true;
+}
+static bool wait_reply(uint16_t index, int64_t submitted, int64_t end, uint32_t *value) {
+    const uint8_t expected_cs=index==0x6064U ? 0x43U : 0x4bU;
+    while(now()<end) {
+        if(!check_idle()) return false;
+        Rx r;
+        if(xQueueReceive(rxq,&r,0)!=pdTRUE) {vTaskDelay(1); continue;}
+        if(!is_sdo(r.id)) {if(!other(&r)) return false; continue;}
+        frame_log("RX",r.id,r.len,r.data,r.us);
+        if(r.us<submitted || r.us>=end || r.id!=0x580U+address || r.len!=8 ||
+           r.data[0]!=expected_cs || r.data[1]!=(uint8_t)index ||
+           r.data[2]!=(uint8_t)(index>>8) || r.data[3]!=0)
+            return stop("INVALID_ABORT_OR_LATE_SDO");
+        uint32_t v=(uint32_t)r.data[4]|((uint32_t)r.data[5]<<8);
+        if(index==0x6064U) v|=((uint32_t)r.data[6]<<16)|((uint32_t)r.data[7]<<24);
+        if(index==0x6041U && v!=0x0414U) return stop("STATUS_NOT_EXPECTED_0414");
+        *value=v;
+        return true;
+    }
+    return stop("SDO_RESPONSE_TIMEOUT");
+}
+bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
+    if(!initial_ready || stopped || !value || (index!=0x6064U && index!=0x6041U))
+        return stop("READ_NOT_ALLOWED");
+    if(!quiet_until(not_before)) return false;
+    if(!last_hb || now()-last_hb>HB_MAX_US) return stop("NO_FRESH_HEARTBEAT");
+    ++logical;
+    int64_t begin=now(), deadline=begin+LOGICAL_US;
+    for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
+        if(now()>=deadline || !ch_poll_idle()) return stop("PRE_TX_GUARD");
+        ChHealth before=baseline, after;
+        memset(bytes,0,sizeof bytes);
+        bytes[0]=0x40; bytes[1]=(uint8_t)index; bytes[2]=(uint8_t)(index>>8);
+        memset(&tx,0,sizeof tx);
+        tx.header.id=0x600U+address; tx.header.dlc=8;
+        tx.buffer=bytes; tx.buffer_len=8;
+        ++stats.attempts;
+        int64_t sent=now();
+        esp_err_t rc=twai_node_transmit(dev,&tx,0);
+        frame_log("TX",tx.header.id,8,bytes,sent);
+        printf("CH_ATTEMPT,%u,%u,submit=%s\n",logical,attempt,esp_err_to_name(rc));
+        if(rc!=ESP_OK) {++stats.other_failures; return stop("SUBMIT_REJECTED");}
+        Done d={0};
+        int64_t limit=sent+TX_WAIT_US;
+        if(limit>deadline) limit=deadline;
+        bool received=false;
+        while(now()<limit) {
+            if(xQueueReceive(doneq,&d,0)==pdTRUE) {received=true;break;}
+            vTaskDelay(1);
+        }
+        if(!received || !d.match || d.us<sent || d.us>=limit) {
+            ++stats.other_failures; return stop("AMBIGUOUS_TX_COMPLETION_NO_REUSE");
+        }
+        printf("CH_TX_DONE,%u,%u,ok=%u,match=%u,us=%" PRId64 "\n",
+               logical,attempt,(unsigned)d.ok,(unsigned)d.match,d.us);
+        if(!health(&after)) return false;
+        print_health("AFTER_TX",after);
+        if(d.ok) {
+            ++stats.tx_successes;
+            if(!ch_no_new_error(before,after) || uxQueueMessagesWaiting(errq) ||
+               uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
+            baseline=after;
+            int64_t end=d.us+RESPONSE_US; if(end>deadline) end=deadline;
+            if(!wait_reply(index,sent,end,value)) return false;
+            /* Catch duplicates and unexpected SDO before committing this sample. */
+            if(!quiet_until(end)) return false;
+            ++stats.valid_reads;
+            if(attempt==1U) ++stats.first_attempt_reads; else ++stats.recovered_reads;
+            int64_t elapsed=now()-begin;
+            if(elapsed>stats.max_transaction_us) stats.max_transaction_us=elapsed;
+            printf("CH_READ,%u,0x%04X,0x%08" PRIX32 ",attempts=%u,elapsed_us=%" PRId64 "\n",
+                   logical,(unsigned)index,*value,attempt,elapsed);
+            not_before=now()+INTERVAL_US;
+            return true;
+        }
+        Err e={0};
+        bool one=xQueueReceive(errq,&e,0)==pdTRUE && !uxQueueMessagesWaiting(errq);
+        if(one) printf("CH_ERROR,%u,%u,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",logical,attempt,e.flags,e.us);
+        if(!one || e.us<sent || e.us>d.us || e.flags!=CH_ACK_FLAG) {
+            ++stats.other_failures; return stop("NON_ACK_OR_AMBIGUOUS_ERROR");
+        }
+        ++stats.ack_errors;
+        if(!ch_ack_retry_allowed(before,after,e.flags,d.match,attempt,stats.ack_errors,budget))
+            return stop("ACK_RETRY_BUDGET_OR_HEALTH");
+        baseline=after;
+        if(uxQueueMessagesWaiting(doneq)) return stop("EXTRA_CALLBACK");
+        /* Entire 50 ms normal reply window plus 20 ms guard. Any SDO here
+           is ambiguous; stop rather than accepting it or retrying. */
+        int64_t guard=d.us+GUARD_US;
+        if(guard>=deadline || !quiet_until(guard)) return stop("RECOVERY_GUARD");
+        if(now()>=deadline) return stop("LOGICAL_DEADLINE");
+        printf("CH_RETRY_ALLOWED,%u,next=%u,guard_us=%lld\n",logical,attempt+1,(long long)GUARD_US);
+    }
+    return stop("ATTEMPT_EXHAUSTED");
+}
+ChStats ch_stats(void) {return stats;}
+const char *ch_stop_reason(void) {return reason;}
+void ch_summary(void) {
+    if(initial_ready) {ChHealth h;if(health(&h)) print_health("FINAL",h);}
+    printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
+           logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.first_attempt_reads,
+           stats.recovered_reads,stats.ack_errors,stats.other_failures,stats.max_transaction_us,reason);
+}
