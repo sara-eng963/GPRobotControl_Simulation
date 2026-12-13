@@ -136,6 +136,21 @@ real board must establish 1 Mbit/s and bound clock-correlation error
 before attaching the candidate. No generated configuration or board
 authorization is silently changed. HAL mocks are not physical evidence.
 
+### Portable fault containment (P08 candidate)
+
+The confirmed-cycle master now rejects fault/boot-up/malformed heartbeats
+in arrival order, before subsequent healthy traffic can mask them.
+Expired heartbeat evidence and late hazardous SDO acknowledgements
+latch the motion veto. A failed confirmed cycle invalidates previously
+published feedback; runtime reset and permission requests do not clear
+the fault latch. A final bounded receive check rejects queued duplicate
+TPDO4 and alarm traffic before SYNC. This does not establish a physical
+stop, a remote cache purge, or atomicity against a frame arriving after
+the final check. Legacy queue-only host fixtures retain their semantics.
+The replacement MCU must supply the timestamped transport contract and
+independent physical interlocks; no further STM32 board changes are
+required for this portable logic revision.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

@@ -158,6 +158,7 @@ typedef struct {
     uint64_t now, tx_done;
     unsigned failure, axis;
     bool reply;
+    bool duplicate_pending;
 } ConfirmedFixture;
 
 static uint64_t confirmed_now(void *ctx)
@@ -181,6 +182,11 @@ static CanBackendResult confirmed_receive(void *ctx,CanFrame *f,
                                            uint64_t deadline,uint64_t *stamp)
 {
     ConfirmedFixture *c=ctx;
+    if(!c->reply && c->duplicate_pending) {
+        c->duplicate_pending=false;
+        *stamp=c->now;
+        return avatar_m_build_tpdo4(6U,6000,0x0437U,f)?CAN_BACKEND_OK:CAN_BACKEND_ERROR;
+    }
     if(!c->reply) return CAN_BACKEND_WOULD_BLOCK;
     c->reply=false;
     if(c->axis==3U && c->failure==1U) return CAN_BACKEND_WOULD_BLOCK;
@@ -201,6 +207,7 @@ static CanBackendResult confirmed_receive(void *ctx,CanFrame *f,
             return CAN_BACKEND_ERROR;
         if(c->axis==3U && c->failure==4U) f->dlc=7U;
     }
+    if(c->axis==6U && c->failure==11U) c->duplicate_pending=true;
     *stamp=(c->axis==3U && c->failure==2U)?c->tx_done-1U:c->now;
     return CAN_BACKEND_OK;
 }
@@ -213,7 +220,7 @@ static void test_confirmed_cycle(void)
 {
     const CanBackendConfirmedCycle ops={confirmed_now,confirmed_send,confirmed_receive};
     const int32_t targets[6]={1000,2000,3000,4000,5000,6000};
-    for(unsigned failure=0U;failure<=10U;++failure){
+    for(unsigned failure=0U;failure<=11U;++failure){
         ConfirmedFixture c={.now=1000000U,.failure=failure};
         CanBackend back={.context=&c,.send=confirmed_queue_send,
             .receive=confirmed_queue_receive,.close=fake_close,
@@ -261,9 +268,70 @@ static void test_confirmed_cycle(void)
     }
 }
 
+static void test_confirmed_recovery(void)
+{
+    const CanBackendConfirmedCycle ops={confirmed_now,confirmed_send,confirmed_receive};
+    const int32_t q[6]={0};
+    for(unsigned trial=0U;trial<5U;++trial){
+        ConfirmedFixture c={.now=1000000U};
+        CanBackend back={.context=&c,.send=confirmed_queue_send,
+            .receive=confirmed_queue_receive,.close=fake_close,
+            .confirmed_cycle_required=true,.confirmed_cycle=&ops};
+        CanopenMasterConfig cfg={.backend=&back,.node_ids={1,2,3,4,5,6},
+            .node_count=6U,.heartbeat_timeout_ms=300U,.sdo_timeout_ms=10U};
+        CanopenMaster m;
+        bool owner=true;
+        CHECK(canopen_master_init(&m,&cfg) &&
+              canopen_master_bind_runtime_owner(&m,fake_runtime_owner,&owner),
+              "Recovery fixture initialized");
+        for(uint8_t node=1U;node<=6U;++node){
+            CanFrame hb={.id=(uint16_t)(0x700U+node),.dlc=1U,.data={5U}};
+            fake_push_rx(&c.bus,&hb);
+        }
+        CHECK(canopen_master_poll(&m,1000U),"Recovery fixture heartbeat");
+        canopen_master_set_drive_permission(&m,true);
+        CHECK(canopen_master_send_target_cycle(&m,q,6U),"Recovery fixture valid prior cycle");
+        CanFrame hb={.id=0x702U,.dlc=1U,.data={5U}};
+        uint32_t now=1002U;
+        if(trial==0U || trial==1U){
+            hb.data[0]=trial==0U?4U:0U;
+            fake_push_rx(&c.bus,&hb);
+            hb.data[0]=5U;
+            fake_push_rx(&c.bus,&hb);
+        } else if(trial==2U) {
+            now=1301U; /* stale even with recovery traffic already queued */
+            fake_push_rx(&c.bus,&hb);
+        } else if(trial==3U) {
+            hb.dlc=2U;
+            fake_push_rx(&c.bus,&hb);
+        } else {
+            CHECK(canopen_master_begin_write_controlword(&m,1U,0x000FU,1002U),
+                  "Recovery fixture pending SDO write");
+            const CanFrame ack={.id=0x582U,.dlc=8U,.data={0x60,0x40,0x60,0,0,0,0,0}};
+            fake_push_rx(&c.bus,&ack);
+            now=1012U;
+        }
+        CHECK(!canopen_master_poll(&m,now) && m.confirmed_cycle_fault &&
+              !m.drive_command_permission && !canopen_master_all_feedback_valid(&m) &&
+              !canopen_master_ready_for_motion(&m,now),
+              "Alarm/boot-up/stale heartbeat/malformed heartbeat/late SDO latches veto");
+        if(trial==4U)
+            CHECK(canopen_master_sdo_state(&m)==CANOPEN_MASTER_SDO_TIMEOUT,
+                  "Late SDO ACK cannot complete expired transaction");
+        canopen_master_clear_runtime(&m);
+        canopen_master_set_drive_permission(&m,true);
+        const size_t before=c.bus.tx_count;
+        CHECK(!m.drive_command_permission &&
+              !canopen_master_send_target_cycle(&m,q,6U) &&
+              !canopen_master_send_sync(&m) && c.bus.tx_count==before,
+              "Runtime reset and permission request cannot release fault latch");
+    }
+}
+
 int main(void)
 {
     test_confirmed_cycle();
+    test_confirmed_recovery();
     /* A broken composition must fail closed rather than dereference NULL. */
     bool missing_owner=true;
     CanopenMaster missing={.initialized=true,.owner_check=fake_runtime_owner,

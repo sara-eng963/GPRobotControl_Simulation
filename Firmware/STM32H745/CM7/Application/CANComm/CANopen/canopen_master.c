@@ -219,6 +219,8 @@ void canopen_master_clear_runtime(
     );
 }
 
+static bool confirmed_cycle_failed(CanopenMaster *master);
+
 static bool confirmed_cycle_supported(const CanopenMaster *master)
 {
     if (!master || !master->backend) return false;
@@ -237,10 +239,15 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
     /* An SDO write already transmitted to the drive cannot be recalled.
      * Prevent a late 6040h acknowledgement from being reported as a
      * successful in-flight enable after permission was withdrawn. */
+    const bool strict = master->backend != NULL &&
+                        master->backend->confirmed_cycle_required;
+    if (!permitted && master->drive_command_permission && strict)
+        master->confirmed_poll_ready = false;
     if (!permitted && master->sdo.state == CANOPEN_MASTER_SDO_PENDING &&
         !master->sdo.expects_read &&
         (master->sdo.index == 0x6040U || master->sdo.index == 0x607AU))
     {
+        if (strict) master->confirmed_cycle_fault = true;
         memset(&master->sdo.response, 0, sizeof(master->sdo.response));
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
@@ -483,8 +490,23 @@ bool canopen_master_poll(
         master->confirmed_poll_start_us =
             master->backend->confirmed_cycle->now_us(master->backend->context);
 
+    /* A reply queued after the timeout cannot rescue an expired SDO.
+     * Physical SDOs have no wire-level transaction generation identifier. */
+    if (strict && master->sdo.state == CANOPEN_MASTER_SDO_PENDING &&
+        master->sdo_timeout_ms > 0U &&
+        (uint32_t)(now_ms - master->sdo.started_ms) >= master->sdo_timeout_ms) {
+        master->sdo.state = CANOPEN_MASTER_SDO_TIMEOUT;
+        if (!master->sdo.expects_read || master->drive_command_permission)
+            return confirmed_cycle_failed(master);
+    }
+    if (strict && master->drive_command_permission &&
+        !canopen_master_healthy(master, now_ms))
+        return confirmed_cycle_failed(master);
+
     if (!canopen_master_service_heartbeat(master, now_ms))
     {
+        if (strict && master->drive_command_permission)
+            return confirmed_cycle_failed(master);
         return false;
     }
 
@@ -525,7 +547,20 @@ bool canopen_master_poll(
                     CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
             }
 
+            if (strict && master->drive_command_permission)
+                return confirmed_cycle_failed(master);
             return false;
+        }
+
+        /* Catch the fault in arrival order, not just the last heartbeat
+         * left in the queue. A subsequent 05 must not hide 04/boot-up. */
+        if (strict && master->drive_command_permission &&
+            frame.id > CANOPEN_HEARTBEAT_BASE &&
+            frame.id <= CANOPEN_HEARTBEAT_BASE + CANOPEN_NODE_ID_MAX &&
+            find_node_index(master, (uint8_t)(frame.id - CANOPEN_HEARTBEAT_BASE)) >= 0 &&
+            (frame.dlc != 1U || frame.data[0] != CANOPEN_HEARTBEAT_OPERATIONAL)) {
+            process_heartbeat(master, &frame, now_ms);
+            return confirmed_cycle_failed(master);
         }
 
         process_heartbeat(
@@ -540,9 +575,7 @@ bool canopen_master_poll(
             frame.id <= CANOPEN_TPDO4_BASE + CANOPEN_NODE_ID_MAX &&
             find_node_index(master, (uint8_t)(frame.id - CANOPEN_TPDO4_BASE)) >= 0) {
             if (master->drive_command_permission) {
-                master->confirmed_cycle_fault = true;
-                canopen_master_set_drive_permission(master, false);
-                return false;
+                return confirmed_cycle_failed(master);
             }
         } else {
         /* CANopen-owner receive observation, 1-ms quantized until
@@ -664,6 +697,12 @@ static bool confirmed_cycle_failed(CanopenMaster *master)
 {
     master->confirmed_cycle_fault = true;
     master->confirmed_poll_ready = false;
+    /* Keep sequence counters for diagnostics, but never present pre-fault
+     * position/status samples as current motion evidence. */
+    for (uint8_t i = 0U; i < master->node_count; ++i) {
+        master->drives[i].feedback_valid = false;
+        master->latest_tpdo[i].valid = false;
+    }
     canopen_master_set_drive_permission(master, false);
     return false;
 }
@@ -763,6 +802,23 @@ static bool confirmed_target_cycle(CanopenMaster *master, const int32_t *targets
     }
 
     /* No feedback publication or SYNC until all six replies validate. */
+    /* Catch queued duplicate or unsolicited feedback and alarms before
+     * releasing the staged targets. This is not an atomic bus barrier:
+     * the board's independent stop remains required. */
+    for (;;) {
+        const uint64_t now = ops->now_us(ctx);
+        if (remaining == 0U || now < last || now >= deadline)
+            return confirmed_cycle_failed(master);
+        --remaining;
+        CanFrame f;
+        uint64_t received = 0U;
+        const CanBackendResult result = ops->receive_until(ctx, &f, now, &received);
+        if (result == CAN_BACKEND_WOULD_BLOCK) break;
+        if (result != CAN_BACKEND_OK || received > now ||
+            (f.id > CANOPEN_TPDO4_BASE && f.id <= CANOPEN_TPDO4_BASE + CANOPEN_NODE_ID_MAX) ||
+            !confirmed_cycle_control_rx(master, &f))
+            return confirmed_cycle_failed(master);
+    }
     const uint64_t before_sync = ops->now_us(ctx);
     uint64_t sync_done = 0U;
     CanFrame sync;
@@ -1001,6 +1057,7 @@ bool canopen_master_ready_for_motion(
 {
     if (!owner_access_allowed(master)) return false;
     return
+        master != NULL && !master->confirmed_cycle_fault &&
         canopen_master_healthy(
             master,
             now_ms
