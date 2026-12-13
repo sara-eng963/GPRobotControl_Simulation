@@ -43,8 +43,9 @@ void app_main(void){
     puts("9 CH05 (D04)  0 Exit");
     puts("b CH07 (20 reads, bit candidate)  t CH08 (timeout isolation)");
     puts("d CH09 (222 reads, bit candidate)  s/v CH10 (snapshot/feedback, bit candidate)");
+    puts("p CH11-P (D03 read-only preflight, ACK-only)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsv",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvp",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;

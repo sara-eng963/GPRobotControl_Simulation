@@ -123,7 +123,39 @@ static bool pdo_group(bool tpdo,unsigned group) {
 
 bool ch_d03(char selection) {
     uint32_t v=0;bool ok=true;good=unsupported=0;discrepancy=false;
-    if(selection=='t'){
+    if(selection=='p'){
+        /* D03 p equivalent: 14 fixed uploads, no state change or writes.
+         * Main has already observed 1.5 s; add 2 s for original 3.5 s.
+         * Existing transport guards are stricter than original D03. */
+        static const Object checks[]={
+            {0x2615,0,2,true,"node_address","raw"},
+            {0x6040,0,2,true,"controlword","bits"},
+            {0x6041,0,2,true,"statusword","bits"},
+            {0x260E,0,2,true,"alarm_code","code"},
+            {0x6060,0,1,true,"requested_mode","code"},
+            {0x6064,0,4,true,"actual_position","raw_counts"},
+            {0x607A,0,4,true,"target_position","raw_counts"},
+            {0x606C,0,0,true,"actual_velocity","raw_unverified"},
+            {0x6078,0,0,true,"actual_current","raw_unverified"},
+            {0x6079,0,0,true,"system_voltage","raw_unverified"},
+            {0x6081,0,4,true,"profile_speed","raw"},
+            {0x6083,0,4,true,"profile_acceleration","raw"},
+            {0x1017,0,2,true,"heartbeat_producer","ms"},
+            {0x1016,1,4,true,"heartbeat_consumer","packed"}
+        };
+        uint32_t position=0,target=0;
+        bool position_seen=false,target_seen=false;
+        ok=ch_wait_ms(2000);
+        for(unsigned i=0;i<sizeof checks/sizeof checks[0]&&ok;++i){
+            ok=read_object(checks[i],&v)==OK;
+            if(ok&&checks[i].index==0x6064){position=v;position_seen=true;}
+            if(ok&&checks[i].index==0x607A){target=v;target_seen=true;}
+        }
+        if(position_seen&&target_seen)
+            printf("CH11_PREFLIGHT,actual_raw=0x%08" PRIX32 ",target_raw=0x%08" PRIX32 ",equal=%u\n",
+                   position,target,(unsigned)(position==target));
+        printf("CH11_PREFLIGHT_SCOPE,READ_ONLY,profile=LOCKED,motion=BLOCKED\n");
+    }else if(selection=='t'){
         static const Object context[]={
             {0x6041,0,2,true,"statusword","bits"},
             {0x260E,0,2,true,"alarm","code"},
