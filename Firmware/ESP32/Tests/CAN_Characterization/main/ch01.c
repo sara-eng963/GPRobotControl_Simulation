@@ -25,6 +25,7 @@ void app_main(void) {
         uint32_t value=0;
         ok=ch_read(i%2?0x6041:0x6064,&value,5);
     }
+    if(ok) ok=ch_poll_idle();
     ChStats s=ch_stats();
     ch_summary();
     printf("CH01_CHARACTERIZATION=%s\n",ok && s.valid_reads==20?"COMPLETE":"INCOMPLETE");

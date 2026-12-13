@@ -183,6 +183,7 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
     for(unsigned attempt=1;attempt<=CH_MAX_ATTEMPTS;++attempt) {
         if(now()>=deadline || !ch_poll_idle()) return stop("PRE_TX_GUARD");
         ChHealth before=baseline, after;
+        print_health("BEFORE_TX",before);
         memset(bytes,0,sizeof bytes);
         bytes[0]=0x40; bytes[1]=(uint8_t)index; bytes[2]=(uint8_t)(index>>8);
         memset(&tx,0,sizeof tx);
@@ -218,6 +219,7 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
             if(!wait_reply(index,sent,end,value)) return false;
             /* Catch duplicates and unexpected SDO before committing this sample. */
             if(!quiet_until(end)) return false;
+            if(now()>=deadline) return stop("LOGICAL_DEADLINE");
             ++stats.valid_reads;
             if(attempt==1U) ++stats.first_attempt_reads; else ++stats.recovered_reads;
             int64_t elapsed=now()-begin;
@@ -250,7 +252,12 @@ bool ch_read(uint16_t index, uint32_t *value, unsigned budget) {
 ChStats ch_stats(void) {return stats;}
 const char *ch_stop_reason(void) {return reason;}
 void ch_summary(void) {
-    if(initial_ready) {ChHealth h;if(health(&h)) print_health("FINAL",h);}
+    if(initial_ready) {
+        ChHealth h;if(health(&h)) print_health("FINAL",h);
+        Err e;
+        while(xQueueReceive(errq,&e,0)==pdTRUE)
+            printf("CH_PENDING_ERROR,flags=0x%08" PRIX32 ",us=%" PRId64 "\n",e.flags,e.us);
+    }
     printf("CH_SUMMARY,logical=%u,attempts=%u,tx_success=%u,valid=%u,first=%u,recovered=%u,ack_errors=%u,other_failures=%u,max_us=%" PRId64 ",reason=%s\n",
            logical,stats.attempts,stats.tx_successes,stats.valid_reads,stats.first_attempt_reads,
            stats.recovered_reads,stats.ack_errors,stats.other_failures,stats.max_transaction_us,reason);
