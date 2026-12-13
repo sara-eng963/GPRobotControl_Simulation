@@ -1,6 +1,8 @@
 #include "test_console.h"
 /* Volume 2D D06: guarded single-axis profile-position experiment.
- * Derived from D05. Locked until reviewed 2A calibration and D05 lab PASS.
+ * Derived from D05. Locked until reviewed physical profile and D05 lab PASS.
+ * A reviewed raw-count profile can defer angular calibration; it cannot
+ * defer independent stopping, physical travel bounds or command/feedback mapping.
  * Supports absolute SDO 607A demands and reviewed 6040 trigger sequences.
  * Does not configure mode/speed, send NMT, SYNC, or controller heartbeat.
  * Independent stop and supervision required. Not a safety-rated controller.
@@ -47,6 +49,12 @@ typedef struct {
     Step enable[MAX_STEPS], stop[MAX_STEPS], disable[MAX_STEPS];
     /* Signed counts per output degree, independently measured in 2A. */
     double command_gain, feedback_gain, move_deg, tolerance_deg;
+    /* Raw-only functional qualification. Independently reviewed command and
+     * feedback offsets are separate; no assumption of equal scale/sign. */
+    bool raw_only;
+    int32_t command_step_raw, feedback_step_raw;
+    int32_t command_lower_raw, command_upper_raw;
+    uint32_t raw_tolerance;
     uint32_t move_ms, heartbeat_ms, heartbeat_timeout_ms;
     unsigned trigger_n;
     Step trigger[MAX_STEPS];
@@ -124,10 +132,15 @@ static bool valid_profile(void) {
         p.heartbeat_ms>0 && p.heartbeat_ms<=2000U &&
         p.heartbeat_timeout_ms>p.heartbeat_ms && p.heartbeat_timeout_ms<=5000U &&
         p.move_ms>=120U && p.move_ms<=2000U &&
-        isfinite(p.command_gain) && p.command_gain!=0.0 &&
-        isfinite(p.feedback_gain) && p.feedback_gain!=0.0 &&
-        isfinite(p.move_deg) && p.move_deg>0.0 && isfinite(p.tolerance_deg) &&
-        p.tolerance_deg>0.0 && p.tolerance_deg<p.move_deg/2.0;
+        (p.raw_only ?
+            p.command_step_raw!=0 && p.feedback_step_raw!=0 &&
+            p.command_lower_raw<p.command_upper_raw &&
+            p.raw_tolerance>0U && p.raw_tolerance<=INT32_MAX &&
+            (int64_t)p.raw_tolerance*2 < llabs((long long)p.feedback_step_raw) :
+            isfinite(p.command_gain) && p.command_gain!=0.0 &&
+            isfinite(p.feedback_gain) && p.feedback_gain!=0.0 &&
+            isfinite(p.move_deg) && p.move_deg>0.0 && isfinite(p.tolerance_deg) &&
+            p.tolerance_deg>0.0 && p.tolerance_deg<p.move_deg/2.0);
 }
 
 static bool heartbeat_frame(const CanFrame *f) {
@@ -207,6 +220,19 @@ static bool round_raw(double value,int32_t *out) {
 static bool calculate_targets(void) {
     int32_t neutral; memcpy(&neutral,&p.neutral_raw,sizeof neutral);
     command_target[0]=neutral; feedback_target[0]=p.reference_raw;
+    if(p.raw_only){
+        if(neutral<p.command_lower_raw||neutral>p.command_upper_raw)return false;
+        tolerance_raw=(int32_t)p.raw_tolerance;
+        for(unsigned i=1;i<=2;++i){
+            int64_t direction=i==1U?1:-1;
+            int64_t cmd=(int64_t)neutral+direction*p.command_step_raw;
+            int64_t fb=(int64_t)p.reference_raw+direction*p.feedback_step_raw;
+            if(cmd<p.command_lower_raw||cmd>p.command_upper_raw||
+               fb<INT32_MIN||fb>INT32_MAX||!position_ok((int32_t)fb,p.reference_raw))return false;
+            command_target[i]=(int32_t)cmd;feedback_target[i]=(int32_t)fb;
+        }
+        return true;
+    }
     if (!round_raw(fabs(p.feedback_gain)*p.tolerance_deg,&tolerance_raw) || tolerance_raw<1) return false;
     for (unsigned i=1;i<=2;i++) {
         double angle=i==1?p.move_deg:-p.move_deg;
@@ -400,7 +426,9 @@ void app_main(void) {
     printf("Stop/disable sequence must be approved for normal and fault conditions.\n");
     printf("Absolute SDO position demands only. No controller heartbeat, NMT, mode writes or SYNC.\n");
     printf("If the drive requires those for safe enable/hold/stop, do NOT arm.\n");
-    printf("Confirm verified absolute trigger sequence, signed gains, physical travel and calibrated angle reference.\nType r then Enter to start eight bounded moves; anything else cancels.\n");
+    printf("Confirm verified absolute trigger sequence, command/feedback mapping and physical travel limits.\n");
+    printf("%s\n",p.raw_only?"Raw-count qualification only; no calibrated angular accuracy claim.":"Calibrated angle reference required.");
+    printf("Type r then Enter to start eight bounded moves; anything else cancels.\n");
     if (!test_confirm_run()) { printf("D06 CANCELLED\n"); return; }
     can_twai_init(&bus);
     if (!can_backend_valid(&bus) || !precheck(&baseline) || !await_heartbeat()) {
@@ -424,11 +452,17 @@ void app_main(void) {
     if (!stopped || !disabled || trace_overflow) fault_latched=true;
     if (fault_latched) printf("D06 FAULT: apply independent stop; verify physical safe state. No automatic re-arm.\n");
     printf("ENABLE,%s\nHOLD,%s\nSTOP,%s\nDISABLE,%s\n",enabled?"PASS":"FAIL",held?"PASS":"FAIL",stopped?"PASS":"UNVERIFIED",disabled?"PASS":"UNVERIFIED");
-    printf("MOVE,number,target_raw,expected_feedback_raw,start_raw,actual_raw,angle_deg,peak_error_raw,settled_samples,result\n");
-    for (unsigned i=0;i<move_n;i++) printf("MOVE,%u,%" PRId32 ",%" PRId32 ",%" PRId32 ",%" PRId32 ",%.6f,%" PRId64 ",%u,%s\n",i+1,moves[i].target,moves[i].expected,moves[i].start,moves[i].actual,((double)moves[i].actual-p.reference_raw)/p.feedback_gain,moves[i].peak_error,moves[i].settled,moves[i].ok?"PASS":"FAIL");
+    if(p.raw_only){
+        printf("MOVE_RAW,number,target_raw,expected_feedback_raw,start_raw,actual_raw,delta_raw,peak_error_raw,settled_samples,result\n");
+        for(unsigned i=0;i<move_n;++i)printf("MOVE_RAW,%u,%" PRId32 ",%" PRId32 ",%" PRId32 ",%" PRId32 ",%" PRId64 ",%" PRId64 ",%u,%s\n",i+1,moves[i].target,moves[i].expected,moves[i].start,moves[i].actual,(int64_t)moves[i].actual-p.reference_raw,moves[i].peak_error,moves[i].settled,moves[i].ok?"PASS":"FAIL");
+    }else{
+        printf("MOVE,number,target_raw,expected_feedback_raw,start_raw,actual_raw,angle_deg,peak_error_raw,settled_samples,result\n");
+        for (unsigned i=0;i<move_n;i++) printf("MOVE,%u,%" PRId32 ",%" PRId32 ",%" PRId32 ",%" PRId32 ",%.6f,%" PRId64 ",%u,%s\n",i+1,moves[i].target,moves[i].expected,moves[i].start,moves[i].actual,((double)moves[i].actual-p.reference_raw)/p.feedback_gain,moves[i].peak_error,moves[i].settled,moves[i].ok?"PASS":"FAIL");
+    }
     dump();
     can_twai_print_status();
     printf("D06 SOFTWARE SEQUENCE: %s\n",fault_latched?"FAIL":"PASS");
-    printf("Independent physical angle, direction, repeatability, stop and brake evidence required for lab acceptance.\n");
+    printf("Independent physical direction, repeatability, stop and brake evidence required for lab acceptance.\n");
+    printf("%s\n",p.raw_only?"Angular calibration remains deferred.":"Independent physical angle evidence required.");
     printf("No restart or re-arm within this run. Reset only after verified safe state.\n");
 }
