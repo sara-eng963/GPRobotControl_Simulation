@@ -2,6 +2,7 @@
 #include "retry_policy.h"
 #include "ch_d04i_policy.h"
 #include "ch_commission_policy.h"
+#include "ch_watchdog_policy.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -50,6 +51,9 @@ static unsigned commission_probe_recovered;
 static unsigned commission_phase, commission_attempts, commission_acks, commission_gaps;
 static int64_t commission_last,commission_min,commission_max;
 static const char *d04i_nmt_result="UNSENT";
+static bool wd_scope;
+static unsigned wd_attempts,wd_sent;
+static int64_t wd_first04;
 void ch_enable_bit_candidate(void) { if(!initial_ready) bit_candidate=true; }
 
 static bool stop(const char *why) {
@@ -125,7 +129,7 @@ static bool other(const Rx *r) {
     }
     if(d04i_scope && r->id!=0x700U+address){
         bool pdo=r->id==0x186U||r->id==0x286U||r->id==0x386U||r->id==0x486U;
-        if(!pdo||d04i_state==0x7FU){frame_log("CH12_UNEXPECTED",r->id,r->len,r->data,r->us);return stop("CH12_UNEXPECTED_TRAFFIC");}
+        if(!pdo||d04i_state!=0x05U){frame_log("CH12_UNEXPECTED",r->id,r->len,r->data,r->us);return stop("CH12_UNEXPECTED_TRAFFIC");}
     }
     if(r->id==0x80U+address) {
         frame_log("EMCY",r->id,r->len,r->data,r->us);
@@ -213,7 +217,7 @@ static bool wait_reply(uint16_t index,uint8_t sub,uint8_t width,bool optional,in
         if(width && width!=w) return stop("SDO_WIDTH");
         if(w<4)v&=(UINT32_C(1)<<(8U*w))-1U;
         if(index==0x6041U && v!=0x0414U) return stop("STATUS_NOT_EXPECTED_0414");
-        if(index==0x260eU && v!=0) return stop("ALARM_NONZERO");
+        if(index==0x260eU && !ch_wd_alarm_allowed(wd_scope,d04i_state,v)) return stop("ALARM_NONZERO");
         if(index==0x6040U && v!=2U) return stop("CONTROLWORD_NOT_EXPECTED_0002");
         if(index==0x2615U && v!=address) return stop("NODE_MISMATCH");
         reply->value=v;reply->width=w;return true;
@@ -270,7 +274,7 @@ bool ch_upload(uint16_t index,uint8_t sub,uint8_t width,bool optional,ChReply *r
             if(!ch_no_new_error(before,after) || uxQueueMessagesWaiting(errq) ||
                uxQueueMessagesWaiting(doneq)) return stop("TX_SUCCESS_WITH_OTHER_ERROR");
             baseline=after;
-            int64_t end=d.us+(one_shot_probe?250000LL:RESPONSE_US);
+            int64_t end=d.us+((one_shot_probe||(wd_scope&&d04i_state==0x04U))?250000LL:RESPONSE_US);
             if(one_shot_probe && end>=deadline) return stop("PROBE_WINDOW_DEADLINE");
             if(end>deadline) end=deadline;
             if(!wait_reply(index,sub,width,optional,sent,end,reply)) return false;
@@ -609,4 +613,120 @@ bool ch_commission(char selection){
         j&&k?"COMPLETE":"INCOMPLETE",stats.valid_reads,commission_attempts,commission_acks,
         j&&d04i_actual_mode7?"VERIFIED":"UNVERIFIED");
     return j&&k;
+}
+
+/* CH14 D04L/M: bounded heartbeat train from verified inhibited PRE-OP.
+ * No automatic recovery from 04, no controlword/configuration/NMT/SYNC/target
+ * writes. Only this scope can observe the expected 04 transition. */
+static bool wd_fail(const char *why){
+    ++stats.other_failures;
+    return stop(why);
+}
+static bool wd_monitor_until(int64_t end,bool withdrawal,int64_t last_tx){
+    if(!wd_scope||stopped)return false;
+    do{
+        Rx f;
+        while(xQueueReceive(rxq,&f,0)==pdTRUE){
+            if(is_sdo(f.id)){frame_log("CH14_ORPHAN",f.id,f.len,f.data,f.us);return stop("CH14_ORPHAN_SDO");}
+            if(f.id==0x706U&&f.len==1U){
+                if(!ch_wd_state_allowed(d04i_state,f.data[0],withdrawal,f.us,last_tx)){
+                    frame_log("CH14_UNEXPECTED_HB",f.id,f.len,f.data,f.us);return stop("CH14_STATE");
+                }
+                if(f.data[0]!=d04i_state){
+                    d04i_state=f.data[0];wd_first04=f.us;
+                    printf("CH14_OBSERVED_04,rx_us=%" PRId64 ",since_last_tx_us=%" PRId64 "\n",f.us,f.us-last_tx);
+                }
+            }
+            if(!other(&f))return false;
+        }
+        if(!check_idle())return false;
+        if(now()>=end)return true;
+        vTaskDelay(1);
+    }while(!stopped);
+    return false;
+}
+static bool wd_send(int64_t due,int64_t previous,int64_t *completed){
+    if(!wd_scope||stopped||d04i_state!=0x7fU||wd_attempts>=30U||
+       !wd_monitor_until(due,false,previous)||!last_hb||now()-last_hb>300000LL)
+        return stop("CH14_HB_PRECHECK");
+    if(!ch_wd_release_ok(now(),due,previous))return stop("CH14_RELEASE_OVERRUN");
+    ChHealth before=baseline,after={0};
+    memset(bytes,0,sizeof bytes);bytes[0]=0x05;
+    memset(&tx,0,sizeof tx);tx.header.id=0x77f;tx.header.dlc=1;tx.buffer=bytes;tx.buffer_len=1;
+    ++wd_attempts;
+    int64_t sent=now();
+    esp_err_t rc=twai_node_transmit(dev,&tx,0);
+    frame_log("CH14_CONTROLLER_HB_TX",0x77f,1,bytes,sent);
+    if(rc!=ESP_OK)return wd_fail("CH14_HB_SUBMIT_NO_REPLAY");
+    Done d={0};bool received=false;
+    int64_t limit=sent+20000LL;
+    while(now()<limit){
+        if(xQueueReceive(doneq,&d,0)==pdTRUE){received=true;break;}
+        vTaskDelay(1);
+    }
+    if(!health(&after)||!received||!d.match||!d.ok||d.us<sent||d.us>=limit||
+       !ch_no_new_error(before,after)||uxQueueMessagesWaiting(doneq)||uxQueueMessagesWaiting(errq)){
+        print_health("CH14_HB_FAILED",after);
+        return wd_fail("CH14_HB_TX_UNCONFIRMED_NO_REPLAY");
+    }
+    baseline=after;++wd_sent;*completed=d.us;
+    printf("CH14_CONTROLLER_HB_DONE,n=%u,us=%" PRId64 "\n",wd_sent,d.us);
+    if(previous&&!ch_wd_interval_ok(d.us-previous))return stop("CH14_HB_INTERVAL");
+    return true;
+}
+static bool wd_entry(void){
+    return d04i_eq(0x2615,0,2,6)&&d04i_eq(0x6040,0,2,2)&&
+        d04i_eq(0x6041,0,2,0x0414)&&d04i_eq(0x260e,0,2,0)&&
+        d04i_eq(0x6060,0,1,7)&&d04i_eq(0x1016,0,1,1)&&
+        d04i_eq(0x1016,1,4,0x007f03e8)&&d04i_eq(0x1017,0,2,100)&&d04i_eq(0x1403,2,1,1);
+}
+static bool wd_alarm_read(uint16_t idx,uint8_t width,uint32_t expected){
+    ChReply p={0};
+    /* Match D04M: one upload per object, 250 ms reply window, no retry. */
+    if(!wd_scope||d04i_state!=4U||!ch_upload(idx,0,width,false,&p,0))return false;
+    if(p.width!=width||p.abort||p.value!=expected){
+        printf("CH14_ALARM_MISMATCH,0x%04X,actual=0x%08" PRIX32 ",expected=0x%08" PRIX32 "\n",(unsigned)idx,p.value,expected);
+        return stop("CH14_ALARM_BASELINE");
+    }
+    return true;
+}
+bool ch_watchdog(void){
+    if(!initial_ready||stopped||wd_scope)return stop("CH14_ENTRY");
+    wd_scope=true;d04i_scope=true;d04i_state=0x7fU;d04i_hb_limit=300000LL;
+    bool ok=d04i_observe_window(0x7fU)&&wd_entry()&&ch_poll_idle();
+    int64_t first=0,last=0,min=0,max=0;
+    unsigned hb_before=heartbeat_count;
+    if(ok){
+        int64_t due=now()+20000LL;
+        for(unsigned i=0;i<30U&&ok;++i){
+            int64_t done=0;
+            ok=wd_send(due,last,&done);
+            if(ok){
+                if(!i)first=done;
+                else{int64_t gap=done-last;if(i==1U||gap<min)min=gap;if(i==1U||gap>max)max=gap;}
+                last=done;due+=100000LL;
+            }
+        }
+    }
+    unsigned hb_train=heartbeat_count-hb_before;
+    printf("CH14_TRAIN,attempts=%u,tx=%u,drive_hb=%u,min_us=%" PRId64 ",mean_us=%" PRId64 ",max_us=%" PRId64 "\n",wd_attempts,wd_sent,hb_train,min,wd_sent>1?(last-first)/(int64_t)(wd_sent-1U):0,max);
+    if(ok&&(wd_sent!=30U||hb_train<20U))ok=stop("CH14_TRAIN_INCOMPLETE");
+    if(ok){
+        printf("CH14_WITHDRAWAL,last_tx_us=%" PRId64 ",consumer_ms=1000\n",last);
+        ok=wd_monitor_until(last+3000000LL,true,last);
+    }
+    bool l=ok&&wd_first04>0&&d04i_state==4U;
+    printf("CH14_D04L,watchdog=%s,elapsed_us=%" PRId64 "\n",l?"04_OBSERVED":"UNVERIFIED",wd_first04?wd_first04-last:(int64_t)-1);
+    bool m=false;
+    if(l){
+        unsigned before=stats.valid_reads;
+        ok=d04i_observe_window(4U)&&wd_alarm_read(0x260e,2,0x20)&&
+            wd_alarm_read(0x6041,2,0x0414)&&wd_alarm_read(0x6040,2,2)&&
+            wd_alarm_read(0x6060,1,7)&&d04i_observe_window(4U)&&ch_poll_idle();
+        m=ok&&stats.valid_reads-before==4U;
+        printf("CH14_D04M,alarm_snapshot=%s,known=%u\n",m?"PASS":"INCOMPLETE",stats.valid_reads-before);
+    }else puts("CH14_D04M,alarm_snapshot=NOT_RUN");
+    printf("CH14_RESULT,acquisition=%s,known=%u,hb_attempts=%u,hb_tx=%u,state_expected=0x%02X,recovery=NOT_RUN,motion=BLOCKED\n",
+        l&&m?"COMPLETE":"INCOMPLETE",stats.valid_reads,wd_attempts,wd_sent,(unsigned)d04i_state);
+    return l&&m;
 }

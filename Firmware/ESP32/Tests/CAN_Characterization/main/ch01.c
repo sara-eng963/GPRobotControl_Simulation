@@ -48,8 +48,9 @@ void app_main(void){
     puts("k CH12 cold (1000ms/type255)  l CH12 cold PRE-OP continuation");
     puts("m CH13 (D04J+K PRE-OP mode and commissioning; three volatile writes)");
     puts("n CH13 continuation (verified mode7 PRE-OP; two volatile writes)");
+    puts("o CH14 (D04L/M inhibited watchdog withdrawal and alarm readback; no recovery)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmn",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmno",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -65,6 +66,7 @@ void app_main(void){
         puts("CH13 requires verified PRE-OP, rated terminal supply, secure unloaded fixture, brake, independent physical torque inhibition and independent stop, exclusion zone and sole controller. No motion commands or automatic write replay. Do not confirm without independent physical safeguards.");
         puts(test=='m'?"Confirm three fixed volatile writes: mode7, producer100ms, RPDO4 type1.":"Continuation: verified mode7, producer1000ms/type255 required. Confirm two fixed volatile writes: producer100ms, RPDO4 type1. No mode write.");
     }
+    if(test=='o')puts("CH14: verified PRE-OP, mode7, producer100ms, consumer127/1000ms, type1. Requires rated supply, secured unloaded fixture, brake, independent physical torque inhibition, independent stop/cutoff, exclusion and sole controller. Confirm one bounded 30-frame controller heartbeat train followed by withdrawal and read-only alarm observation. Heartbeat may affect drive state; an alarm may latch. No automatic recovery or motion commands. Do not confirm unless physical safeguards are verified.");
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
@@ -73,6 +75,7 @@ void app_main(void){
     bool ok;
     if(test=='i'||test=='j'||test=='k'||test=='l')ok=ch_d04i(test);
     else if(test=='m'||test=='n')ok=ch_commission(test);
+    else if(test=='o')ok=ch_watchdog();
     else if((ok=ch_wait_ms(1500))){
         if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
         else if(test=='t')ok=ch_d03('t');
