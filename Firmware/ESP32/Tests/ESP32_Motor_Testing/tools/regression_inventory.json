@@ -362,45 +362,6 @@
     },
     {
       "batch": 2,
-      "id": "D04L",
-      "image": "D04L",
-      "selector": "r",
-      "mode": "LEGACY",
-      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
-      "stage": "2B_WATCHDOG",
-      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
-      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
-    },
-    {
-      "batch": 2,
-      "id": "D04M",
-      "image": "D04M",
-      "selector": "r",
-      "mode": "LEGACY",
-      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
-      "stage": "2B_WATCHDOG",
-      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
-      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
-    },
-    {
-      "batch": 2,
-      "id": "D04N",
-      "image": "D04N",
-      "selector": "r",
-      "mode": "LEGACY",
-      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
-      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
-      "stage": "2B_WATCHDOG",
-      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
-      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
-    },
-    {
-      "batch": 2,
       "id": "D03-abort",
       "image": "D03",
       "selector": "abort",
@@ -437,6 +398,45 @@
       "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
       "exit": "Read-only result; terminal timeout may need review before another test",
       "power": "Retain motor power"
+    },
+    {
+      "batch": 2,
+      "id": "D04L",
+      "image": "D04L",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
+    },
+    {
+      "batch": 2,
+      "id": "D04M",
+      "image": "D04M",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
+    },
+    {
+      "batch": 2,
+      "id": "D04N",
+      "image": "D04N",
+      "selector": "r",
+      "mode": "LEGACY",
+      "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
+      "reason": "Requires reviewed state order and independent continuous inhibition where applicable",
+      "stage": "2B_WATCHDOG",
+      "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
+      "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "power": "Retain motor power; no blind reset/recovery"
     },
     {
       "batch": 2,
@@ -484,7 +484,11 @@
       "selector": "k",
       "mode": "BLOCKED",
       "scope": "NMT reset communication",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_RESET_DIAGNOSTICS",
+      "entry": "Verified PRE-OP, mode7, CW0002/SW0414, alarm0, near-neutral cache, producer100ms/type1, profile1500/accel100; exact model-specific limits",
+      "exit": "Observe boot-up and PRE-OP; recheck all 29 fields",
+      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail"
     },
     {
       "batch": 2,
@@ -493,7 +497,11 @@
       "selector": "a",
       "mode": "BLOCKED",
       "scope": "NMT reset application",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_RESET_DIAGNOSTICS",
+      "entry": "Verified PRE-OP, mode7, CW0002/SW0414, alarm0, near-neutral cache, producer100ms/type1, profile1500/accel100; exact model-specific limits",
+      "exit": "Observe boot-up and PRE-OP; producer may revert to 1000ms; recheck all 29 fields",
+      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail"
     },
     {
       "batch": 2,
@@ -502,7 +510,11 @@
       "selector": "o",
       "mode": "BLOCKED",
       "scope": "Neutral-cache / NMT Start",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_STATE_GATE_DIAGNOSTICS",
+      "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
+      "exit": "Original per-test terminal state; verify before next case",
+      "power": "Warm only when complete entry guard matches; no automatic state repair"
     },
     {
       "batch": 2,
@@ -511,7 +523,11 @@
       "selector": "g",
       "mode": "BLOCKED",
       "scope": "PRE-OP marker gate",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_STATE_GATE_DIAGNOSTICS",
+      "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
+      "exit": "Original per-test terminal state; verify before next case",
+      "power": "Warm only when complete entry guard matches; no automatic state repair"
     },
     {
       "batch": 2,
@@ -520,7 +536,11 @@
       "selector": "s",
       "mode": "BLOCKED",
       "scope": "Stopped marker gate",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_STATE_GATE_DIAGNOSTICS",
+      "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
+      "exit": "Original per-test terminal state; verify before next case",
+      "power": "Warm only when complete entry guard matches; no automatic state repair"
     },
     {
       "batch": 2,
@@ -529,7 +549,11 @@
       "selector": "m",
       "mode": "BLOCKED",
       "scope": "Mode 1/3/7 requests",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "stage": "2C_STATE_GATE_DIAGNOSTICS",
+      "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
+      "exit": "Original per-test terminal state; verify before next case",
+      "power": "Warm only when complete entry guard matches; no automatic state repair"
     },
     {
       "batch": 2,
