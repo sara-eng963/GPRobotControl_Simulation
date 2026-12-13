@@ -47,8 +47,9 @@ void app_main(void){
     puts("i CH12 (D04I full, one PRE-OP attempt)  j CH12-P (already PRE-OP, read-only)");
     puts("k CH12 cold (1000ms/type255)  l CH12 cold PRE-OP continuation");
     puts("m CH13 (D04J+K PRE-OP mode and commissioning; three volatile writes)");
+    puts("n CH13 continuation (verified mode7 PRE-OP; two volatile writes)");
     puts("Select experiment:");
-    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklm",b[0]))return;
+    if(!line(b,sizeof b)||strlen(b)!=1||!strchr("123456789btdsvpijklmn",b[0]))return;
     test=b[0];
     puts("Enter original test evidence label (e.g. J6-D02-20261213-A; no spaces):");
     if(!line(ref,sizeof ref)||!ref[0]||strpbrk(ref," ,\t"))return;
@@ -60,7 +61,10 @@ void app_main(void){
            !number("Same observation duration as original D04 (s):",1,3600,&duration))return;
     }
     if(test=='i'||test=='j'||test=='k'||test=='l')puts("CH12: independently verify rated terminal supply, secure unloaded fixture, brake, torque inhibition, independent stop and exclusion zone. i/k permit one PRE-OP attempt; j/l are read-only and require reviewed PRE-OP evidence. No automatic replay.");
-    if(test=='m')puts("CH13 requires verified PRE-OP, rated terminal supply, secure unloaded fixture, brake, independent physical torque inhibition and independent stop, exclusion zone and sole controller. Confirm only three fixed volatile configuration writes: requested mode7, producer100ms, RPDO4 type1. No motion commands or automatic replay. Do not confirm without independent physical safeguards.");
+    if(test=='m'||test=='n'){
+        puts("CH13 requires verified PRE-OP, rated terminal supply, secure unloaded fixture, brake, independent physical torque inhibition and independent stop, exclusion zone and sole controller. No motion commands or automatic write replay. Do not confirm without independent physical safeguards.");
+        puts(test=='m'?"Confirm three fixed volatile writes: mode7, producer100ms, RPDO4 type1.":"Continuation: verified mode7, producer1000ms/type255 required. Confirm two fixed volatile writes: producer100ms, RPDO4 type1. No mode write.");
+    }
     puts("Confirm isolated J6, verified supply/termination, independent physical torque inhibition and stop, vendor adapter disconnected. Enter r to run:");
     if(!line(b,sizeof b)||strcmp(b,"r"))return;
     printf("CH_PAIR,selection=%c,original=%s,original_result=%s,node=6\n",test,ref,original);
@@ -68,7 +72,7 @@ void app_main(void){
     if(!ch_init(6)){ch_summary();return;}
     bool ok;
     if(test=='i'||test=='j'||test=='k'||test=='l')ok=ch_d04i(test);
-    else if(test=='m')ok=ch_commission();
+    else if(test=='m'||test=='n')ok=ch_commission(test);
     else if((ok=ch_wait_ms(1500))){
         if(test=='1'||test=='2'||test=='b'||test=='d')ok=d02((test=='1'||test=='b')?20:222);
         else if(test=='t')ok=ch_d03('t');

@@ -14,4 +14,9 @@ static inline bool ch_commission_ack(uint32_t id,uint8_t len,const uint8_t *d,ui
 static inline bool ch_commission_cadence(unsigned gaps,int64_t min_us,int64_t max_us,int64_t age_us){
     return gaps>=30U&&min_us>=80000LL&&max_us<=120000LL&&max_us>=min_us&&age_us>=0&&age_us<=300000LL;
 }
+/* Only the mode display upload, before any successful TX, may recover
+ * once from a pure, matched ACK error. No write or timeout replay. */
+static inline bool ch_commission_probe_retry(bool scope,bool continuation,uint16_t idx,uint8_t sub,unsigned attempt,uint32_t flags){
+    return scope&&continuation&&idx==0x6061U&&sub==0U&&attempt==1U&&flags==0x10U;
+}
 #endif

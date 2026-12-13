@@ -21,5 +21,12 @@ int main(void){
     assert(!ch_commission_cadence(3,990000,1010000,100000));
     assert(!ch_commission_cadence(34,99000,130000,100000));
     assert(!ch_commission_cadence(34,99000,101000,300001));
-    puts("CH13 commissioning policy: 18 assertions passed");
+    assert(ch_commission_probe_retry(true,true,0x6061,0,1,0x10));
+    assert(!ch_commission_probe_retry(true,false,0x6061,0,1,0x10));
+    assert(!ch_commission_probe_retry(false,true,0x6061,0,1,0x10));
+    assert(!ch_commission_probe_retry(true,true,0x6061,0,2,0x10));
+    assert(!ch_commission_probe_retry(true,true,0x6061,0,1,0x02));
+    assert(!ch_commission_probe_retry(true,true,0x2620,0,1,0x10));
+    assert(!ch_commission_probe_retry(true,true,0x6061,1,1,0x10));
+    puts("CH13 commissioning policy: 25 assertions specified");
 }
