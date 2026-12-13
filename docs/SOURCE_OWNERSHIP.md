@@ -11,10 +11,10 @@ translation unit, never both in the same image.
 | Portable kinematics, configuration and trajectories | `ControlCore/`; CM7 links selected root C files |
 | AVATAR M / CiA-402 and joint-drive adapters | `ServoDrive/`; CM7 links selected root C files |
 | Admittance, F/T processing and guidance | `HandGuiding/`; CM7 links selected root C files |
-| Shared CAN transport and protocol helpers | Root `CANComm/`; target paths forward to these definitions |
+| Portable CAN transport, protocol helpers and production master | Root `CANComm/`; target paths forward to these definitions |
 | Shared StateMachine logic and declarations | Root `StateMachine/`; target paths forward to these definitions |
-| Production master, Boot, PathExecution and Supervisor | `Firmware/STM32H745/CM7/Application/CANComm/` and `StateMachine/` under that Application directory |
-| Legacy host master, Boot, PathExecution and Supervisor | Retired; historical source at `aea2a80`, root headers forward to production |
+| Production Boot, PathExecution and Supervisor | `Firmware/STM32H745/CM7/Application/StateMachine/` |
+| Legacy host master, Boot, PathExecution and Supervisor | Retired; historical source at `aea2a80`; only one master implementation is active in root `CANComm/` |
 | Shared IPC, HMI lifecycle, validation and playback storage | Root `Intercore/`; target Common and Application entry paths forward to these definitions |
 | PathExecution-dependent stream adapter | `Firmware/STM32H745/CM7/Application/Intercore/trajectory_stream_path_port.c/.h`; root header forwards |
 | Target-specific IPC startup and safety contracts | `Firmware/STM32H745/Common/` |

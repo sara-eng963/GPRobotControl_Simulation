@@ -1,4 +1,4 @@
-#include "../../Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.h"
+#include "../CANopen/canopen_master.h"
 #include "../../ServoDrive/JointDrive/canopen_joint_drive_port.h"
 #include "../../ServoDrive/AvatarM/avatar_m_pdo.h"
 #include "../../ServoDrive/AvatarM/avatar_m_position.h"

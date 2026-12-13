@@ -76,10 +76,16 @@ def main():
         assert body == f'#include "{relative}"', name
         assert (target.parent / relative).resolve() == canonical.resolve(), name
     print("PASS: reviewed shared state/teaching/Homing/Approach contracts match", flush=True)
+    # One portable CAN master; existing CM7 entry points forward to it.
+    for extension in (".c", ".h"):
+        target = FW / "CM7/Application/CANComm/CANopen" / ("canopen_master" + extension)
+        canonical = ROOT / "CANComm/CANopen" / ("canopen_master" + extension)
+        relative = Path(os.path.relpath(canonical, target.parent)).as_posix()
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", target.read_text(), flags=re.S).strip()
+        assert canonical.is_file() and body == f'#include "{relative}"', target
+        assert (target.parent / relative).resolve() == canonical.resolve()
     # No second editable controller implementation may reappear.
     for root_name, target_name in (
-        ("CANComm/CANopen/canopen_master",
-         "Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master"),
         ("StateMachine/States/state_boot",
          "Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot"),
         ("StateMachine/States/state_path_execution",

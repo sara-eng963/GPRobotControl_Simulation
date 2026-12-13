@@ -89,7 +89,7 @@ def main():
         print("=== Header include tracing: real production and root translation units ===")
         canonical_header = ROOT_CAN / "canopen_master_types.h"
         for src, required_header in [
-            (MASTER_SOURCES[0], FW / "canopen_master.h"),
+            (MASTER_SOURCES[0], ROOT_CAN / "canopen_master.h"),
             *[(src, ROOT_CAN / "canopen_master.h") for src in ADAPTERS],
         ]:
             command = [*base, "-H", "-fsyntax-only", str(src)]
