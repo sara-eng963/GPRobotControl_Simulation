@@ -35,6 +35,7 @@ static bool guard_frame(const CanFrame *f) {
     if(f->id==0x80U+NODE || f->id==canopen_heartbeat_id(127U)) {
         trace("UNEXPECTED_EMCY_OR_CONTROLLER",f);return false;
     }
+    if(last_hb && esp_timer_get_time()-last_hb>300000){puts("HEARTBEAT_STALE");return false;}
     if(f->id==canopen_heartbeat_id(NODE)){
         if(f->dlc!=1 || f->data[0]!=expected_state) {
             trace("UNEXPECTED_HEARTBEAT",f);return false;
@@ -55,7 +56,7 @@ static bool drain(void) {
         if(!guard_frame(&f))return false;
     }
 }
-static bool exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
+static bool exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value){
     if(!drain())return false;
     trace("TX_REQUEST",tx);
     if(can_backend_send(&bus,tx)!=CAN_BACKEND_OK)return false;
@@ -71,7 +72,6 @@ static bool exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,b
         trace("RX_OBSERVED",&rx);
         if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=sub)return false;
         if(p.type==CANOPEN_SDO_RESPONSE_ABORT){printf("ABORT,0x%08" PRIX32 "\n",p.abort_code);return false;}
-        if(write)return p.type==CANOPEN_SDO_RESPONSE_WRITE_OK;
         if(p.type!=CANOPEN_SDO_RESPONSE_READ||p.data_size!=width)return false;
         *value=p.value;
         ++valid_reads;
@@ -83,7 +83,7 @@ static bool exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t width,b
 }
 static bool read_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     CanFrame f={0};uint32_t v=0;
-    if(!canopen_sdo_build_read(NODE,idx,sub,&f)||!exchange(&f,idx,sub,width,false,&v))return false;
+    if(!canopen_sdo_build_read(NODE,idx,sub,&f)||!exchange(&f,idx,sub,width,&v))return false;
     if(v!=expected){printf("BASELINE_MISMATCH,0x%04X,%u,expected=0x%08" PRIX32 ",actual=0x%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,expected,v);return false;}
     return true;
 }
@@ -91,7 +91,9 @@ static bool observe_state(uint8_t expected){
     int64_t end=esp_timer_get_time()+3500000;
     unsigned consecutive=0,pdo_count=0;
     expected_state=expected;last_hb=0;
+    int64_t first_deadline=esp_timer_get_time()+300000;
     while(esp_timer_get_time()<end){
+        if((!last_hb && esp_timer_get_time()>first_deadline)||(last_hb&&!fresh())){puts("HEARTBEAT_STALE");return false;}
         CanFrame rx={0};CanopenHeartbeat h={0};
         CanBackendResult r=can_backend_receive(&bus,&rx);
         if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
@@ -124,7 +126,7 @@ static bool baseline(void){
 /* One upload per exceptional object. Timeout is evidence, not proof of unsupported OD. */
 static bool probe(uint16_t idx){
     CanFrame tx={0};
-    if(!drain()||!canopen_sdo_build_read(NODE,idx,0,&tx))return false;
+    if((idx!=0x6061U && idx!=0x2620U)||expected_state!=0x7FU||!drain()||!canopen_sdo_build_read(NODE,idx,0,&tx))return false;
     trace("TX_REQUEST",&tx);
     if(can_backend_send(&bus,&tx)!=CAN_BACKEND_OK)return false;
     trace("TX_DONE_OBSERVED",&tx);
@@ -140,7 +142,7 @@ static bool probe(uint16_t idx){
         }
         for(unsigned i=0;i<4;i++)if(rx.id==0x180U+i*0x100U+NODE)return false;
         if(!is_sdo(&rx))continue;
-        if(rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=0)return false;
+        if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=0)return false;
         if(p.type==CANOPEN_SDO_RESPONSE_ABORT){
             ++probe_aborts;printf("PROBE,0x%04X,ABORT,0x%08" PRIX32 "\n",(unsigned)idx,p.abort_code);return true;
         }
