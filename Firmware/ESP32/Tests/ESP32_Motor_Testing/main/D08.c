@@ -763,7 +763,7 @@ static int64_t w_cont_start,w_cont_stop_seen;
 static uint64_t w_cont_steady_n;
 static int64_t w_cont_steady_sum;
 static int32_t w_cont_steady_min=INT32_MAX,w_cont_steady_max=INT32_MIN;
-static bool k_stress,g_fault,g_passive,g_silent,a_position_readonly;
+static bool k_stress,k_arb,g_fault,g_passive,g_silent,a_position_readonly;
 static bool r_disable_authorized,r_disable_attempted;
 #if defined(D08_REVIEWED_RECOVERY_FIXTURE) && D08_REVIEWED_RECOVERY_FIXTURE == 1
 static bool r_disable_ack;
@@ -846,7 +846,7 @@ static bool w_stationary_status(uint32_t sw){
     return sw==0x0414U||sw==0x0434U;
 }
 static bool u_clean(void){
-    return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&!u_bus.errors&&!u_bus.drops&&
+    return (d2d_info(&u_bus)&&!u_bus.tec&&!u_bus.rec&&u_bus.errors==(k_arb?d2d_arbitration_recovered():0U)&&!u_bus.drops&&
             d2d_transport_ok())||fail("U_BUS");
 }
 static uint32_t u_le32(const uint8_t *p){
@@ -1036,7 +1036,7 @@ static bool u_sdo(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,bool wr
         if(now()>=end)return fail("Z_CYCLE_DEADLINE");
     }
     if(k_stress){k_sdo_index=idx;k_sdo_start=now();k_sdo_reply=0;}
-    bool sent=d2d_send(&f,end,&done);
+    bool sent=(k_arb&&k_stress&&!write)?d2d_send_read_retry(&f,end,&done):d2d_send(&f,end,&done);
     if(k_stress)k_tx=d2d_last_tx();
     if(!sent)return fail("U_SDO_TX");
     while(now()<end){
@@ -1576,7 +1576,7 @@ static bool w_run(void){
 static bool k_run(void){
     if(!u_prepare())return false;
     k_stress=true;
-    for(unsigned i=0;i<500U;++i){
+    for(unsigned i=0;i<(k_arb?2000U:500U);++i){
         int64_t start=now();
         uint32_t v=0,sw=0,cw=0,alarm=0,target=0,pos=0,cur=0,voltage=0;
         if(!u_read(0x606C,0,2,&v)||!u_read(0x6041,0,2,&sw)||
@@ -1590,7 +1590,7 @@ static bool k_run(void){
             return fail("K_STATIONARY_GUARD");
         }
         ++k_groups;int64_t dt=now()-start;if(dt>k_max_group_us)k_max_group_us=dt;
-        if(!u_wait(now()+25000LL))return false;
+        if(!u_wait(now()+(k_arb?40000LL+(int64_t)(i%17U)*37LL:25000LL)))return false;
     }
     k_stress=false;
     return u_state(3U,u_neutral,0U)&&u_nmt(CANOPEN_NMT_PRE_OPERATIONAL,U_TO_FINAL,U_FINAL)&&u_state(3U,u_neutral,0U)&&u_clean();
@@ -1930,7 +1930,7 @@ static void k_test(void){
     u_hb_due=0;
     D2dTxDiagnostic d=d2d_last_tx();
     bool info=d2d_info(&u_bus),quiet=d2d_bus_quiet();
-    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors||u_bus.drops)ok=false;
+    if(!info||!quiet||u_bus.tec||u_bus.rec||u_bus.errors!=(k_arb?d2d_arbitration_recovered():0U)||u_bus.drops)ok=false;
     printf("D08_K_END,%s,groups=%u,reads=%u,max_sdo_us=%" PRId64 ",max_group_us=%" PRId64 ",hb=%u,hb_max_gap_us=%" PRId64 ",rpdo=0,sync=0,reason=%s\n",
        ok?"COMPLETE":"STOPPED",k_groups,k_reads,k_max_sdo_us,k_max_group_us,u_hb_tx,u_hb_gap,reason);
     printf("D08_K_BUS,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,phase=%u,config=%u,index=%04X\n",
@@ -1941,6 +1941,10 @@ static void k_test(void){
        (unsigned)d.id,d.stage,d.submit_rc,(unsigned)d.callback_seen,(unsigned)d.callback_ok,d.start_us,d.callback_us,d.deadline_us,d.return_us);
     printf("D08_K_RX,bad_id=%03X,bad_dlc=%u,data=",(unsigned)bad_id,(unsigned)bad_dlc);
     for(unsigned i=0;i<bad_dlc&&i<8U;++i){printf("%02X",bad_data[i]);}putchar('\n');
+    d2d_print_errors();d2d_print_arbitration();
+    if(k_arb)printf("D08_KA_END,%s,groups=%u,reads=%u,arbitration_recovered=%" PRIu32 ",unclassified_errors=%u\n",
+        !ok?"FAIL":d2d_arbitration_recovered()?"PASS":"NO_ARBITRATION_OBSERVED",k_groups,k_reads,d2d_arbitration_recovered(),
+        (unsigned)(u_bus.errors>=d2d_arbitration_recovered()?u_bus.errors-d2d_arbitration_recovered():u_bus.errors));
     printf("Switch off motor power using independent cutoff. No motion authorization or automatic recovery.\n");
 }
 
@@ -2122,11 +2126,11 @@ void app_main(void){
     }
     if(c=='k'){
         if(TEST_JOINT!=2U||NODE!=2U){printf("D08_K_BLOCKED_JOINT\n");return;}
-        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. Confirm K only when all safeguards verified.\n");
+        printf("D08-K: stationary J2 CAN stress, same W read order, 500 groups of eight SDOs, 100ms heartbeat, 8ms SDO budget. Existing warm configuration with CW0002, zero demand, fresh neutral cache. No RPDO/SYNC/enable. Secured unloaded actuator, verified independent torque inhibition, rated supply, sole controller and independent cutoff required. K = original 4000 reads; A = 16000 reads with phase sweep and one classified arbitration-only retry per read. Confirm K or A only when all safeguards verified.\n");
         fflush(stdout);
         unsigned count=0;int first=0;
         for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(count)break;continue;}if(!count)first=ch;if(count<2U)++count;}
-        if(count==1U&&first=='K')k_test();else printf("D08_K_CANCELLED\n");
+        if(count==1U&&(first=='K'||first=='A')){k_arb=first=='A';k_test();}else printf("D08_K_CANCELLED\n");
         return;
     }
     if(c=='w'){
