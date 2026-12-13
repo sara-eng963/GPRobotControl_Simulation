@@ -248,7 +248,7 @@
       "batch": 2,
       "id": "D04E",
       "image": "D04E",
-      "selector": "r",
+      "selector": "",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
       "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
@@ -257,7 +257,7 @@
       "batch": 2,
       "id": "D04F",
       "image": "D04F",
-      "selector": "r",
+      "selector": "",
       "mode": "LEGACY",
       "scope": "Original state-specific configuration/NMT/watchdog procedure unchanged",
       "reason": "Requires reviewed state order and independent continuous inhibition where applicable"
