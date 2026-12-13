@@ -1005,8 +1005,9 @@ bool ch_watchdog_omission(bool (*confirm)(void)){
  * then no application TX, except one fixed read-only probe in the probe arm.
  * Independent physical inhibition is required throughout. Never use SDO
  * traffic as a heartbeat substitute, never extend or restart the train. */
-bool ch_watchdog_probe_compare(bool (*confirm)(void),bool probe){
-    if(!initial_ready||stopped||wd_scope||!confirm)return stop("CH14P_ENTRY");
+bool ch_watchdog_probe_compare(bool (*confirm)(void),bool probe,unsigned slots){
+    if(!initial_ready||stopped||wd_scope||!confirm||(slots!=5U&&slots!=10U))return stop("CH14P_ENTRY");
+    printf("CH14P_CONFIG,slots=%u,probe=%u,strict=1\n",slots,(unsigned)probe);
     wd_scope=true;wd_recovery=true;wd_tolerate=false;wd_phase_compare=true;
     d04i_scope=true;d04i_state=4U;d04i_hb_limit=300000LL;
     bool entry=d04i_observe_window(4U)&&wd_n_snapshot(0x20,5)&&ch_poll_idle();
@@ -1020,14 +1021,14 @@ bool ch_watchdog_probe_compare(bool (*confirm)(void),bool probe){
     unsigned hb_before=heartbeat_count;
     if(armed){
         bool ok=wd_phase_start(&due);
-        for(unsigned i=0;i<10U&&ok;++i){
+        for(unsigned i=0;i<slots&&ok;++i){
             int64_t done=0;
             ok=wd_send(due,last,&done);
             if(ok&&done){last=done;due+=100000LL;}
             else if(ok)ok=stop("CH14P_UNEXPECTED_MISS");
         }
-        train=ok&&wd_attempts==10U&&wd_sent==10U&&wd_first7f&&
-            d04i_state==0x7fU&&heartbeat_count-hb_before>=6U;
+        train=ok&&wd_attempts==slots&&wd_sent==slots&&wd_first7f&&
+            d04i_state==0x7fU&&heartbeat_count-hb_before>=(slots==5U?3U:6U);
         if(!train&&!stopped)stop("CH14P_TRAIN_INCOMPLETE");
     }
     printf("CH14P_TRAIN,acquisition=%s,attempts=%u,confirmed=%u,last_confirmed_us=%" PRId64 ",phase_min_us=%" PRId64 ",phase_max_us=%" PRId64 "\n",
