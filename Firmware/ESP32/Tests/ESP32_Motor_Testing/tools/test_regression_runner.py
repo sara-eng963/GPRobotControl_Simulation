@@ -445,5 +445,18 @@ class WarmBatch1Tests(unittest.TestCase):
         self.assertEqual(assess(case("D03-r"),CLEAN+[marker.replace("0020","0040"),"D03 ACQUISITION: PASS"])[0],"FAIL")
         self.assertEqual(assess(case("D03-r"),CLEAN+[marker,"D03 ACQUISITION: FAIL/STOPPED"])[0],"FAIL")
 
+class Batch1EntryTests(unittest.TestCase):
+    def test_retained_enable_with_watchdog_blocks_campaign(self):
+        from run_regression import batch1_entry_state
+        rows=["DISCOVERY,2,0x6040,0,2,0x0000000F",
+              "DISCOVERY,2,0x6041,0,2,0x00000437",
+              "DISCOVERY,2,0x260E,0,2,0x00000020",
+              "DISCOVERY,2,0x60FF,0,4,0x00000000"]
+        self.assertFalse(batch1_entry_state(rows,2)[0])
+        self.assertIn("CW=000F,SW=0437",batch1_entry_state(rows,2)[1])
+        self.assertTrue(batch1_entry_state([r.replace("0000000F","00000000").replace("00000437","00000434") for r in rows],2)[0])
+        self.assertFalse(batch1_entry_state(rows[:-1],2)[0])
+        self.assertFalse(batch1_entry_state(rows,4)[0])
+
 if __name__=="__main__":
     unittest.main()
