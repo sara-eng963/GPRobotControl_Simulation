@@ -51,6 +51,12 @@ def assess(case, lines):
         if any("optional_unsupported=" in l and not "optional_unsupported=0," in l for l in lines):
             return "REVIEW","Acquisition passed; explicit optional unsupported response(s)"
         return "PASS","Acquisition only; compare raw OD/mapping to 2A"
+    if image == "D05D":
+        matches=re.findall(r"(?m)^D05_DISCOVERY,COMPLETE_READ_ONLY,node=(\d+),state=(05|7F|04),valid=23,total=23,reason=NONE\s*$",log)
+        rows=re.findall(r"(?m)^DISCOVERY,(\d+),0x[0-9A-Fa-f]{4},\d+,\d+,0x[0-9A-Fa-f]{8}\s*$",log)
+        if len(matches)==1 and len(rows)==23 and all(n==matches[0][0] for n in rows):
+            return "PASS","Original 23-register discovery complete; raw configuration only"
+        return "FAIL","Original D05 discovery incomplete"
     if image == "D06C":
         if re.search(r"(?m)^D06_REFERENCE,CAPTURE_COMPLETE_REVIEW_REQUIRED,samples=16,.*trace_overflow=0\s*$",log):
             return "REVIEW","16 samples acquired; independent angle and scaling not qualified"
