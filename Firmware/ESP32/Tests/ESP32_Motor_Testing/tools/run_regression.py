@@ -577,7 +577,7 @@ def main():
     if args.phase_result is not None:
         args.phase_result=args.phase_result.resolve()
         evidence_root=(ROOT/"regression-results").resolve()
-        if (args.batch!=2 or args.phase not in ("2A","2B-full","2B-tail","2C-profile") or args.phase_result.exists()
+        if (args.batch!=2 or args.phase not in ("2A","2B-full","2B-tail","2C-profile","2C-control") or args.phase_result.exists()
             or args.phase_result.parent.parent!=evidence_root or not args.phase_result.parent.name.startswith("campaign_J2_batch2_")
             or args.phase_result.name!=args.phase+".json"):
             p.error("Invalid internal phase result path")
