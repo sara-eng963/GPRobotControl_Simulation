@@ -71,7 +71,7 @@ def observation_timing(producer):
     return 3*producer,3000,max(10,(12*producer+999)//1000)
 
 def d03_selector(case,args):
-    if (case["batch"]==1 and args.power_state=="warm" and case["selector"]!="cold"):
+    if (case["batch"]==1 and getattr(args,"power_state","unknown")=="warm" and case["selector"]!="cold"):
         return "warm-"+case["selector"]
     return case["selector"]
 
