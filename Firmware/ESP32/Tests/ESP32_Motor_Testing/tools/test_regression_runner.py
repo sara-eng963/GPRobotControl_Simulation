@@ -82,6 +82,14 @@ class RegressionTests(unittest.TestCase):
         self.assertLess(ids.index("D04-fast"),ids.index("D04D"))
         self.assertEqual(case("D04I")["stage"],"2B_COLD")
         self.assertEqual(case("D08-AR")["stage"],"3_RESET_TERMINAL")
+    def test_d05_discovery_counts(self):
+        rows=[f"DISCOVERY,2,0x6041,0,2,0x00000414" for _ in range(23)]
+        summary="D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state=05,valid=23,total=23,reason=NONE"
+        self.assertEqual(assess(case("D05-d"),CLEAN+rows+[summary])[0],"PASS")
+        self.assertEqual(assess(case("D05-d"),CLEAN+rows[:-1]+[summary])[0],"FAIL")
+        self.assertEqual(assess(case("D05-d"),CLEAN+rows+[summary.replace("valid=23","valid=22")])[0],"FAIL")
+        self.assertEqual(assess(case("D05-d"),CLEAN+rows+[summary,"TEC: 1"])[0],"FAIL")
+        self.assertLess([c["id"] for c in CASES].index("D05-d"),[c["id"] for c in CASES].index("D04"))
     def mock(self, lines):
         b=Bench.__new__(Bench)
         b.ready="REG_READY,version=1,joint=3,node=9"
