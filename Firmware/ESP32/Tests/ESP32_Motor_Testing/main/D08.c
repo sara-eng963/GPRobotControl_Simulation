@@ -39,6 +39,10 @@ static bool verify_only;
 /* L is a separate, read-only mode1 transport experiment, not a motion profile. */
 static bool mode1_benchmark,mode1_snapshot;
 static bool reg4_timed_readonly;
+/* Read-only campaign state is discovered, never programmed. */
+static bool reg3_dynamic;
+static uint8_t reg3_nmt=0xFFU;
+static int64_t reg3_hb_limit_us=6000000LL;
 static uint32_t mode1_rpdo_type,mode1_sync_control,mode1_cache;
 static unsigned verify_velocity_excursions;
 static int32_t verify_vel_min,verify_vel_max;
@@ -77,7 +81,11 @@ static bool reject(const CanFrame *f,const char *s){
 static bool observe(const CanFrame *f){
     if(f->id==canopen_heartbeat_id(NODE)&&f->dlc==1U){
         uint8_t state=f->data[0];
-        if(init_only){
+        if(reg3_dynamic){
+            if(state!=4U&&state!=5U&&state!=0x7FU)return reject(f,"REG3_NMT_UNKNOWN_OR_REBOOT");
+            if(reg3_nmt==0xFFU)reg3_nmt=state;
+            if(reg3_nmt!=state)return reject(f,"REG3_NMT_CHANGED");
+        }else if(init_only){
             if(cold_cache_only&&state!=0x7FU)return reject(f,"C_NMT_NOT_PREOP");
             if(state==0x7FU&&init_preop_requested){
                 init_preop_seen=true;++init_preop_hb;
@@ -106,6 +114,13 @@ static bool observe(const CanFrame *f){
             }
         }
         ++hb;last_hb=now();return true;
+    }
+    if(reg3_dynamic){
+        /* Mapping/physical PDO semantics are separate inventory cases.
+         * Only traffic belonging to the selected node is tolerated. */
+        if((f->id==0x180U+NODE||f->id==0x280U+NODE||
+            f->id==0x380U+NODE||f->id==0x480U+NODE)&&f->dlc>0U&&f->dlc<=8U)return true;
+        return reject(f,"REG3_UNEXPECTED_FRAME");
     }
     if(init_only&&(init_preop_seen||cold_cache_only)&&(f->id==0x180U+NODE||f->id==0x280U+NODE||
         f->id==0x380U+NODE||f->id==0x480U+NODE))return reject(f,"I_PDO_IN_PREOP");
@@ -136,7 +151,7 @@ static bool wait_idle(unsigned ms){
     return drain();
 }
 static bool fresh(void){
-    return (last_hb&&now()-last_hb<=(init_only&&!init_fast_hb?1350000LL:350000LL))||fail("HEARTBEAT_NOT_FRESH");
+    return (last_hb&&now()-last_hb<=(reg3_dynamic?reg3_hb_limit_us:(init_only&&!init_fast_hb?1350000LL:350000LL)))||fail("HEARTBEAT_NOT_FRESH");
 }
 /* Both T and N use the same guarded upload path. */
 static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
@@ -2902,13 +2917,43 @@ static void o_peer(void){
 }
 
 #ifdef DREG3R_IMAGE
-/* Dedicated read-only campaign. Reuse the validated L baseline and upload
- * path. No state transitions, writes, controller heartbeat, PDO or SYNC.
- * Bursts deliberately yield to idle tasks; no uninterrupted claim. */
+/* Dedicated read-only campaign. Preserve the actual disabled-state snapshot
+ * instead of configuring every motor to the historical J2 alarm profile.
+ * No writes, controller heartbeat, NMT, PDO or SYNC. Unknown state stops. */
+enum { R3_NODE,R3_CW,R3_SW,R3_ALARM,R3_MODE,R3_HB,R3_CONSUMER,
+       R3_PROFILE,R3_VTARGET,R3_TYPE,R3_SYNC,R3_CACHE,R3_COUNT };
+static uint32_t r3_snapshot[R3_COUNT];
+static bool r3_captured;
+static const struct {uint16_t index;uint8_t sub,width;} r3_od[R3_COUNT]={
+    {0x2615,0,2},{0x6040,0,2},{0x6041,0,2},{0x260E,0,2},
+    {0x6060,0,1},{0x1017,0,2},{0x1016,1,4},{0x6081,0,4},
+    {0x60FF,0,4},{0x1403,2,1},{0x261C,0,2},{0x607A,0,4}
+};
 static bool reg3_guard(void)
 {
-    return (can_twai_diag_clean() && fresh() && benchmark_baseline() &&
-            can_twai_diag_clean()) || fail("REG3_GUARD");
+    if(!can_twai_diag_clean()||!fresh())return fail("REG3_TRANSPORT");
+    uint32_t values[R3_COUNT]={0},velocity=0;
+    for(unsigned i=0;i<R3_COUNT;++i){
+        if(!read_slow(r3_od[i].index,r3_od[i].sub,r3_od[i].width,&values[i]))return false;
+        if(r3_captured&&values[i]!=r3_snapshot[i]){
+            bad_value=values[i];return fail("REG3_SNAPSHOT_CHANGED");
+        }
+    }
+    if(!read_slow(0x606C,0,2,&velocity)||!read_slow(0x6064,0,4,&actual))return false;
+    /* These are the previously observed disabled register patterns, not
+     * proof of physical inhibition. Do not admit other states by analogy. */
+    if(values[R3_NODE]!=NODE||(values[R3_CW]!=0U&&values[R3_CW]!=2U)||
+       (values[R3_SW]!=0x0414U&&values[R3_SW]!=0x0434U)||
+       (values[R3_ALARM]!=0U&&values[R3_ALARM]!=0x20U)||
+       values[R3_VTARGET]||!values[R3_HB]||values[R3_HB]>2000U||
+       (velocity>3U&&velocity<65533U))return fail("REG3_UNREVIEWED_DISABLED_PROFILE");
+    if(!r3_captured){
+        memcpy(r3_snapshot,values,sizeof values);r3_captured=true;
+        reg3_hb_limit_us=(int64_t)values[R3_HB]*3000LL;
+        mode1_cache=cache=values[R3_CACHE];
+        mode1_rpdo_type=values[R3_TYPE];mode1_sync_control=values[R3_SYNC];
+    }
+    return (fresh()&&can_twai_diag_clean())||fail("REG3_GUARD");
 }
 static bool reg3_read(uint16_t idx,uint8_t width,int64_t deadline,
                       uint32_t *v,int64_t *lat)
@@ -2916,8 +2961,8 @@ static bool reg3_read(uint16_t idx,uint8_t width,int64_t deadline,
     int64_t t=0,td=0,tr=0;
     if(!read_od(idx,0,width,v,deadline,&t,&td,&tr))return false;
     *lat=tr-t;
-    if((idx==0x6041U&&*v!=0x0434U)||
-       (idx==0x6060U&&*v!=1U)||
+    if((idx==0x6041U&&*v!=r3_snapshot[R3_SW])||
+       (idx==0x6060U&&*v!=r3_snapshot[R3_MODE])||
        (idx==0x607AU&&*v!=mode1_cache))
         return fail("REG3_REGISTER_CHANGED");
     return true;
@@ -2959,30 +3004,38 @@ static bool reg3_stress(unsigned *reads,int64_t *worst)
 }
 static void reg3_readonly_campaign(void)
 {
-    if(TEST_JOINT!=2U||NODE!=2U){printf("REG3_BLOCKED,unreviewed_joint\n");return;}
+    if(TEST_JOINT<1U||TEST_JOINT>6U||NODE<1U||NODE>126U){printf("REG3_BLOCKED,invalid_joint_or_node\n");return;}
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DREG3R: J2 only, mode1 watchdog-alarm read-only batch.\n");
+    printf("DREG3R: selected single-node read-only batch, cold or warm disabled snapshot.\n");
     printf("Confirm rated supply, secured unloaded fixture, independent continuous torque inhibition, sole controller and independent stop. No writes, heartbeat recovery, NMT, PDO, SYNC or motion. Enter R to authorize.\n");
     fflush(stdout);
-    unsigned count=0;int first=0;
+    unsigned count=0,ticks=100;int first=0;
     for(;;){
+        if(!count&&ticks>=100U){
+            printf("REG3R_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);ticks=0;
+        }
         int ch=getchar();
-        if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
         if(ch=='\r'||ch=='\n'){if(count)break;continue;}
         if(!count)first=ch;
         if(count<2U)++count;
     }
     if(count!=1U||first!='R'){printf("REG3_CANCELLED\n");return;}
-    mode1_benchmark=true;
+    reg3_dynamic=true;
     can_twai_init(&bus);
-    bool entry=can_backend_valid(&bus)&&wait_idle(1200)&&hb>=3U&&reg3_guard();
+    bool entry=can_backend_valid(&bus);
+    int64_t entry_deadline=now()+8000000LL;
+    while(entry&&hb<3U&&now()<entry_deadline)entry=wait_idle(10);
+    entry=entry&&hb>=3U&&reg3_guard();
     if(!entry){
         printf("REG3_RESULT,ENTRY,BLOCKED,reason=%s,index=%04X,value=%08" PRIX32 "\n",reason,(unsigned)failed_index,bad_value);
         printf("REG3_RESULT,PAIRED,NOT_RUN\nREG3_RESULT,STRESS,NOT_RUN\n");
         can_twai_print_status();
         printf("REG3_END,STOPPED\n");return;
     }
-    printf("REG3_RESULT,ENTRY,PASS,mode=1,rpdo4_type=%" PRIu32 ",sync_control=%" PRIu32 ",cache=%08" PRIX32 "\n",mode1_rpdo_type,mode1_sync_control,mode1_cache);
+    printf("REG3_PROFILE,joint=%u,node=%u,nmt=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",producer_ms=%" PRIu32 "\n",(unsigned)TEST_JOINT,(unsigned)NODE,(unsigned)reg3_nmt,r3_snapshot[R3_CW],r3_snapshot[R3_SW],r3_snapshot[R3_ALARM],r3_snapshot[R3_HB]);
+    printf("REG3_RESULT,ENTRY,PASS,mode=%" PRIu32 ",rpdo4_type=%" PRIu32 ",sync_control=%" PRIu32 ",cache=%08" PRIX32 "\n",r3_snapshot[R3_MODE],mode1_rpdo_type,mode1_sync_control,mode1_cache);
     unsigned cycles=0,reads=0,stress_reads=0;
     int64_t pair_max=0,stress_max=0;
     bool paired=reg3_paired(&cycles,&reads,&pair_max)&&cycles==5000U&&reads==10000U&&reg3_guard();
