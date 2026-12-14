@@ -5,7 +5,7 @@ import re
 import subprocess
 import uuid
 from campaign_io import build_and_capture
-from batch4_evidence import assess_motion_log
+from batch4_evidence import assess_motion_log, normal_stop_trace
 from motor_profiles import PROFILES, bench_details
 from production_probe import run_production
 from regression_report import atomic_text, git_provenance, write_reports
@@ -53,7 +53,7 @@ def run_batch4(args,root,cases):
         rows[cid]=("NOT RUN","Not reached")
     def finish():
         atomic_text(folder/"metadata.json",json.dumps(metadata,indent=2)+"\n")
-        totals=write_reports(folder,cases,rows,metadata)
+        totals=write_reports(folder,cases,rows,metadata,{"PHYSICAL-NORMAL-STOP":folder/"DREG4W.log"})
         for cid in active:
             print(cid,*rows[cid])
         print(dict(totals))
@@ -95,6 +95,10 @@ def run_batch4(args,root,cases):
         current="DREG4W"
         lines=capture(current,"W","REG4W_EVIDENCE,",allow_stop=True)
         result=assess_motion_log(lines)
+        stop_trace=normal_stop_trace(lines)
+        result["normal_stop_trace"]=stop_trace
+        if stop_trace:
+            rows["PHYSICAL-NORMAL-STOP"]=("REVIEW","Zero demand and disabled feedback verified; independent physical observations required")
         (folder/"motion_assessment.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
         rows[current]=(result["DREG4W"],result["reason"])
         if result["DREG4W"]!="REVIEW":

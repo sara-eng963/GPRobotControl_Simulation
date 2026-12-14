@@ -1,5 +1,6 @@
 """Shared firmware campaign transport. No implicit resets, retries or arming."""
 import os
+import re
 import hashlib
 import json
 from pathlib import Path
@@ -100,7 +101,8 @@ def build_and_flash(args, root, folder, image, *, fence=False):
          "binary_sha256":evidence_digest(binary),"command":cmd},indent=2)+"\n",encoding="utf-8")
 
 
-def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=False, timeout=180, allow_stop=False):
+def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=False, timeout=180, allow_stop=False,
+                      reset_marker=None):
     """One image, exact identity handshake, one authorized selector, raw evidence."""
     if allow_stop and (os.name!="nt" or not sys.stdin.isatty()):
         raise RuntimeError("Motion requires an attended Windows console with the ordinary stop bridge")
@@ -117,7 +119,7 @@ def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=
                     break
                 if line.startswith(("Guru Meditation","assert failed:","abort()")):
                     raise RuntimeError("Controller fault before dispatch")
-                if "_READY," in line and line.startswith(("REG","PROD_")):
+                if "_READY," in line and line.startswith(("REG","DREG","PROD_")):
                     raise RuntimeError("Unexpected image or identity: "+line)
             bench.strict_encoding=True
             poll=None
@@ -134,9 +136,17 @@ def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=
                 print("Press 0 for ordinary stop. Independent physical cutoff remains mandatory; use it immediately on fault.")
             bench.send(key)
             end=time.monotonic()+timeout
+            reset_announced=reset_seen=False
             while True:
                 line=bench.line(end,poll=poll)
                 lines.append(line)
+                if reset_marker and re.fullmatch(reset_marker,line):
+                    if reset_announced:
+                        raise RuntimeError("Duplicate intentional reset marker")
+                    reset_announced=True
+                if reset_announced and not reset_seen and re.match(r"^rst:0xc(?:\s|\(|$)",line):
+                    reset_seen=True
+                    continue
                 if line.startswith(FAULT_PREFIXES):
                     raise RuntimeError("Unexpected controller reset/fault: "+line)
                 if line.startswith(terminal):

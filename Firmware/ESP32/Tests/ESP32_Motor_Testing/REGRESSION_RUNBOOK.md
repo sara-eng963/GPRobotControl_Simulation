@@ -1,4 +1,42 @@
-# Multi-actuator regression campaign
+# Single-actuator ESP32 qualification
+
+## Shortest remaining J2 sequence
+
+The qualification scope is one J2 actuator through ESP32 TWAI, covering CAN transport and joint-drive behavior. STM32 FDCAN, six-axis integration and robot-level coordination are out of scope. Preserve their historical records outside the J2 acceptance decision.
+
+### Attended work available now
+
+1. Import any existing independent stop measurement using the offline observation command below. The previous bounded velocity trace verified zero demand and disabled feedback following a retained warm entry. Credit it within that scope. Repeat a bounded run only to acquire missing evidence for an approved entry and instrumented stop once the fault plan permits.
+2. Use the grouped Batch 2 continuation below after verifying a genuine cold J2 start with a secured fixture, rated supply, sole controller, independent cutoff and continuous independent torque inhibition. It runs the read-only position map audit first, then **D04I/J/K, OD and watchdog tail, D05 p/r, and separately authorized D05 t**. Completed Batch 1 discovery, Batch 2A and Batch 3 paired/stress are excluded. Keep motor power and inhibition unchanged through the map audit and 2B. At 2C, select a new verified cold mode 1 baseline unless the exact retained disabled mode 1 profile is available. After 2C p/r succeeds, retain power through the controlword continuation. An unverified entry blocks the corresponding state change.
+
+```powershell
+$j2 = @('--joint','2','--node','2','--model','M8025B','--port','COM3','--build-dir','D:\gp-dreg')
+python tools/run_regression.py --batch 2 --remaining-j2 --power-state cold --run @j2
+```
+
+2B requires state `05`, producer 1,000 ms, RPDO4 type 255 and disabled mode 1. The captures labelled cold instead showed `7F`, 100 ms and type 1. If it recurs, preserve the live capture and verify that the motor supply was actually removed and restored. After a successful 2B-full or 2C-profile checkpoint, resume using its **child phase directory**, matching source and fresh live evidence:
+
+```powershell
+python tools/run_regression.py --batch 2 --resume-from '<successful phase directory>' --power-state warm --run @j2
+```
+
+If the map audit already passed and only 2B needs a fresh cold retry, use `python tools/run_regression.py --batch 2 --phase 2B-full --power-state cold @j2`. The full remaining campaign stops before commissioning if its cold map audit fails.
+
+### Gates before the final motion session
+
+| Gate | Shortest action and acceptance |
+| --- | --- |
+| Unresolved transport defects | Use the existing failing trace signatures to target a torque-inhibited investigation of the active heartbeat ACK loss and TX-slot ISR assertion. Establish a cause and verify the correction or demonstrate bounded fault containment for the released transport build. Nominal stress and isolated self-reception already have scoped evidence. Use the no-peer or self-reception procedures only if they differentiate a live hypothesis or validate a transport change. |
+| Missing implementation and calibration | Populate a reviewed J2 travel/command/feedback profile from independent measurements and connect it to the position and streaming guards. Complete gated absolute and relative moves, reversal, continuous and live-speed transitions, PDO/SYNC interpolation and moving 500 Hz dispatch. Integrate the physical fault-stop and restart observation gate before release. The dormant candidates are engineering input. |
+| Required attended validation | With the transport and profile gates closed, use one instrumented guarded motion session for bounded position and tracking, then staged velocity and reversal, then moving PDO/SYNC and 500 Hz. Retain the independent normal-stop measurement at each required endpoint. End with a separate isolated fault-stop and restart session. Stop on the first failed guard or motion fault and retain independent inhibition. The extended motion and physical fault-stop entries have no released hardware command today. |
+
+For persistence and vendor UI rows, collect the nameplate, UI/configuration and any required before/after power-cycle observations during the existing physical checkpoints. Use an intentional reset diagnostic only when it addresses a change or unresolved restart claim. The optional command `python tools/run_regression.py --batch 3 --only D08-AR --power-state cold @j2` needs independent continuous inhibition across reset. Shut down independently after the result and leave pending targets unresolved until reviewed. If a specific transport hypothesis needs the no-peer or self-reception fixture, use `python tools/run_regression.py --batch 3 --offline isolated @j2` with all actuators disconnected.
+
+### Consolidate and export
+
+Run `python tools/run_regression.py --qualify-j2` offline. The default cutoff includes the 21:05:58 Batch 1 run. Use `--export-zip 'J2_Qualification_ESP32.zip'` to write a new ZIP with the summary and referenced evidence. The command refuses to overwrite an existing ZIP. The report distinguishes register-only, independent and out-of-scope evidence and retains historical source verdicts in JSON.
+
+For independent normal-stop review, place an observer record and its measurement capture alongside the original `DREG4W.log`. Use `Get-FileHash -Algorithm SHA256 '<run directory>\DREG4W.log'` and include the log digest in the record. The independent instrument needs a recorded time reference to zero demand. Enter measured values after review. Required JSON fields are `joint` (2), `node` (2), `log_sha256`, `capture` (measurement file name), `observer`, `instrument`, `time_reference`, `stop_ms`, `stationary_ms`, `movement_seen`, `unexpected_motion`, `cutoff_used_to_stop` and `cutoff_after_test`. The bounded-W criterion uses the existing 1,800 ms zero-demand budget and requires at least 500 ms independently measured stationary dwell. The measurement must show movement, ordinary stop without cutoff intervention, and independent shutdown after the test. Run `python tools/run_regression.py --qualify-j2 --observation '<run directory>\physical-stop.json'`. A qualifying observation applies only to this bounded run. It grants no motion authorization and cannot qualify fault-stop.
 
 ## Current bench entry point
 

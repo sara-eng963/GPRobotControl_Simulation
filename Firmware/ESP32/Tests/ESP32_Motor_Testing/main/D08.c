@@ -1297,6 +1297,10 @@ static bool w_entry(void){
     w_entry_alarm=u_cold_state==4U?0x20U:0U;
     if(!w_entry_snapshot(w_entry_alarm))return false;
     w_warm=w_entry_period==100U||w_entry_mode!=1U||w_entry_alarm!=0U;
+#ifdef DREG4W_IMAGE
+    if(w_warm||u_cold_state!=5U||w_entry_type!=255U||w_entry_cache!=0U)
+        return fail("REG4W_COLD_BASELINE_REQUIRED");
+#endif
     if(w_entry_period==100U)u_fresh_limit=350000LL;
     if(w_entry_alarm){
         /* Only observed consumer-heartbeat timeout may recover, after
@@ -1956,7 +1960,11 @@ static void a_position_test(void){
     printf("D08_A_RX,state=%02X,hb=%u,sw=%04X,bad_id=%03X,bad_dlc=%u,data=",(unsigned)u_cold_state,u_hb_count,(unsigned)u_last_sw,(unsigned)bad_id,(unsigned)bad_dlc);
     for(unsigned i=0;i<bad_dlc&&i<8U;++i)printf("%02X",(unsigned)bad_data[i]);
     putchar('\n');
+#ifdef DREG2R_IMAGE
+    printf("Maintain independent inhibition. Follow the host commissioning or shutdown checkpoint.\n");
+#else
     printf("No movement or enable authorized. Switch off motor supply safely after the read-only capture.\n");
+#endif
 }
 
 /* D08-AP: disabled, independently torque-inhibited register-level
@@ -2380,11 +2388,13 @@ static void ar_before_reset(void){
 }
 static void ar_after_reset(void){
     const uint32_t neutral=ar_retained.neutral,marker=ar_retained.marker;
+    const uint32_t check=ar_retained.check;
+    ar_retained.magic=0U;
     const int reset=(int)esp_reset_reason();
     int32_t signed_neutral=0;memcpy(&signed_neutral,&neutral,4);
     if(reset!=(int)ESP_RST_SW||signed_neutral>INT32_MAX-16||
        marker!=(uint32_t)(signed_neutral+16)||
-       ar_retained.check!=(AR_MAGIC^neutral^marker^UINT32_C(0xC3AC95E1))){
+       check!=(AR_MAGIC^neutral^marker^UINT32_C(0xC3AC95E1))){
         printf("D08_AR_POST,STOPPED,reset_reason=%d,reason=RESET_RECORD_OR_CAUSE\n",reset);
         printf("No CAN initialized. Maintain inhibition and use independent shutdown.\n");
         return;
@@ -2423,7 +2433,6 @@ static void ar_after_reset(void){
         ok?"PASS_RESET_CACHE_ONLY":"STOPPED",reset,passive_state,passive_hb,(unsigned)(silent_tx.start_us!=0),
         cw,sw,alarm,mode,neutral,marker,cache,pos,vel,profile,vel_target,sync_control,u_hb_tx,u_rpdo,u_sync,u_config,
         (unsigned)u_bus.tec,(unsigned)u_bus.rec,(unsigned)u_bus.errors,(unsigned)u_bus.drops,(unsigned)quiet,reason);
-    if(ok)ar_retained.magic=0U;
     printf("Maintain independent inhibition and switch off motor supply. The staged target may remain pending even if active cache is unchanged. No further SYNC, automatic recovery or motion release.\n");
 }
 
@@ -3212,7 +3221,55 @@ static void reg3_offline_suite(void){
     printf("REG3O_END,COMPLETE_OFFLINE,physical_can_tx=0\n");
 }
 #endif
+#ifdef REG_DIAGNOSTIC_IMAGE
+static void reg_diagnostic(void){
+    setvbuf(stdin,NULL,_IONBF,0);
+    unsigned count=0,ticks=100U;
+    int first=0;
+    for(;;){
+        if(!count&&ticks>=100U){
+            printf("%s_READY,joint=%u,node=%u\n",REG_DIAGNOSTIC_IMAGE,
+                   (unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);
+            ticks=0;
+        }
+        int ch=getchar();
+        if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(count)break;continue;}
+        if(!count)first=ch;
+        if(count<2U)++count;
+    }
+    if(count!=1U||first!='r'){
+        printf("%s_END,CANCELLED\n",REG_DIAGNOSTIC_IMAGE);
+        return;
+    }
+#if defined(DREG2R_IMAGE)
+    a_position_test();
+#elif defined(DREG3X_IMAGE)
+    x_no_ack_test();
+#elif defined(DREG3Y_IMAGE)
+    y_loopback_test();
+#elif defined(DREG3A_IMAGE)
+    ar_before_reset();
+#endif
+    printf("%s_END,RETURNED\n",REG_DIAGNOSTIC_IMAGE);
+    fflush(stdout);
+}
+#endif
+
 void app_main(void){
+#ifdef DREG3A_IMAGE
+    if(TEST_JOINT!=2U||NODE!=2U){printf("DREG3A_END,BLOCKED\n");return;}
+    if(ar_retained.magic==AR_MAGIC){
+        ar_after_reset();
+        printf("DREG3A_END,RETURNED\n");
+        fflush(stdout);
+        return;
+    }
+#endif
+#ifdef REG_DIAGNOSTIC_IMAGE
+    reg_diagnostic();return;
+#endif
 #ifdef DREG4K_IMAGE
     reg4_stationary();return;
 #endif

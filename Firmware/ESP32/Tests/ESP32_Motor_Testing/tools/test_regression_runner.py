@@ -115,6 +115,15 @@ class RegressionTests(unittest.TestCase):
         self.assertFalse(entry_2a_expected(rows+[summary.replace("state=05","state=7F")]))
         self.assertFalse(entry_2a_expected(rows[:-1]+[summary]))
         self.assertFalse(entry_2a_expected(rows[:1]*23+[summary]))
+        retained=rows.copy()
+        retained[5]="DISCOVERY,2,0x1017,0,2,0x00000064"
+        retained[20]="DISCOVERY,2,0x1403,2,1,0x00000001"
+        retained+= [summary.replace("state=05","state=7F")]
+        self.assertEqual(assess(case("2B-entry"),CLEAN+retained)[0],"BLOCKED")
+        self.assertEqual(assess({**case("2C-entry"),"live_power":"cold"},CLEAN+retained)[0],"BLOCKED")
+        self.assertEqual(assess({**case("2C-entry"),"live_power":"warm"},CLEAN+retained)[0],"PASS")
+        retained[1]="DISCOVERY,2,0x6040,0,2,0x0000000F"
+        self.assertEqual(assess({**case("2C-entry"),"live_power":"warm"},CLEAN+retained)[0],"BLOCKED")
     def test_stop_vendor_candidate_strict(self):
         lines=[
             "FRAME,1,NMT_TX_REQUEST,0x000,2,8002",
@@ -459,6 +468,44 @@ class Batch1EntryTests(unittest.TestCase):
         self.assertFalse(batch1_entry_state(rows,4)[0])
 
 class QualificationEvidenceTests(unittest.TestCase):
+    def test_remaining_batch2_audits_before_commissioning_and_skips_2a(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from batch_orchestrator import run_batch2
+
+        args=SimpleNamespace(joint=2,node=2,model="M8025B",supply_v=34.0,port="COM3",
+                             remaining_j2=True,resume_from=None,power_state="cold",build_dir=None)
+        phases={"2A":CHAIN_2A,"2B-full":CHAIN_2B_FULL,"2C-profile":CHAIN_2C,"2C-control":CHAIN_2T}
+        cases=[entry for entry in CASES if entry["batch"]==2]
+        for status in ("FAIL","PASS"):
+            with self.subTest(status=status), TemporaryDirectory() as tmp:
+                calls=[]
+                audit=Mock(side_effect=lambda *_: (calls.append("audit") or status,"fixture"))
+                phase=Mock(side_effect=lambda cmd,**_: (calls.append(cmd[cmd.index("--phase")+1]) or 2))
+                with patch("batch_orchestrator.capture_position_audit",audit), \
+                     patch("batch_orchestrator.git_provenance",return_value={"revision":"test"}), \
+                     patch("batch_orchestrator.write_reports"), patch("builtins.print"), \
+                     patch("builtins.input",return_value="r"):
+                    run_batch2(args,Path(tmp),cases,phases,phase)
+                self.assertEqual(calls,["audit"] if status=="FAIL" else ["audit","2B-full"])
+
+    def test_reset_containment_needs_one_ordered_expected_restart(self):
+        from batch3_campaign import assess_reset_containment
+        lines=[
+            "D08_AR_PRE,RESETTING,neutral=0AD84C56,staged=0AD84C66,held=0AD84C56,rpdo=1,tpdo=1,sync=0",
+            "rst:0xc (SW_CPU_RESET)",
+            "D08_AR_BOOT,reset_reason=3,neutral=0AD84C56,staged=0AD84C66,application_tx=0",
+            "D08_AR_POST,PASS_RESET_CACHE_ONLY,reset_reason=3,passive_state=04,passive_hb=32,"
+            "passive_tx=0,cw=0002,sw=0414,alarm=0020,mode=7,neutral=0AD84C56,staged=0AD84C66,"
+            "cache=0AD84C56,actual=0AD84C53,velocity=0000,profile=0,velocity_target=0,"
+            "sync_control=0,hb_tx=0,rpdo=0,sync=0,config=0,tec=0,rec=0,errors=0,drops=0,quiet=1,reason=NONE",
+            "DREG3A_END,RETURNED",
+        ]
+        self.assertEqual(assess_reset_containment(lines)[0],"PASS")
+        self.assertEqual(assess_reset_containment(lines[:1]+lines[2:])[0],"FAIL")
+        self.assertEqual(assess_reset_containment(lines+[lines[1]])[0],"FAIL")
+        self.assertEqual(assess_reset_containment(lines[:3]+[lines[3].replace("hb_tx=0","hb_tx=1")]+lines[4:])[0],"FAIL")
     def test_unit_bound_j2_profile(self):
         from motor_profiles import PROFILES
         self.assertTrue(PROFILES[2].is_j2_reference(2,"M8025BE25B100L"))

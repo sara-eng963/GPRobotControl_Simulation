@@ -12,10 +12,11 @@ import subprocess
 import sys
 import uuid
 from campaign_io import build_and_capture
-from motor_profiles import bench_details
+from motor_profiles import PROFILES, bench_details
 from regression_report import atomic_text, git_provenance, write_reports
 
 READ_IDS=("DREG3R-entry","DREG3R-paired","DREG3R-stress")
+RESET_PRE = r"D08_AR_PRE,RESETTING,neutral=([0-9A-F]{8}),staged=([0-9A-F]{8}),held=([0-9A-F]{8}),rpdo=1,tpdo=1,sync=0"
 OFFLINE_CASES={
     "D05-offline-x":("D05_CODEC_END","pass=43,fail=0"),
     "D05-offline-y":("D05_NODE_CODEC_END","pass=45,fail=0"),
@@ -92,7 +93,11 @@ def run_batch3(args, root, cases):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     folder = root / "regression-results" / (f"campaign_J{args.joint}_batch3_" + stamp + "_" + uuid.uuid4().hex[:8])
     folder.mkdir(parents=True, exist_ok=False)
-    selected = set(HOST_CASES if offline == "host" else OFFLINE_CASES if offline == "esp32" else READ_IDS)
+    isolated={"D08-x":"DREG3X","D08-y":"DREG3Y"}
+    selected = set(HOST_CASES if offline == "host" else OFFLINE_CASES if offline == "esp32" else
+                   isolated if offline == "isolated" else READ_IDS)
+    if args.only=="D08-AR":
+        selected={"D08-AR"}
     rows = {c["id"]: ("BLOCKED", c["reason"] or "No automated evidence acquired") for c in cases}
     for case in cases:
         cid = case["id"]
@@ -104,6 +109,8 @@ def run_batch3(args, root, cases):
             rows[cid] = ("BLOCKED", "Outside this selected-node retest")
     paths = {cid: folder / "DREG3R.log" for cid in READ_IDS}
     paths.update({cid: folder / "DREG3O.log" for cid in OFFLINE_CASES})
+    paths.update({cid: folder / (image+".log") for cid,image in isolated.items()})
+    paths["D08-AR"]=folder/"DREG3A.log"
     current = next(iter(sorted(selected)))
     try:
         if offline == "host":
@@ -131,6 +138,21 @@ def run_batch3(args, root, cases):
                                           f"REG3O_READY,joint={args.joint},node={args.node},physical_can_tx=0",
                                           "O", "REG3O_END,")
                 rows.update(assess_offline(lines))
+        elif offline == "isolated":
+            if input("Disconnect every motor and other CAN node. Confirm only the isolated ESP32 transceiver remains. Enter ISOLATED: ").strip()=="ISOLATED":
+                for cid,image in isolated.items():
+                    current=cid
+                    lines=build_and_capture(args,root,folder,image,
+                        f"{image}_READY,joint={args.joint},node={args.node}","r",f"{image}_END,",fence=True)
+                    rows[cid]=assess_isolated(cid,lines)
+        elif args.only=="D08-AR":
+            metadata.update(bench_details(args))
+            if PROFILES[args.joint].is_j2_reference(args.node,args.model) and input(
+                    "Confirm a stationary isolated J2 fixture, verified cold disabled startup, rated supply, sole controller, "
+                    "independent cutoff and continuous physical torque inhibition across ESP32 reboot. Enter RESETTEST: ").strip()=="RESETTEST":
+                lines=build_and_capture(args,root,folder,"DREG3A","DREG3A_READY,joint=2,node=2","r",
+                                        "DREG3A_END,",fence=True,reset_marker=RESET_PRE)
+                rows["D08-AR"]=assess_reset_containment(lines)
         else:
             metadata.update(bench_details(args))
             current = READ_IDS[0]
@@ -151,3 +173,44 @@ def run_batch3(args, root, cases):
     if args.only or offline:
         return int(any(rows[cid][0] != "PASS" for cid in selected))
     return int(any(verdict not in ("PASS", "NOT APPLICABLE") for verdict, _ in rows.values()))
+
+
+def assess_isolated(cid,lines):
+    if cid=="D08-x":
+        terminal=lines.count("D08_X_END,EXPECTED_TX_FAILURE_REVIEW_FLAGS,attempted=1,physical_motion_commands=0")==1
+        errors=[line for line in lines if line.startswith("D2D_BUS_ERROR,")]
+        pure_ack=bool(errors) and all(line.endswith(",arb_lost=0,bit_err=0,form_err=0,stuff_err=0,ack_err=1") for line in errors)
+        if terminal and pure_ack and lines.count(f"D2D_ERROR_SUMMARY,events={len(errors)},trace_drops=0")==1:
+            return "PASS","Isolated no-peer ACK error classified, failed TX contained. Historical moving ACK cause remains open."
+    elif cid=="D08-y":
+        terminal=[line for line in lines if line.startswith("D08_Y_END,")]
+        if len(terminal)==1 and re.fullmatch(
+                r"D08_Y_END,PASS,completed=12000,expected=12000,max_tx_us=[1-9]\d*,max_cycle_us=[1-9]\d*,tec=0,rec=0,errors=0,drops=0,quiet=1,reason=NONE",terminal[0]):
+            return "PASS","12000 isolated self-receptions with clean timed transport. No external arbitration was induced."
+    return "FAIL","Missing or invalid isolated transport evidence"
+
+
+def assess_reset_containment(lines):
+    if any(line.startswith(("Guru Meditation","assert failed:","abort()")) for line in lines):
+        return "FAIL","Unexpected ESP32 fault during the intentional reset test"
+    def one(prefix):
+        matches=[line for line in lines if line.startswith(prefix)]
+        return matches[0] if len(matches)==1 else ""
+
+    before=re.fullmatch(RESET_PRE,one("D08_AR_PRE,"))
+    reset=[line for line in lines if line.startswith("rst:")]
+    if (before and int(before[2],16)-int(before[1],16)==16 and before[1]==before[3] and len(reset)==1 and
+            re.match(r"^rst:0xc(?:\s|\(|$)",reset[0]) and
+            one("D08_AR_BOOT,")==f"D08_AR_BOOT,reset_reason=3,neutral={before[1]},staged={before[2]},application_tx=0"):
+        after=one("D08_AR_POST,")
+        terminal=re.fullmatch(
+            r"D08_AR_POST,PASS_RESET_CACHE_ONLY,reset_reason=3,passive_state=04,passive_hb=[1-9]\d*,"
+            r"passive_tx=0,cw=0002,sw=(?:0414|0434|0014),alarm=0020,mode=7,"
+            rf"neutral={before[1]},staged={before[2]},cache={before[1]},actual=[0-9A-F]{{8}},"
+            r"velocity=(?:0000|0001|FFFF),profile=0,velocity_target=0,sync_control=[01],"
+            r"hb_tx=0,rpdo=0,sync=0,config=0,tec=0,rec=0,errors=0,drops=0,quiet=1,reason=NONE",after)
+        ordered=(terminal and lines.index(before[0])<lines.index(reset[0])<
+                 lines.index(one("D08_AR_BOOT,"))<lines.index(after))
+        if ordered and one("DREG3A_END,")=="DREG3A_END,RETURNED":
+            return "PASS","Inhibited intentional reset retained neutral cache and produced no automatic control TX. Physical stopping remains separate."
+    return "FAIL","Missing or inconsistent intentional reset, watchdog or neutral cache evidence"

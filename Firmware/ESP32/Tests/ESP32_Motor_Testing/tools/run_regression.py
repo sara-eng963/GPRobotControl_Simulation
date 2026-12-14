@@ -115,7 +115,11 @@ def assess(case, lines):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
     if case["id"]=="2C-entry":
-        return ("PASS","Cold J2 mode1 entry baseline") if entry_2b_expected(lines) else ("FAIL","Cold mode1 entry not established")
+        if case.get("live_power")=="warm" and retained_mode1(lines):
+            return "PASS","Exact retained PRE-OP mode1 baseline; the existing inhibited D05 guard remains active"
+        if entry_2b_expected(lines):
+            return "PASS","J2 default mode1 entry baseline"
+        return "BLOCKED",entry_rejection(lines)
     if case["id"] in CONFIRM_2C or case["id"] in CHAIN_2T:
         if "D05_STARTUP,PASS" not in lines or has("D05_REG_CANCELLED"):
             return "FAIL","Original D05 startup/confirmation incomplete"
@@ -203,7 +207,7 @@ def assess(case, lines):
             return "PASS","Inhibited heartbeat recovery and watchdog return; no restart authorization"
         return "FAIL","Original D04N recovery/return evidence incomplete"
     if case["id"]=="2B-entry":
-        return ("PASS","Cold J2 entry register baseline; independent inhibition required") if entry_2b_expected(lines) else ("FAIL","Cold baseline not established; no configuration writes or NMT permitted")
+        return ("PASS","Cold J2 entry register baseline; independent inhibition required") if entry_2b_expected(lines) else ("BLOCKED",entry_rejection(lines))
     if case["id"] in CHAIN_2B[1:]:
         cid=case["id"]
         if re.search(r"(?m)^(?:D04[I-K] (?:STOPPED|CANCELLED)|TIMEOUT,|ABORT,|PROFILE_MISMATCH,|FRAME,[^\n]*ORPHAN_SDO)",log):
@@ -424,9 +428,9 @@ def reviewed_stop_evidence(command_folder, observation_folder):
             raise ValueError(cid+" observation criteria not met")
     return {"command":str(first),"observation":str(second)}
 
-def entry_2a_expected(lines, warm_mode7=False, alarm_mode1=False):
+def entry_2a_expected(lines, warm_mode7=False, alarm_mode1=False, retained=False):
     """Verify exact original 23-register discovery, not a guessed state."""
-    state="04" if alarm_mode1 else "7F" if warm_mode7 else "05"
+    state="04" if alarm_mode1 else "7F" if warm_mode7 or retained else "05"
     if lines.count(f"D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state={state},valid=23,total=23,reason=NONE")!=1:
         return False
     od=(
@@ -451,6 +455,9 @@ def entry_2a_expected(lines, warm_mode7=False, alarm_mode1=False):
         expected.update({(0x6060,0):7,(0x1017,0):100,(0x1403,2):1,(0x607A,0):0,(0x261C,0):0})
     if alarm_mode1:
         expected.update({(0x260E,0):0x20,(0x1017,0):100,(0x6081,0):0,(0x6083,0):100,(0x1403,2):255,(0x261C,0):0})
+    if retained:
+        expected.update({(0x1017,0):100,(0x1403,2):1,(0x607A,0):0,(0x261C,0):0,
+                         (0x6081,0):1500,(0x6083,0):100})
     return (all(values[k]==v for k,v in expected.items()) and
             values[(0x1403,2)] in (1,255) and
             values[(0x606C,0)] in (0,1,65535) and
@@ -461,6 +468,19 @@ def entry_2b_expected(lines):
             "DISCOVERY,2,0x1403,2,1,0x000000FF" in lines and
             "DISCOVERY,2,0x607A,0,4,0x00000000" in lines and
             "DISCOVERY,2,0x261C,0,2,0x00000000" in lines)
+
+
+def retained_mode1(lines):
+    return entry_2a_expected(lines,retained=True)
+
+
+def entry_rejection(lines):
+    if retained_mode1(lines):
+        return ("Live inhibited PRE-OP retained mode1: 1017=100 ms, 1403:02=1; "
+                "cold 2B requires 05, 1000 ms and type 255. No state change sent")
+    snapshot=[line for line in lines if line.startswith(("D05_DISCOVERY,","DISCOVERY,2,0x1017,",
+                                                          "DISCOVERY,2,0x1403,2,","DISCOVERY,2,0x6060,"))]
+    return "Entry prerequisite mismatch; no state change sent. " + "; ".join(snapshot)
 
 def reviewed_2b_resume(folder):
     folder=folder.resolve()
@@ -496,7 +516,8 @@ def reviewed_2c_resume(folder):
     if folder.parent!=(ROOT/"regression-results").resolve() or not re.fullmatch(r"J2_node2_\d{8}T\d{6}Z",folder.name):
         raise ValueError("Select the original J2 completed 2B tail evidence")
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
-    if (meta.get("joint"),meta.get("node"),meta.get("batch"),meta.get("phase"))!=(2,2,2,"2B-tail") or meta.get("power_state")!="warm":
+    if ((meta.get("joint"),meta.get("node"),meta.get("batch"))!=(2,2,2) or
+            (meta.get("phase"),meta.get("power_state")) not in (("2B-tail","warm"),("2B-full","cold"))):
         raise ValueError("Prior watchdog run provenance mismatch")
     validate_j2_checkpoint(folder,meta,TAIL_2B)
     for cid in TAIL_2B:
@@ -511,12 +532,12 @@ def reviewed_control_resume(folder):
     if folder.parent!=(ROOT/"regression-results").resolve() or not re.fullmatch(r"J2_node2_\d{8}T\d{6}Z",folder.name):
         raise ValueError("Select original J2 completed D05 profile/readiness run")
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
-    if (meta.get("joint"),meta.get("node"),meta.get("batch"),meta.get("phase"),meta.get("power_state"))!=(2,2,2,"2C-profile","cold"):
+    if (meta.get("joint"),meta.get("node"),meta.get("batch"),meta.get("phase"))!=(2,2,2,"2C-profile") or meta.get("power_state") not in ("cold","warm"):
         raise ValueError("Prior D05 profile/readiness provenance mismatch")
     validate_j2_checkpoint(folder,meta,CHAIN_2C)
     for cid in CHAIN_2C:
         case=next(c for c in CASES if c["id"]==cid)
-        if assess(case,(folder/(cid+".log")).read_text(encoding="utf-8").splitlines())[0]!="PASS":
+        if assess({**case,"live_power":meta["power_state"]},(folder/(cid+".log")).read_text(encoding="utf-8").splitlines())[0]!="PASS":
             raise ValueError("Prior D05 evidence rejected: "+cid)
     return {"folder":str(folder),"revision":meta["revision"]}
 
@@ -686,7 +707,12 @@ def main(argv=None, *, authorized_phase=False):
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
     p.add_argument("--check",action="store_true",help="Run offline runner tests only; no build or serial access")
     p.add_argument("--review-log",type=Path,help="Offline Batch 4 motion log assessment only; no hardware access")
+    p.add_argument("--qualify-j2",action="store_true",help="Consolidate J2 captures offline")
+    p.add_argument("--since",help="UTC evidence cutoff for --qualify-j2 (YYYYMMDDTHHMMSSZ)")
+    p.add_argument("--observation",type=Path,help="Independent normal-stop measurement record for --qualify-j2")
+    p.add_argument("--export-zip",type=Path,help="Create a new offline J2 evidence ZIP")
     p.add_argument("--phase-result",type=Path,help=argparse.SUPPRESS)
+    p.add_argument("--remaining-j2",action="store_true",help="Batch 2 cold mapping audit and 2B/2C chain, skipping completed 2A")
     p.add_argument("--resume-from",type=Path,help="Continue Batch 2 from a reviewed configuration or watchdog run; follow the required power checkpoint")
     p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail","2C-profile","2C-control"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
@@ -696,7 +722,7 @@ def main(argv=None, *, authorized_phase=False):
     p.add_argument("--model",help="Actual nameplate or reviewed model designation")
     p.add_argument("--supply-v",type=float,help="Measured motor supply voltage in volts")
     p.add_argument("--run",action="store_true",help="Select the entire batch directly; physical checkpoints still apply")
-    p.add_argument("--offline",choices=("host","esp32"),help="Batch 3 isolated host or disconnected ESP32 tests")
+    p.add_argument("--offline",choices=("host","esp32","isolated"),help="Batch 3 host, disconnected ESP32, or isolated transceiver tests")
     p.add_argument("--port",default="COM3")
     p.add_argument("--build-dir",type=Path,help="Short absolute build directory; defaults to a checkout-specific folder in the OS temp directory")
     select=p.add_mutually_exclusive_group()
@@ -709,6 +735,21 @@ def main(argv=None, *, authorized_phase=False):
     p.add_argument("--observe-seconds",type=int)
     args=p.parse_args(argv)
     args.authorized_phase=authorized_phase
+    if args.remaining_j2 and (args.batch!=2 or args.power_state!="cold" or args.phase or
+                              args.only or args.resume_from or args.start or args.offline):
+        p.error("--remaining-j2 requires --batch 2 --power-state cold and a fresh, grouped campaign")
+    if args.qualify_j2:
+        if args.batch or args.phase or args.review_log or args.check or args.plan or args.resume_from or args.only or args.start or args.run or args.offline:
+            p.error("--qualify-j2 is an exclusive offline operation")
+        from j2_qualification import BASELINE, consolidate
+        since=args.since or BASELINE
+        try:
+            datetime.datetime.strptime(since,"%Y%m%dT%H%M%SZ")
+            return consolidate(ROOT,CASES,assess,since=since,observation=args.observation,export=args.export_zip)
+        except (OSError,ValueError,KeyError) as exc:
+            p.error(str(exc))
+    if args.observation or args.export_zip or args.since:
+        p.error("Evidence grouping and export options require --qualify-j2")
     if args.offline:
         if args.batch not in (None,3) or args.only or args.start or args.resume_from or args.phase:
             p.error("--offline selects a separate Batch 3 scope")
@@ -742,6 +783,10 @@ def main(argv=None, *, authorized_phase=False):
     if args.check:
         return subprocess.run([sys.executable,str(Path(__file__).with_name("test_regression_runner.py"))],cwd=ROOT).returncode
     if args.plan:
+        if args.remaining_j2:
+            ordered=("D08-a",)+CHAIN_2B_FULL+CHAIN_2C+CHAIN_2T
+            by_id={case["id"]:case for case in cases}
+            cases=[by_id[cid] for cid in ordered]
         for c in cases:
             print(f'{c["id"]:24} {c["mode"]:8} {c["scope"]} | {c["reason"]}')
             if c.get("stage"):
@@ -773,15 +818,22 @@ def main(argv=None, *, authorized_phase=False):
         from batch4_campaign import run_batch4
         return run_batch4(args,ROOT,cases)
     if args.batch==3:
-        if (args.phase or args.start or args.only not in (None,"DREG3R") or args.resume_from or args.stop_command_evidence
+        if (args.phase or args.start or args.only not in (None,"DREG3R","D08-AR") or args.resume_from or args.stop_command_evidence
             or args.stop_observation_evidence or args.phase_result or args.continue_known_od_timeouts
             or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Batch 3 uses its reviewed campaign; no legacy phase or isolated test flags")
         if args.joint is None or args.node is None:
             p.error("Batch 3 requires explicit --joint and --node")
+        if args.only=="D08-AR" and (args.joint,args.node,args.power_state)!=(2,2,"cold"):
+            p.error("D08-AR requires a separately verified cold J2/node 2 checkpoint")
         from batch3_campaign import run_batch3
         return run_batch3(args,ROOT,cases)
     if args.batch==2 and args.phase is None:
+        if args.only=="D08-a":
+            if args.power_state!="cold" or args.resume_from or args.phase_result:
+                p.error("D08-a requires a verified cold entry and no continuation arguments")
+            from batch_orchestrator import run_position_audit
+            return run_position_audit(args,ROOT,cases)
         if (args.start or args.only or args.continue_known_od_timeouts or args.stop_command_evidence or args.stop_observation_evidence or args.phase_result
             or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Full Batch 2 manages checkpoints and timing internally. Phase-specific flags require --phase.")
@@ -862,8 +914,8 @@ def main(argv=None, *, authorized_phase=False):
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
     if chain2b and not tail2b and args.power_state!="cold":
         p.error("2B requires actual operator-confirmed motor cold start")
-    if chain2c and args.power_state!="cold":
-        p.error("2C profile tests require actual cold mode1 entry after watchdog phase")
+    if chain2c and args.power_state not in ("cold","warm"):
+        p.error("2C profile tests require explicit cold or warm power history and an exact mode1 entry")
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
@@ -898,7 +950,7 @@ def main(argv=None, *, authorized_phase=False):
     elif control2c:
         print("Original D05-t includes logical enable. Continuous independent physical torque inhibition across every transition is mandatory; emergency cutoff alone is not sufficient. No motion authorization.")
     elif chain2c:
-        print("2C: cold discovery, original D05 profile retention and register readiness; no enable, target, SYNC or motion.")
+        print("2C: read-only entry verification, then original inhibited D05 profile retention and readiness.")
     elif chain2b:
         print("2B: "+("warm verified configuration continuation, OD diagnostics and inhibited watchdog recovery/withdrawal" if tail2b else "cold entry, original mode/configuration tests"+(", OD diagnostics and inhibited watchdog recovery/withdrawal" if full2b else ""))+". No enable, target, SYNC or NMT Start.")
     elif recover2a:
@@ -928,7 +980,7 @@ def main(argv=None, *, authorized_phase=False):
     if chain2b and not authorized_phase and input(("Confirm same motor, unchanged power/state since D04K, no intervening commands and continuous independent torque inhibition. " if tail2b else "Confirm reviewed cold configuration chain and continuous independent torque inhibition. Keep motor power unchanged after cold entry. ")+"Type CHAIN2B: ").strip()!="CHAIN2B":
         print("Cancelled; no hardware access.")
         return 2
-    if chain2c and not authorized_phase and input("Confirm cold mode1 entry and continuous independent physical inhibition. Retain motor power through p/r. Type CHAIN2C: ").strip()!="CHAIN2C":
+    if chain2c and not authorized_phase and input("Confirm actual mode1 startup history and continuous independent physical inhibition. Retain motor power through p/r. Type CHAIN2C: ").strip()!="CHAIN2C":
         print("Cancelled; no hardware access.")
         return 2
     if control2c and not authorized_phase and input("Confirm the same motor, retained power/state, no intervening commands and independently verified continuous physical torque inhibition. Type INHIBITCONTROL: ").strip()!="INHIBITCONTROL":
@@ -1063,7 +1115,7 @@ def main(argv=None, *, authorized_phase=False):
                 lines=bench.run(c,args)
                 bench.check_terminal("REG_RETURNED,")
                 (folder/(current+".log")).write_text("\n".join(lines)+"\n",encoding="utf-8")
-                status,reason=assess(c,lines)
+                status,reason=assess({**c,"live_power":args.power_state},lines)
                 if full2b and current in ("D03-abort","D03-modes") and known_od_timeout(c,lines,args.joint,args.node):
                     status,reason="VENDOR_SPECIFIC","Original OD criterion FAIL; exact PRE-OP J2 timeout reproduced after clean receive-only quarantine"
                 results[current]=(status,reason)
@@ -1081,6 +1133,8 @@ def main(argv=None, *, authorized_phase=False):
                         print("REG_ENTRY,PASS,"+entry_reason,flush=True)
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
+                if current in ("2B-entry","2C-entry") and status!="PASS":
+                    break
                 if status=="FAIL":
                     if chain2a and current=="D04D" and stop_silence_candidate(lines):
                         results[current]=("REVIEW","Original 04 heartbeat criterion FAIL; exact J2 silent STOP candidate, D04E/F required")
@@ -1142,6 +1196,13 @@ def main(argv=None, *, authorized_phase=False):
         print("No automatic retry. Maintain independent inhibition and verify safe state.")
     finally:
         if bench is not None: bench.close()
+        if args.batch==1 and args.power_state=="cold" and (args.joint,args.node)==(2,2):
+            from j2_evidence import cold_diagnostics
+            candidates={"PROD-identity":"DPROD","D03-cold":"D03-cold","D03-r":"D03-r",
+                        "D03-a":"D03-a","D03-9":"D03-9","D04":"D04"}
+            logs={cid:(folder/(name+".log")).read_text(encoding="utf-8").splitlines()
+                  for cid,name in candidates.items() if (folder/(name+".log")).is_file()}
+            cold_diagnostics(results,logs)
         save()
         report()
     if args.phase_result is not None:

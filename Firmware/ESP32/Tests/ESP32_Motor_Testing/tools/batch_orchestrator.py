@@ -7,12 +7,54 @@ import csv
 import datetime
 import json
 from pathlib import Path
+import re
+import subprocess
 import uuid
+from campaign_io import build_and_capture
 from motor_profiles import PROFILES, bench_details
 from regression_report import git_provenance, verify_manifest, write_reports
 
 PHASES = ("2A", "2B-full", "2C-profile", "2C-control")
+REMAINING_PHASES = PHASES[1:]
 VENDOR_CASES = frozenset(("D04D","D04I","D04J","D03-abort","D03-modes"))
+
+
+def assess_position_audit(lines):
+    maps=lines.count("D08_A_MAP_SUMMARY,matched=20,mismatched=0,observed=5")==1
+    end=[line for line in lines if line.startswith("D08_A_END,")]
+    if maps and len(end)==1 and re.fullmatch(
+            r"D08_A_END,POSITION_MAPPING_READ_ONLY,config_writes=0,hb_tx=0,rpdo=0,sync=0,tec=0,rec=0,errors=0,drops=0,index=[0-9A-F]{4},bad_value=[0-9A-F]{8},reason=NONE",end[0]):
+        return "PASS","Position interface acquired with 20 matching map values and five observed types; no actuation"
+    return "FAIL","Position map, disabled baseline or clean read-only completion missing"
+
+
+def capture_position_audit(args,root,folder):
+    lines=build_and_capture(args,root,folder,"DREG2R","DREG2R_READY,joint=2,node=2",
+                            "r","DREG2R_END,",fence=True)
+    return assess_position_audit(lines)
+
+
+def run_position_audit(args,root,cases):
+    stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    folder=root/"regression-results"/(f"campaign_J{args.joint}_batch2_"+stamp+"_"+uuid.uuid4().hex[:8])
+    folder.mkdir(parents=True)
+    metadata={**git_provenance(root),"joint":args.joint,"node":args.node,"batch":2,
+              "power_state":args.power_state,"port":args.port}
+    cid="D08-a"
+    rows={case["id"]:("BLOCKED","Outside the selected position-interface audit") for case in cases}
+    try:
+        metadata.update(bench_details(args))
+        if PROFILES[args.joint].is_j2_reference(args.node,args.model) and input(
+                "Verify actual cold motor startup, stationary secured fixture, rated supply, sole controller and continuous independent torque inhibition. Enter INHIBITED: ").strip()=="INHIBITED":
+            rows[cid]=capture_position_audit(args,root,folder)
+        else:
+            rows[cid]=("BLOCKED","Reviewed J2 and the independent inhibited cold checkpoint are required")
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError,EOFError,KeyboardInterrupt) as exc:
+        rows[cid]=("FAIL",str(exc) or "Interrupted")
+    (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
+    write_reports(folder,cases,rows,metadata,{cid:folder/"DREG2R.log"})
+    print(cid,*rows[cid],"Evidence",folder)
+    return int(rows[cid][0]!="PASS")
 
 def eligible_for_next(phase, ids, rows, complete, rc):
     if not complete or rc not in (0,1) or not ids:
@@ -78,12 +120,21 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
         write_reports(campaign,cases,results,metadata)
         print("Batch 2 state changes blocked. Evidence:",campaign)
         return 1
-    phases=PHASES
+    remaining=args.remaining_j2
+    phases=REMAINING_PHASES if remaining else PHASES
     if args.resume_from:
         from run_regression import reviewed_2b_resume, reviewed_2c_resume, reviewed_control_resume
         try:
             meta=json.loads((args.resume_from/"metadata.json").read_text(encoding="utf-8"))
-            if meta.get("phase") in ("2B-config","2B-full"):
+            if meta.get("phase")=="2B-full":
+                try:
+                    reviewed_2c_resume(args.resume_from)
+                except (OSError,ValueError,KeyError):
+                    reviewed_2b_resume(args.resume_from)
+                    phases=("2B-tail","2C-profile","2C-control")
+                else:
+                    phases=("2C-profile","2C-control")
+            elif meta.get("phase")=="2B-config":
                 reviewed_2b_resume(args.resume_from)
                 phases=("2B-tail","2C-profile","2C-control")
             elif meta.get("phase")=="2B-tail":
@@ -100,11 +151,11 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
                           dict.fromkeys((c["id"] for c in cases),("BLOCKED","Resume evidence rejected: "+str(exc))),
                           metadata)
             return 2
-    scheduled=[cid for phase in phases for cid in phase_ids[phase]]
+    scheduled=(["D08-a"] if remaining else [])+[cid for phase in phases for cid in phase_ids[phase]]
     all_ids={c["id"] for c in cases}
     if len(scheduled)!=len(set(scheduled)) or not set(scheduled)<=all_ids:
         raise ValueError("Invalid campaign inventory")
-    integrated={cid for phase in PHASES for cid in phase_ids[phase]}
+    integrated={"D08-a"} | {cid for phase in PHASES for cid in phase_ids[phase]}
     rows={c["id"]:{"status":"NOT RUN" if c["id"] in integrated else "BLOCKED",
                    "reason":("Not reached" if c["id"] in scheduled else "Outside current continuation; prior evidence not inherited") if c["id"] in integrated else "Not yet integrated: "+c["reason"],
                    "source":""} for c in cases}
@@ -128,9 +179,17 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
                 reached_all=False
                 continue
             warm=phase in ("2B-tail","2C-control") or (phase=="2A" and args.power_state=="warm")
+            if phase=="2C-profile":
+                startup=input("2C entry check. Enter cold after verified motor repower, warm for retained inhibited mode1, or skip: ").strip().lower()
+                if startup not in ("cold","warm"):
+                    reached_all=False
+                    break
+                warm=startup=="warm"
             if warm:
                 if phase=="2A":
                     print("\nWarm start: the live read-only entry must match the original reviewed 2A mode1 baseline. No automatic recovery.")
+                elif phase=="2C-profile":
+                    print("2C accepts the exact retained disabled mode1 profile after live discovery. Maintain independent inhibition.")
                 else:
                     print("\nContinuation: retain the configuration established by "+("D05-r" if phase=="2C-control" else "D04K")+". Do not power-cycle.")
                 prompt="Confirm unchanged motor power/state, no intervening commands and continuous independent inhibition. Enter r: "
@@ -141,6 +200,19 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
             if input(prompt).strip()!="r":
                 reached_all=False
                 break
+            if remaining and phase=="2B-full":
+                try:
+                    status,reason=capture_position_audit(args,root,campaign)
+                except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
+                    status,reason="FAIL",str(exc)
+                rows["D08-a"]={"status":status,"reason":reason,"source":str(campaign/"DREG2R.log")}
+                save()
+                print("D08-a",status,reason)
+                if status!="PASS":
+                    print("Cold mapping prerequisite not met. No commissioning commands will be sent.")
+                    reached_all=False
+                    break
+                print("Retain the same cold motor power and inhibition. 2B rechecks the entry before any write.")
             pointer=campaign/(phase+".json")
             cmd=["--batch","2","--phase",phase,
                  "--joint",str(args.joint),"--node",str(args.node),"--port",args.port,
