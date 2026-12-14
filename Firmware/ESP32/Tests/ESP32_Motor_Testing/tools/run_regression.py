@@ -20,7 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = Path(__file__).with_name("regression_inventory.json")
 CASES = json.loads(INVENTORY.read_text(encoding="utf-8"))["cases"]
-CHAIN_2A = ("D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H")
+CHAIN_2A = ("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H")
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 
 def assess(case, lines):
@@ -41,6 +41,8 @@ def assess(case, lines):
     if not diag or any(int(a)!=int(b) or failure!='NONE' or any(int(v)!=0 for v in (d,e,f)) for a,b,failure,d,e,f in diag):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
+    if case["id"]=="2A-entry":
+        return ("PASS","Reviewed 2A entry register baseline; physical inhibition independent") if entry_2a_expected(lines) else ("FAIL","2A entry baseline not established; no configuration writes permitted")
     if case["id"] in CHAIN_2A and case["id"]!="D04-fast":
         cid=case["id"]
         markers={
@@ -120,6 +122,33 @@ def known_od_timeout(case, lines, joint, node):
         return False
     diag=re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),",log)
     return bool(diag) and all(int(a)==seq and int(b)==seq for a,b in diag)
+
+def entry_2a_expected(lines):
+    """Verify exact original 23-register discovery, not a guessed state."""
+    if lines.count("D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state=05,valid=23,total=23,reason=NONE")!=1:
+        return False
+    od=(
+        (0x2615,0,2),(0x6040,0,2),(0x6041,0,2),(0x260E,0,2),
+        (0x6060,0,1),(0x1017,0,2),(0x1016,0,1),(0x1016,1,4),
+        (0x6064,0,4),(0x607A,0,4),(0x606C,0,2),(0x6078,0,2),
+        (0x6079,0,2),(0x6081,0,4),(0x6083,0,4),(0x60FF,0,4),
+        (0x260A,0,2),(0x260B,0,2),(0x261C,0,2),
+        (0x1403,1,4),(0x1403,2,1),(0x1803,1,4),(0x1803,2,1))
+    rows=re.findall(r"(?m)^DISCOVERY,2,0x([0-9A-Fa-f]{4}),(\d+),(\d+),0x([0-9A-Fa-f]{8})\s*$","\n".join(lines))
+    if len(rows)!=len(od):
+        return False
+    if tuple((int(i,16),int(s),int(w)) for i,s,w,v in rows)!=od:
+        return False
+    values={(int(i,16),int(s)):int(v,16) for i,s,w,v in rows}
+    expected={(0x2615,0):2,(0x6040,0):2,(0x6041,0):0x0414,
+              (0x260E,0):0,(0x6060,0):1,(0x1017,0):1000,
+              (0x1016,0):1,(0x1016,1):0x007F07D0,
+              (0x60FF,0):0,(0x260A,0):32768,(0x260B,0):8192,
+              (0x1403,1):0x502,(0x1803,1):0x482,(0x1803,2):255}
+    return (all(values[k]==v for k,v in expected.items()) and
+            values[(0x1403,2)] in (1,255) and
+            values[(0x606C,0)] in (0,1,65535) and
+            324*327<=values[(0x6079,0)]*10<=396*327)
 
 def fast_heartbeat_expected(lines):
     """Only the known J2 idle TPDO4 absence is eligible for an explicit
@@ -291,8 +320,8 @@ def main():
         if not 1<=args.node<=126: p.error("Invalid node")
     if chain2a and (args.joint,args.node)!=(2,2):
         p.error("2A candidate currently reviewed only for J2/node2")
-    if chain2a and args.power_state!="warm":
-        p.error("2A requires verified retained healthy operational mode1 configuration; record warm history")
+    if chain2a and args.power_state not in ("warm","cold"):
+        p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
