@@ -139,6 +139,13 @@ def run_batch3(args,root,cases):
         return finish()
     print("Batch 3 includes eight original offline firmware tests followed by selected-node read-only transport.")
     print("No state restoration, torque enable, configuration writes or motion.")
+    model=input("Actual actuator nameplate/model: ").strip()
+    supply=input("Measured model-rated supply (value and units): ").strip()
+    if not model or not supply:
+        return finish()
+    metadata=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
+    metadata.update(model=model,supply=supply)
+    (folder/"metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     if input("Confirm physical stop, continuous independent inhibition, rated supply, sole controller and actual selected motor/node. Type INHIBITED3: ").strip()!="INHIBITED3":
         return finish()
     from campaign_io import build_and_capture
