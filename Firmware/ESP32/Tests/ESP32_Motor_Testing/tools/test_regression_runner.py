@@ -134,6 +134,9 @@ class RegressionTests(unittest.TestCase):
         f=["D04F RESULT: NO_SDO_RESPONSE;"]
         counters=CLEAN[:-1]+[CLEAN[-1].replace("222","1")]
         self.assertEqual(assess(case("D04F"),counters+f)[0],"PASS")
+        self.assertEqual(assess(case("D04F"),counters)[0],"FAIL")
+        self.assertEqual(assess(case("D04F"),counters+["D04F RESULT: VALID_SDO_RESPONSE;"])[0],"FAIL")
+        self.assertEqual(assess(case("D04F"),counters+["D04F RESULT: EXPLICIT_ABORT;"])[0],"FAIL")
         self.assertEqual(assess(case("D04F"),counters+f+["FRAME,123,RX_OBSERVED,0x582,8,0000000000000000"])[0],"FAIL")
     def test_2a_restart_reason(self):
         ready="REG_READY,version=2a,joint=2,node=2"
