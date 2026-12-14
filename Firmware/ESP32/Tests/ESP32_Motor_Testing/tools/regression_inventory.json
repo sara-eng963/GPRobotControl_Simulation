@@ -701,6 +701,33 @@
     },
     {
       "batch": 3,
+      "id": "DREG3R-entry",
+      "image": "DREG3R",
+      "selector": "R",
+      "mode": "CAMPAIGN",
+      "scope": "Mode1 alarm-state entry and snapshot",
+      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+    },
+    {
+      "batch": 3,
+      "id": "DREG3R-paired",
+      "image": "DREG3R",
+      "selector": "R",
+      "mode": "CAMPAIGN",
+      "scope": "5000 paired 2ms feedback cycles in guarded bursts",
+      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+    },
+    {
+      "batch": 3,
+      "id": "DREG3R-stress",
+      "image": "DREG3R",
+      "selector": "R",
+      "mode": "CAMPAIGN",
+      "scope": "4000 mixed-register reads in guarded bursts",
+      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+    },
+    {
+      "batch": 3,
       "id": "D07-r",
       "image": "D07",
       "selector": "r",
