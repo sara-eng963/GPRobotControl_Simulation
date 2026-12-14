@@ -289,5 +289,45 @@ class RegressionTests(unittest.TestCase):
         b.restart()
         self.assertEqual(b.sent,["NEXT"])
 
+class Batch3EvidenceTests(unittest.TestCase):
+    def fixture(self):
+        return [
+            "TWAI_DIAG_CONFIG,sample_requested_permill=0,tx_fence=0,retry=0",
+            "REG3_RESULT,ENTRY,PASS,mode=1,rpdo4_type=255,sync_control=0,cache=0AD84C51",
+            "REG3_RESULT,PAIRED,PASS,cycles=5000,reads=10000,max_release_to_pair_us=692,reason=NONE",
+            "REG3_RESULT,STRESS,PASS,reads=4000,max_request_to_rx_us=346,reason=NONE",
+            "State: 0","TEC: 0","REC: 0","Bus errors: 0","RX drops: 0","TX blocked: NO",
+            "TWAI_DIAG,attempts=15859,successes=15859,failure=NONE,callback_drops=0,error_events=0,error_trace_drops=0,tx_queue_free=4",
+            "REG3_END,COMPLETE_READ_ONLY,hb=166,cache=0AD84C51,actual=0AD84C52",
+        ]
+    def test_reviewed_campaign_inventory(self):
+        from batch3_campaign import READ_IDS,HOST_CASES
+        self.assertTrue(set(READ_IDS+tuple(HOST_CASES)) <= {c["id"] for c in CASES if c["batch"]==3})
+    def test_valid_evidence(self):
+        from batch3_campaign import assess_readonly
+        self.assertTrue(all(v[0]=="PASS" for v in assess_readonly(self.fixture()).values()))
+    def test_missing_terminal(self):
+        from batch3_campaign import assess_readonly
+        self.assertFalse(any(v[0]=="PASS" for v in assess_readonly(self.fixture()[:-1]).values()))
+    def test_errors_or_reset_reject_pass(self):
+        from batch3_campaign import assess_readonly
+        for extra in ("TEC: 8","Bus errors: 1","rst:0xc","REG3_END,STOPPED"):
+            with self.subTest(extra=extra):
+                self.assertFalse(any(v[0]=="PASS" for v in assess_readonly(self.fixture()+[extra]).values()))
+    def test_pair_deadline(self):
+        from batch3_campaign import assess_readonly
+        rows=assess_readonly([l.replace("pair_us=692","pair_us=2000") for l in self.fixture()])
+        self.assertEqual(rows["DREG3R-paired"][0],"FAIL")
+        self.assertNotEqual(rows["DREG3R-stress"][0],"PASS")
+    def test_wrong_cache_or_tx_count(self):
+        from batch3_campaign import assess_readonly
+        for old,new in (("successes=15859","successes=15858"),("hb=166,cache=0AD84C51","hb=166,cache=0AD84C52")):
+            self.assertFalse(any(v[0]=="PASS" for v in assess_readonly([l.replace(old,new) for l in self.fixture()]).values()))
+    def test_blocked_entry_not_pass(self):
+        from batch3_campaign import assess_readonly
+        rows=assess_readonly(["REG3_RESULT,ENTRY,BLOCKED,reason=REGISTER_CHANGED","REG3_END,STOPPED"])
+        self.assertEqual(rows["DREG3R-entry"][0],"BLOCKED")
+        self.assertEqual(rows["DREG3R-paired"][0],"NOT RUN")
+
 if __name__=="__main__":
     unittest.main()
