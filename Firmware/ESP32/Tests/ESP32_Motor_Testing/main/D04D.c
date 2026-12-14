@@ -64,12 +64,13 @@ static bool read_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
 }
 static bool observe_state(uint8_t expected){
     int64_t end=esp_timer_get_time()+1500000;
-    unsigned consecutive=0,pdo_count=0;
+    unsigned consecutive=0,pdo_count=0,total_count=0;
     while(esp_timer_get_time()<end){
         CanFrame rx={0};CanopenHeartbeat h={0};
         CanBackendResult r=can_backend_receive(&bus,&rx);
         if(r==CAN_BACKEND_WOULD_BLOCK){vTaskDelay(1);continue;}
         if(r!=CAN_BACKEND_OK||is_sdo(&rx))return false;
+        ++total_count;
         if(rx.id==canopen_heartbeat_id(NODE)){
             trace("HEARTBEAT",&rx);
             if(!canopen_heartbeat_parse(&rx,&h)||h.node_id!=NODE||h.state==0)return false;
@@ -78,6 +79,8 @@ static bool observe_state(uint8_t expected){
         for(unsigned i=0;i<4;i++)if(rx.id==0x180U+i*0x100U+NODE)++pdo_count;
     }
     printf("STATE_EXPECTED,0x%02X,consecutive=%u,tpdo_seen=%u\n",(unsigned)expected,consecutive,pdo_count);
+    if(expected==CANOPEN_HEARTBEAT_STOPPED)
+        printf("STOP_OBSERVATION_COMPLETE,total=%u\n",total_count);
     return consecutive>=3;
 }
 static bool transition(CanopenNmtCommand command,uint8_t expected){
