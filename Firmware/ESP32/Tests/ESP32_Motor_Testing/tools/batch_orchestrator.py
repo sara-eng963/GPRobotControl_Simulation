@@ -30,7 +30,7 @@ def eligible_for_next(phase, ids, rows, complete, rc):
         return False
     return True
 
-def read_phase_result(pointer, root, phase, revision, joint, node, ids):
+def read_phase_result(pointer, root, phase, revision, joint, node, ids, expected_power=None):
     """No scanning for latest files, no reuse of stale phase output."""
     record=json.loads(pointer.read_text(encoding="utf-8"))
     folder=Path(record["folder"]).resolve()
@@ -39,7 +39,7 @@ def read_phase_result(pointer, root, phase, revision, joint, node, ids):
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
     if (meta.get("phase"),meta.get("revision"),meta.get("joint"),meta.get("node"),meta.get("batch"))!=(phase,revision,joint,node,2):
         raise ValueError("Phase identity mismatch")
-    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=("warm" if phase in ("2B-tail","2C-control") else "cold"):
+    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=(expected_power or ("warm" if phase in ("2B-tail","2C-control") else "cold")):
         raise ValueError("Phase provenance mismatch")
     with (folder/"results.csv").open(newline="",encoding="utf-8") as f:
         raw=list(csv.DictReader(f))
@@ -113,9 +113,12 @@ def run_batch2(args, root, cases, phase_ids):
             return 2
         last_folder=None
         for phase in phases:
-            warm=phase in ("2B-tail","2C-control")
+            warm=phase in ("2B-tail","2C-control") or (phase=="2A" and args.power_state=="warm")
             if warm:
-                print("\nContinuation: retain the configuration established by "+("D05-r" if phase=="2C-control" else "D04K")+". Do not power-cycle.")
+                if phase=="2A":
+                    print("\nWarm start: the live read-only entry must match the original reviewed 2A mode1 baseline. No automatic recovery.")
+                else:
+                    print("\nContinuation: retain the configuration established by "+("D05-r" if phase=="2C-control" else "D04K")+". Do not power-cycle.")
                 prompt="Confirm same motor, retained power/state and no intervening commands; enter r to proceed: "
             else:
                 print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
@@ -144,7 +147,7 @@ def run_batch2(args, root, cases, phase_ids):
                 print("No terminal phase result; campaign stopped.")
                 reached_all=False
                 break
-            folder,phase_rows,complete=read_phase_result(pointer,root,phase,revision,args.joint,args.node,phase_ids[phase])
+            folder,phase_rows,complete=read_phase_result(pointer,root,phase,revision,args.joint,args.node,phase_ids[phase],"warm" if warm else "cold")
             last_folder=folder
             for cid in phase_ids[phase]:
                 r=phase_rows[cid]
