@@ -3063,7 +3063,36 @@ static void reg4_preflight(void){
 }
 #endif
 
+#ifdef DREG4W_IMAGE
+/* Separate supervised bounded motion candidate. No general W menu,
+ * no indefinite demand, no 500 RPM/live-change/restart authorization.
+ * Existing W preparation, limits, feedback, zero/disable and fault
+ * handling are retained. Passing is not production release. */
+static void reg4_bounded_velocity(void){
+    if(TEST_JOINT!=2U||NODE!=2U){printf("REG4W_BLOCKED,unreviewed_joint\n");return;}
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("DREG4W: supervised J2 bounded +100 motor RPM, at most 10s demand then zero and disable.\n");
+    printf("Start from known cold disabled motor state. Verify M8025B rated supply, secure unloaded mounting, guarded rotation/travel clearance, sole CAN controller and tested independent motor-power cutoff at hand. Do not arm unless verified. Press 0 for ordinary early stop; use independent cutoff immediately on unexpected motion, lost feedback, controller reset or fault. Cut power after completion. Enter W to authorize once.\n");
+    fflush(stdout);
+    unsigned n=0;int first=0;
+    for(;;){
+        int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(n)break;continue;}
+        if(!n)first=ch;
+        if(n<2U)++n;
+    }
+    if(n!=1U||first!='W'){printf("REG4W_CANCELLED\n");return;}
+    w_manual=true;
+    w_test();
+    printf("REG4W_EVIDENCE,reached=%u,final_stage=%u,manual_stop=%u,timeout=%u; assess D08_W_END and physical observations before further motion.\n",
+        (unsigned)w_manual_reached,w_stage,(unsigned)w_stop(),(unsigned)w_timeout_stop);
+}
+#endif
+
 void app_main(void){
+#ifdef DREG4W_IMAGE
+    reg4_bounded_velocity();return;
+#endif
 #ifdef DREG4P_IMAGE
     reg4_preflight();return;
 #endif
