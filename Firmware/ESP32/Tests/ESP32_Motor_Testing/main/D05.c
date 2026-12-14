@@ -938,6 +938,7 @@ static bool readiness(void){
        !baseline(0U))return false;
     return true;
 }
+static void run_selected(int choice);
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D05: INHIBITED CONTROLWORD CHARACTERIZATION =====\n");
@@ -946,7 +947,9 @@ void app_main(void){
     printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec; v = independently inhibited zero-demand RPDO3 probe (J2 only).\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
-    int choice=choose_test();
+    run_selected(choose_test());
+}
+static void run_selected(int choice){
     if(!choice)return;
     if(choice=='x'){codec_probe();return;}
     if(choice=='y'){all_node_codec_probe();return;}
@@ -1065,4 +1068,15 @@ void reg_d05_discovery(void){
     if(can_backend_valid(&prep_bus)){(void)discovery();can_twai_print_status();}
     printf("Read-only discovery. No writes or heartbeat restoration.\n");
 }
+#endif
+
+#ifdef MOTOR_REGRESSION_2C
+/* Fixed original p/r paths, not the general write-capable menu. */
+static void reg_d05_pr(int choice){
+    printf("D05-%c: original inhibited profile/readiness diagnostic. Verify model-rated supply, secured unloaded fixture, sole controller, continuous independent torque inhibition and independent stop. No enable, target, SYNC or motion. Type r then Enter to confirm.\n",choice);
+    if(TEST_JOINT!=2U||NODE!=2U||!test_confirm_run()){printf("D05_REG_CANCELLED\n");return;}
+    run_selected(choice);
+}
+void reg_d05_profile(void){reg_d05_pr('p');}
+void reg_d05_readiness(void){reg_d05_pr('r');}
 #endif
