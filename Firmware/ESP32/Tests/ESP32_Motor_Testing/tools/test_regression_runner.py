@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, entry_2a_expected, fast_heartbeat_expected
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, OBSERVE_2A, entry_2a_expected, fast_heartbeat_expected
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -108,6 +108,9 @@ class RegressionTests(unittest.TestCase):
         self.assertFalse(entry_2a_expected(rows+[summary.replace("state=05","state=7F")]))
         self.assertFalse(entry_2a_expected(rows[:-1]+[summary]))
         self.assertFalse(entry_2a_expected(rows[:1]*23+[summary]))
+    def test_post_stop_phase_scope(self):
+        self.assertEqual(OBSERVE_2A,("D04E","D04F"))
+        self.assertEqual([case(i)["selector"] for i in OBSERVE_2A],["",""])
     def test_2a_chain_exact_order(self):
         self.assertEqual(CHAIN_2A,("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H"))
         self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A)
