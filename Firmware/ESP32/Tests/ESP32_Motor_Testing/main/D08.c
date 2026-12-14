@@ -2916,7 +2916,7 @@ static void o_peer(void){
         ok?"COMPLETE":"FAIL",reads,markers,(unsigned)b.tec,(unsigned)b.rec,(unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
 }
 
-#ifdef DREG3R_IMAGE
+#if defined(DREG3R_IMAGE) || defined(DREG4P_IMAGE)
 /* Dedicated read-only campaign. Preserve the actual disabled-state snapshot
  * instead of configuring every motor to the historical J2 alarm profile.
  * No writes, controller heartbeat, NMT, PDO or SYNC. Unknown state stops. */
@@ -2929,9 +2929,9 @@ static const struct {uint16_t index;uint8_t sub,width;} r3_od[R3_COUNT]={
     {0x6060,0,1},{0x1017,0,2},{0x1016,1,4},{0x6081,0,4},
     {0x60FF,0,4},{0x1403,2,1},{0x261C,0,2},{0x607A,0,4}
 };
-static bool reg3_guard(void)
+static bool disabled_snapshot_guard(bool (*clean)(void))
 {
-    if(!can_twai_diag_clean()||!fresh())return fail("REG3_TRANSPORT");
+    if(!clean()||!fresh())return fail("REG3_TRANSPORT");
     uint32_t values[R3_COUNT]={0},velocity=0;
     for(unsigned i=0;i<R3_COUNT;++i){
         if(!read_slow(r3_od[i].index,r3_od[i].sub,r3_od[i].width,&values[i]))return false;
@@ -2953,8 +2953,12 @@ static bool reg3_guard(void)
         mode1_cache=cache=values[R3_CACHE];
         mode1_rpdo_type=values[R3_TYPE];mode1_sync_control=values[R3_SYNC];
     }
-    return (fresh()&&can_twai_diag_clean())||fail("REG3_GUARD");
+    return (fresh()&&clean())||fail("REG3_GUARD");
 }
+#endif
+
+#ifdef DREG3R_IMAGE
+static bool reg3_guard(void){return disabled_snapshot_guard(can_twai_diag_clean);}
 static bool reg3_read(uint16_t idx,uint8_t width,int64_t deadline,
                       uint32_t *v,int64_t *lat)
 {
@@ -3063,22 +3067,28 @@ static bool reg4_clean(void){
             d2d_transport_ok())||fail("REG4_TRANSPORT");
 }
 static void reg4_preflight(void){
-    if(TEST_JOINT!=2U||NODE!=2U){printf("REG4P_BLOCKED,unreviewed_joint\n");return;}
+    if(TEST_JOINT<1U||TEST_JOINT>6U||NODE<1U||NODE>126U){printf("REG4P_BLOCKED,invalid_joint_or_node\n");return;}
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DREG4P: timed motion-path transport preflight, read-only J2 mode1 alarm state.\n");
+    printf("DREG4P: timed motion-path transport preflight, read-only disabled-state snapshot.\n");
     printf("Keep continuous independent physical torque inhibition, rated supply, secured unloaded fixture, sole controller and independent cutoff. No writes or motion. Enter P to authorize.\n");
     fflush(stdout);
-    unsigned n=0;int first=0;
+    unsigned n=0,ticks=100U;int first=0;
     for(;;){
-        int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(!n&&ticks>=100U){
+            printf("REG4P_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);ticks=0;
+        }
+        int ch=getchar();if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
         if(ch=='\r'||ch=='\n'){if(n)break;continue;}
         if(!n)first=ch;
         if(n<2U)++n;
     }
-    if(n!=1U||first!='P'){printf("REG4P_CANCELLED\n");return;}
-    mode1_benchmark=true;reg4_timed_readonly=true;
+    if(n!=1U||first!='P'){printf("REG4P_END,CANCELLED\n");return;}
+    reg3_dynamic=true;reg4_timed_readonly=true;
     if(!d2d_bus_init()){printf("REG4P_END,STOPPED,reason=INIT\n");return;}
-    bool entry=wait_idle(1200)&&hb>=3U&&reg4_clean()&&benchmark_baseline()&&reg4_clean();
+    bool entry=true;int64_t entry_deadline=now()+8000000LL;
+    while(entry&&hb<3U&&now()<entry_deadline)entry=wait_idle(10);
+    entry=entry&&hb>=3U&&disabled_snapshot_guard(reg4_clean);
     printf("REG4P_RESULT,ENTRY,%s,reason=%s\n",entry?"PASS":"BLOCKED",reason);
     bool ok=entry;
     unsigned groups=0,reads=0;
@@ -3091,8 +3101,10 @@ static void reg4_preflight(void){
             uint32_t value=0;int64_t t=0,td=0,tr=0;
             if(!read_od(indices[j],0,widths[j],&value,now()+8000LL,&t,&td,&tr)){ok=false;break;}
             ++reads;if(tr-t>max_read)max_read=tr-t;
-            if((j==1U&&value!=0x0434U)||(j==2U&&value!=0U)||
-               (j==3U&&value!=0x20U)||(j==4U&&value!=0U)){
+            if((j==0U&&value>3U&&value<65533U)||
+               (j==1U&&value!=r3_snapshot[R3_SW])||
+               (j==2U&&value!=r3_snapshot[R3_CW])||
+               (j==3U&&value!=r3_snapshot[R3_ALARM])||(j==4U&&value!=0U)){
                 bad_value=value;ok=fail("REG4_REGISTER_CHANGED");break;
             }
         }
@@ -3102,9 +3114,9 @@ static void reg4_preflight(void){
         /* Vary release phase relative to existing drive heartbeat;
          * keep RX serviced and yield between groups. */
         if(!wait_idle(8U+i%7U)){ok=false;break;}
-        if(i%50U==49U&&(!benchmark_baseline()||!reg4_clean())){ok=false;break;}
+        if(i%50U==49U&&!disabled_snapshot_guard(reg4_clean)){ok=false;break;}
     }
-    if(ok)ok=groups==2000U&&reads==16000U&&benchmark_baseline()&&reg4_clean();
+    if(ok)ok=groups==2000U&&reads==16000U&&disabled_snapshot_guard(reg4_clean);
     D2dTxDiagnostic last=d2d_last_tx();
     D2dBusInfo info={0};bool snapshot=d2d_info(&info),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
@@ -3112,7 +3124,7 @@ static void reg4_preflight(void){
     printf("REG4P_LAST_TX,stage=%u,id=%03X,index=%04X\n",(unsigned)last.stage,(unsigned)last.id,(unsigned)failed_index);
     printf("REG4P_END,%s,tec=%u,rec=%u,errors=%u,drops=%u,arb=%" PRIu32 ",quiet=%u,reason=%s\n",
            ok&&snapshot&&quiet?"COMPLETE_READ_ONLY":"STOPPED",(unsigned)info.tec,(unsigned)info.rec,(unsigned)info.errors,(unsigned)info.drops,d2d_arbitration_recovered(),(unsigned)quiet,reason);
-    printf("No motion release; alarm-state traffic only, no active-mode TPDO or heartbeat TX.\n");
+    printf("No motion release; read-only traffic only, no controller heartbeat TX.\n");
 }
 #endif
 
@@ -3127,18 +3139,45 @@ static void reg4_bounded_velocity(void){
     printf("DREG4W: supervised J2 bounded +100 motor RPM, at most 10s demand then zero and disable.\n");
     printf("Start from known cold disabled motor state. Verify M8025B rated supply, secure unloaded mounting, guarded rotation/travel clearance, sole CAN controller and tested independent motor-power cutoff at hand. Do not arm unless verified. Press 0 for ordinary early stop; use independent cutoff immediately on unexpected motion, lost feedback, controller reset or fault. Cut power after completion. Enter W to authorize once.\n");
     fflush(stdout);
-    unsigned n=0;int first=0;
+    unsigned n=0,ticks=100U;int first=0;
     for(;;){
-        int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(!n&&ticks>=100U){
+            printf("REG4W_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);ticks=0;
+        }
+        int ch=getchar();if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
         if(ch=='\r'||ch=='\n'){if(n)break;continue;}
         if(!n)first=ch;
         if(n<2U)++n;
     }
-    if(n!=1U||first!='W'){printf("REG4W_CANCELLED\n");return;}
+    if(n!=1U||first!='W'){printf("REG4W_EVIDENCE,CANCELLED\n");return;}
     w_manual=true;
     w_test();
     printf("REG4W_EVIDENCE,reached=%u,final_stage=%u,manual_stop=%u,timeout=%u; assess D08_W_END and physical observations before further motion.\n",
         (unsigned)w_manual_reached,w_stage,(unsigned)w_stop(),(unsigned)w_timeout_stop);
+}
+#endif
+
+#ifdef DREG4K_IMAGE
+/* Original active-mode stationary transport test: no logical enable or
+ * nonzero demand. Independent physical inhibition remains mandatory. */
+static void reg4_stationary(void){
+    if(TEST_JOINT!=2U||NODE!=2U){printf("REG4K_END,BLOCKED\n");return;}
+    setvbuf(stdin,NULL,_IONBF,0);
+    unsigned n=0,ticks=100U;int first=0;
+    for(;;){
+        if(!n&&ticks>=100U){
+            printf("REG4K_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);ticks=0;
+        }
+        int ch=getchar();if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(n)break;continue;}
+        if(!n)first=ch;
+        if(n<2U)++n;
+    }
+    if(n!=1U||first!='K'){printf("REG4K_END,CANCELLED\n");return;}
+    k_test();
+    printf("REG4K_END,RETURNED\n");
 }
 #endif
 
@@ -3170,6 +3209,9 @@ static void reg3_offline_suite(void){
 }
 #endif
 void app_main(void){
+#ifdef DREG4K_IMAGE
+    reg4_stationary();return;
+#endif
 #ifdef DREG3O_IMAGE
     reg3_offline_suite();return;
 #endif
