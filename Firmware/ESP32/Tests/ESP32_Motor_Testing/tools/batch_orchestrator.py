@@ -39,7 +39,7 @@ def read_phase_result(pointer, root, phase, revision, joint, node, ids):
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
     if (meta.get("phase"),meta.get("revision"),meta.get("joint"),meta.get("node"),meta.get("batch"))!=(phase,revision,joint,node,2):
         raise ValueError("Phase identity mismatch")
-    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!="cold":
+    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=("warm" if phase=="2B-tail" else "cold"):
         raise ValueError("Phase provenance mismatch")
     with (folder/"results.csv").open(newline="",encoding="utf-8") as f:
         raw=list(csv.DictReader(f))
@@ -69,12 +69,14 @@ def run_batch2(args, root, cases, phase_ids):
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     campaign=root/"regression-results"/("campaign_J2_batch2_"+stamp+"_"+uuid.uuid4().hex[:8])
     campaign.mkdir(parents=True,exist_ok=False)
-    scheduled=[cid for phase in PHASES for cid in phase_ids[phase]]
+    phases=("2B-tail",) if args.resume_from else PHASES
+    scheduled=[cid for phase in phases for cid in phase_ids[phase]]
     all_ids={c["id"] for c in cases}
     if len(scheduled)!=len(set(scheduled)) or not set(scheduled)<=all_ids:
         raise ValueError("Invalid campaign inventory")
-    rows={c["id"]:{"status":"NOT RUN" if c["id"] in scheduled else "BLOCKED",
-                   "reason":"Not reached" if c["id"] in scheduled else "Not yet integrated: "+c["reason"],
+    integrated=set(phase_ids["2A"]+phase_ids["2B-full"])
+    rows={c["id"]:{"status":"NOT RUN" if c["id"] in integrated else "BLOCKED",
+                   "reason":("Not reached" if c["id"] in scheduled else "Outside current continuation; prior evidence not inherited") if c["id"] in integrated else "Not yet integrated: "+c["reason"],
                    "source":""} for c in cases}
     def save():
         with (campaign/"results.csv").open("w",newline="",encoding="utf-8") as f:
@@ -84,20 +86,28 @@ def run_batch2(args, root, cases, phase_ids):
                 row=rows[c["id"]]
                 writer.writerow([args.joint,args.node,revision,2,c["id"],row["status"],row["reason"],row["source"]])
     save()
-    print(f"Batch 2 candidate: {len(scheduled)}/{len(cases)} inventory cases scheduled; {len(cases)-len(scheduled)} not integrated.")
+    print(f"Batch 2 candidate: {len(scheduled)} scheduled now; {len(integrated)}/{len(cases)} integrated; {len(cases)-len(integrated)} not integrated.")
     print("Independent physical inhibition, rated supply, secured unloaded fixture, sole controller and independent stop required throughout.")
     reached_all=True
     try:
-        for phase in PHASES:
-            print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
-            print("Use your approved safe power-cycle procedure; maintain independent torque inhibition. No automated power cycle.")
-            if input("Confirm actual cold startup and unchanged configuration since startup; enter r to proceed: ").strip()!="r":
+        for phase in phases:
+            warm=phase=="2B-tail"
+            if warm:
+                print("\nContinuation: retain the configuration established by D04K. Do not power-cycle.")
+                prompt="Confirm same motor, retained power/state and no intervening commands; enter r to proceed: "
+            else:
+                print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
+                print("Use your approved safe power-cycle procedure; maintain independent torque inhibition. No automated power cycle.")
+                prompt="Confirm actual cold startup and unchanged configuration since startup; enter r to proceed: "
+            if input(prompt).strip()!="r":
                 reached_all=False
                 break
             pointer=campaign/(phase+".json")
             cmd=[sys.executable,str(root/"tools"/"run_regression.py"),"--batch","2","--phase",phase,
                  "--joint",str(args.joint),"--node",str(args.node),"--port",args.port,
-                 "--power-state","cold","--phase-result",str(pointer)]
+                 "--power-state","warm" if warm else "cold","--phase-result",str(pointer)]
+            if warm:
+                cmd+=["--resume-from",str(args.resume_from.resolve())]
             if args.build_dir is not None:
                 cmd+=["--build-dir",str(args.build_dir.resolve())]
             if phase=="2A":
