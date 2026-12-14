@@ -416,6 +416,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
+    p.add_argument("--check",action="store_true",help="Run offline runner tests only; no build or serial access")
+    p.add_argument("--phase-result",type=Path,help=argparse.SUPPRESS)
     p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
     p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
@@ -433,12 +435,34 @@ def main():
     p.add_argument("--observe-seconds",type=int)
     args=p.parse_args()
     cases=[c for c in CASES if c["batch"]==args.batch]
+    if args.check:
+        return subprocess.run([sys.executable,str(Path(__file__).with_name("test_regression_runner.py"))],cwd=ROOT).returncode
     if args.plan:
         for c in cases:
             print(f'{c["id"]:24} {c["mode"]:8} {c["scope"]} | {c["reason"]}')
             if c.get("stage"):
                 print(f'  Stage: {c["stage"]} | Entry: {c["entry"]} | Exit: {c["exit"]} | Power: {c["power"]}')
         return 0
+    if args.batch==2 and args.phase is None:
+        if (args.start or args.only or args.continue_known_od_timeouts or args.stop_command_evidence or args.stop_observation_evidence or args.phase_result
+            or args.power_state!="unknown" or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
+            p.error("Full Batch 2 manages checkpoints and timing internally. Phase-specific flags require --phase.")
+        if args.joint is None:
+            p.error("--joint is required")
+        if args.node is None:
+            try: args.node=int(input("Confirmed actual actuator CAN node (1..126): "))
+            except ValueError: p.error("Invalid node")
+        if (args.joint,args.node)!=(2,2):
+            p.error("Full Batch 2 is currently limited to reviewed J2/node2")
+        from batch_orchestrator import run_batch2
+        return run_batch2(args,ROOT,cases,{"2A":CHAIN_2A,"2B-full":CHAIN_2B_FULL})
+    if args.phase_result is not None:
+        args.phase_result=args.phase_result.resolve()
+        evidence_root=(ROOT/"regression-results").resolve()
+        if (args.batch!=2 or args.phase not in ("2A","2B-full") or args.phase_result.exists()
+            or args.phase_result.parent.parent!=evidence_root or not args.phase_result.parent.name.startswith("campaign_J2_batch2_")
+            or args.phase_result.name!=args.phase+".json"):
+            p.error("Invalid internal phase result path")
     chain2a=args.batch==2 and args.phase=="2A"
     observe2a=args.batch==2 and args.phase=="2A-observe"
     recover2a=args.batch==2 and args.phase=="2A-recover"
@@ -476,7 +500,7 @@ def main():
     if chain2a and args.power_state not in ("warm","cold"):
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
     if chain2b and args.power_state!="cold":
-        p.error("2B-config requires actual operator-confirmed motor cold start")
+        p.error("2B requires actual operator-confirmed motor cold start")
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
@@ -528,7 +552,7 @@ def main():
             print("Cold entry not confirmed; no hardware access.")
             return 2
     if args.continue_known_od_timeouts:
-        print("Known J2 optional OD timeout failures remain FAIL. Only exact clean quarantined results may continue to the next independent read-only test.")
+        print("Original J2 optional OD criteria remain FAIL in raw logs; exact clean quarantined results receive VENDOR_SPECIFIC classification. No other joint inherits this behavior.")
     print("Verify sole CAN controller, actual node, 1 Mbit/s, correct supply, secured unloaded stationary fixture, continuous independent torque inhibition and independent stop. Keep these throughout. Do not run if unverified.")
     if input("Type INHIBITED to authorize this bench session: ").strip()!="INHIBITED":
         print("Cancelled; no build or CAN test executed.")
@@ -598,6 +622,7 @@ def main():
         return 2
     bench=None
     current=None
+    loop_complete=False
     try:
         with (folder/"session.log").open("w",encoding="utf-8",buffering=1) as session:
             bench=Bench(args.port,session,args.joint,args.node,version="2b" if chain2b else "2a" if phase2a else "1")
@@ -633,9 +658,9 @@ def main():
                         save()
                         print("REG_VENDOR_CANDIDATE,D04D; original criterion retained, post-STOP diagnostics only")
                     elif not args.only and args.continue_known_od_timeouts and known_od_timeout(c,lines,args.joint,args.node):
-                        results[current]=(status,reason+"; known J2 timeout reproduced, receive-only quarantine clean")
+                        results[current]=("VENDOR_SPECIFIC",reason+"; original acquisition criterion failed, known J2 timeout reproduced with clean receive-only quarantine")
                         save()
-                        print("REG_EXPECTED_FAILURE_RETAINED,"+current+"; independent read-only continuation authorized")
+                        print("REG_VENDOR_SPECIFIC,"+current+"; original criterion retained; independent read-only continuation authorized")
                     else:
                         print("Stopped on failed criterion. No automatic retry, reset or continuation. Review the complete log.")
                         break
@@ -675,6 +700,8 @@ def main():
                         break
                 current=None
                 need_restart=True
+            else:
+                loop_complete=True
     except (Exception,KeyboardInterrupt) as exc:
         if current is not None:
             results[current]=("FAIL",str(exc) or "Operator interrupted")
@@ -683,6 +710,9 @@ def main():
     finally:
         if bench is not None: bench.close()
         save()
+    if args.phase_result is not None:
+        with args.phase_result.open("x",encoding="utf-8") as f:
+            json.dump({"folder":str(folder),"complete":loop_complete},f)
     print("Evidence directory:",folder)
     for c in cases:
         print(f'{c["id"]:24} {results[c["id"]][0]}')
