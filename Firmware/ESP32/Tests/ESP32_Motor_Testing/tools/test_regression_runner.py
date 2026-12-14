@@ -159,14 +159,21 @@ class RegressionTests(unittest.TestCase):
         rows=[f"PROFILE,{p},{i},"
               + ("1500" if p=="COLD_HEALTHY_BASELINE" else "10" if p in ("COLD_HEALTHY_PROFILE","ALARM_PROFILE","HEALTHY_PROFILE") else "0")
               + ",100,0,0002,0414,"+("0020" if p.startswith("ALARM") else "0000")+",087A1E40" for i,p in enumerate(phases)]
-        p=CLEAN+["D05_STARTUP,PASS","D05_PROFILE_END,alarm_write=1,recovery=1,healthy_write=1,alarm_return=1,samples=20,reason=COMPLETE"]+rows
+        prefix=["CAN_STATUS_BEFORE_TRACE_DUMP"]+CLEAN+["BUFFERED_TRACE,count=837,overflow=0",
+            "FRAME,999,TERMINAL_HEARTBEAT,0x702,1,04"]
+        suffix=["D05_TERMINAL_RX,result=PASS,heartbeats=1","CAN_STATUS_AFTER_TRACE_DUMP"]+CLEAN
+        p=prefix+["D05_STARTUP,PASS","D05_PROFILE_END,alarm_write=1,recovery=1,healthy_write=1,alarm_return=1,samples=20,reason=COMPLETE"]+rows+suffix
         self.assertEqual(assess(case("D05-p"),p)[0],"PASS")
         self.assertEqual(assess(case("D05-p"),p[:-1])[0],"FAIL")
+        self.assertEqual(assess(case("D05-p"),[l for l in p if not l.startswith("D05_TERMINAL_RX,")])[0],"FAIL")
+        self.assertEqual(assess(case("D05-p"),[l.replace("result=PASS,heartbeats=1","result=FAIL,heartbeats=1") for l in p])[0],"FAIL")
+        self.assertEqual(assess(case("D05-p"),[l.replace("TERMINAL_HEARTBEAT,0x702,1,04","TERMINAL_HEARTBEAT,0x702,1,05") for l in p])[0],"FAIL")
+        self.assertEqual(assess(case("D05-p"),p[:-1]+[p[-1].replace("222","223")])[0],"FAIL")
         self.assertEqual(assess(case("D05-p"),p+["RX drops: 6"])[0],"FAIL")
         self.assertEqual(assess(case("D05-p"),[l.replace(",0,100,0,0002,",",10,100,0,0002,") for l in p])[0],"FAIL")
-        r=CLEAN+["D05_STARTUP,PASS",
+        r=prefix+["D05_STARTUP,PASS",
             "D05_RECOVERY_READINESS,PASS_REGISTER_ONLY,alarm_return=1,target_raw=00000000,actual_raw=087A1E40,velocity_raw=0001,reason=NONE",
-            "D05_PROFILE_END,alarm_write=0,recovery=0,healthy_write=0,alarm_return=1,samples=1,reason=COMPLETE",rows[-1]]
+            "D05_PROFILE_END,alarm_write=0,recovery=0,healthy_write=0,alarm_return=1,samples=1,reason=COMPLETE",rows[-1]]+suffix
         self.assertEqual(assess(case("D05-r"),r)[0],"PASS")
         self.assertEqual(assess(case("D05-r"),r[:-1])[0],"FAIL")
     def test_batch_phase_contract(self):
