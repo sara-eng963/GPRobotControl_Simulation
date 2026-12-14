@@ -1,6 +1,50 @@
 {
-  "schema": 1,
+  "schema": 2,
   "cases": [
+    {
+      "batch": 1,
+      "id": "PROD-identity",
+      "image": "DPROD",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Production master reads AVATAR identity",
+      "reason": "",
+      "acceptance": "Four correlated 1018:01–04 expedited UINT32 uploads with clean TWAI diagnostics",
+      "expected": "Vendor 0x331, product 1 and the recorded J2 revision/serial when qualifying J2/node 2"
+    },
+    {
+      "batch": 1,
+      "id": "PROD-startup",
+      "image": "DPROD",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Read the production commissioning configuration",
+      "reason": "",
+      "acceptance": "Read every startup requirement through the master and compare exact width and value",
+      "expected": "11 production startup checks match, or report specific configuration differences for review"
+    },
+    {
+      "batch": 1,
+      "id": "PROD-feedback",
+      "image": "DPROD",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Read live position and status through the production master",
+      "reason": "",
+      "acceptance": "Correlated expedited replies with production widths and clean transport",
+      "expected": "6041 UINT16 and 6064 32-bit raw position"
+    },
+    {
+      "batch": 1,
+      "id": "PROD-heartbeat",
+      "image": "DPROD",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Observe motor heartbeat through the production master",
+      "reason": "",
+      "acceptance": "Decode a known selected-node heartbeat during the read-only probe",
+      "expected": "State 04, 05 or 7F, with zero controller heartbeat transmissions"
+    },
     {
       "batch": 1,
       "id": "D01",
@@ -8,7 +52,9 @@
       "selector": "",
       "mode": "AUTO",
       "scope": "Controller initialization; no application TX",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Controller backend initializes, with no application CAN transmissions",
+      "expected": "TWAI ready, zero CAN errors"
     },
     {
       "batch": 1,
@@ -17,7 +63,9 @@
       "selector": "d",
       "mode": "AUTO",
       "scope": "Original 23-register read-only D05 discovery",
-      "reason": "Before terminal D04 observation; original strict receive and read guards retained"
+      "reason": "Before terminal D04 observation; original strict receive and read guards retained",
+      "acceptance": "Complete selected-node discovery and terminal bus diagnostics",
+      "expected": "23 expedited object reads; no state changes"
     },
     {
       "batch": 1,
@@ -26,7 +74,9 @@
       "selector": "cold",
       "mode": "AUTO",
       "scope": "Cold configuration snapshot",
-      "reason": "Actual cold motor startup before any configuration change; power provenance required. ESP32 reset is not a motor power cycle."
+      "reason": "Actual cold motor startup before any configuration change; power provenance required. ESP32 reset is not a motor power cycle.",
+      "acceptance": "Cold configuration snapshot",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -35,7 +85,9 @@
       "selector": "r,c",
       "mode": "AUTO",
       "scope": "111 position + 111 status uploads; original operator reference comparison retained",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Original acquisition and same-node reference comparison complete",
+      "expected": "111 position and 111 status uploads, initial values correlated with live D05-d"
     },
     {
       "batch": 1,
@@ -44,7 +96,9 @@
       "selector": "r",
       "mode": "AUTO",
       "scope": "Production PDO4 map",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Production PDO4 map",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -53,7 +107,9 @@
       "selector": "a",
       "mode": "AUTO",
       "scope": "All eight PDO mappings",
-      "reason": ""
+      "reason": "",
+      "acceptance": "All eight PDO mappings",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -62,7 +118,9 @@
       "selector": "p",
       "mode": "AUTO",
       "scope": "D05 read-only preflight",
-      "reason": ""
+      "reason": "",
+      "acceptance": "D05 read-only preflight",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -71,7 +129,9 @@
       "selector": "v",
       "mode": "AUTO",
       "scope": "Supplemental OD sweep",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Supplemental OD sweep",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -80,7 +140,9 @@
       "selector": "1",
       "mode": "AUTO",
       "scope": "606C",
-      "reason": ""
+      "reason": "",
+      "acceptance": "606C",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -89,7 +151,9 @@
       "selector": "2",
       "mode": "AUTO",
       "scope": "6078",
-      "reason": ""
+      "reason": "",
+      "acceptance": "6078",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -98,7 +162,9 @@
       "selector": "3",
       "mode": "AUTO",
       "scope": "6079",
-      "reason": ""
+      "reason": "",
+      "acceptance": "6079",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -107,7 +173,9 @@
       "selector": "4",
       "mode": "AUTO",
       "scope": "2612",
-      "reason": ""
+      "reason": "",
+      "acceptance": "2612",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -116,7 +184,9 @@
       "selector": "5",
       "mode": "AUTO",
       "scope": "2613",
-      "reason": ""
+      "reason": "",
+      "acceptance": "2613",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -125,7 +195,9 @@
       "selector": "6",
       "mode": "AUTO",
       "scope": "607A",
-      "reason": ""
+      "reason": "",
+      "acceptance": "607A",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -134,7 +206,9 @@
       "selector": "7",
       "mode": "AUTO",
       "scope": "60FF",
-      "reason": ""
+      "reason": "",
+      "acceptance": "60FF",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -143,7 +217,9 @@
       "selector": "8",
       "mode": "AUTO",
       "scope": "1803:03",
-      "reason": ""
+      "reason": "",
+      "acceptance": "1803:03",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -152,7 +228,9 @@
       "selector": "9",
       "mode": "AUTO",
       "scope": "1803:05",
-      "reason": ""
+      "reason": "",
+      "acceptance": "1803:05",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -161,7 +239,9 @@
       "selector": "extra",
       "mode": "AUTO",
       "scope": "Remaining manual OD probes",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Remaining manual OD probes",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -170,7 +250,9 @@
       "selector": "c",
       "mode": "AUTO",
       "scope": "16 stationary reference captures; physical scale/angle still requires review",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Capture a stationary raw reference",
+      "expected": "16 validated samples; calibration requires independent measurement"
     },
     {
       "batch": 1,
@@ -179,7 +261,9 @@
       "selector": "s",
       "mode": "AUTO",
       "scope": "Full OD snapshot; original stop-on-timeout unchanged",
-      "reason": ""
+      "reason": "",
+      "acceptance": "Full OD snapshot; original stop-on-timeout unchanged",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -188,7 +272,9 @@
       "selector": "mode",
       "mode": "AUTO",
       "scope": "6061 compatibility",
-      "reason": ""
+      "reason": "",
+      "acceptance": "6061 compatibility",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -197,7 +283,9 @@
       "selector": "limit",
       "mode": "AUTO",
       "scope": "2620 compatibility",
-      "reason": ""
+      "reason": "",
+      "acceptance": "2620 compatibility",
+      "expected": "Selected object widths and values or mapped fields; retain any explicit abort or timeout"
     },
     {
       "batch": 1,
@@ -206,7 +294,9 @@
       "selector": "r",
       "mode": "AUTO",
       "scope": "Heartbeat/feedback freshness observation with explicitly approved timing",
-      "reason": "Final independent passive observation; original cold 1000ms producer case. Approved timing required; expected idle-feedback latch must not precede other cases."
+      "reason": "Final independent passive observation; original cold 1000ms producer case. Approved timing required; expected idle-feedback latch must not precede other cases.",
+      "acceptance": "Observe producer and feedback freshness against the measured config",
+      "expected": "Heartbeat within derived/approved window; report each feedback or heartbeat latch"
     },
     {
       "batch": 1,
@@ -216,7 +306,9 @@
       "mode": "MANUAL",
       "scope": "Original UI/nameplate/supply/node/firmware/identity/map/heartbeat/electronic gear/acceleration/current/limits checks and recorded physical observations",
       "reason": "",
-      "requirement_scope": "EXTERNAL_VENDOR"
+      "requirement_scope": "EXTERNAL_VENDOR",
+      "acceptance": "Original UI/nameplate/supply/node/firmware/identity/map/heartbeat/electronic gear/acceleration/current/limits checks and recorded physical observations",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 2,
@@ -229,7 +321,9 @@
       "stage": "2A_ENTRY",
       "entry": "Operator-confirmed independently inhibited J2 M8025B bench; actual power history known",
       "exit": "Verified healthy disabled operational mode1, producer1000ms, known consumer and PDO4 configuration",
-      "power": "Retain motor power after entry; no automatic state preparation"
+      "power": "Retain motor power after entry; no automatic state preparation",
+      "acceptance": "Verified healthy disabled operational mode1, producer1000ms, known consumer and PDO4 configuration",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -242,7 +336,9 @@
       "stage": "2A_CONFIG",
       "entry": "Verified disabled operational baseline; original individual config checks",
       "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
-      "power": "Retain motor power; verify after each ESP32 reset"
+      "power": "Retain motor power; verify after each ESP32 reset",
+      "acceptance": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -255,7 +351,9 @@
       "stage": "2A_CONFIG",
       "entry": "Verified disabled operational baseline; original individual config checks",
       "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
-      "power": "Retain motor power; verify after each ESP32 reset"
+      "power": "Retain motor power; verify after each ESP32 reset",
+      "acceptance": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -268,7 +366,9 @@
       "stage": "2A_CONFIG",
       "entry": "Verified disabled operational baseline; original individual config checks",
       "exit": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
-      "power": "Retain motor power; verify after each ESP32 reset"
+      "power": "Retain motor power; verify after each ESP32 reset",
+      "acceptance": "Producer 100ms/type1; passive D04 may intentionally latch missing idle TPDO4",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -281,7 +381,9 @@
       "stage": "2A_NMT",
       "entry": "Operational configured baseline after D04C",
       "exit": "NMT STOP; do not recover until post-STOP observations",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "NMT STOP followed by correlated target-node heartbeat",
+      "expected": "04 heartbeat; exact post-STOP silence can be classified separately using D04E/F"
     },
     {
       "batch": 2,
@@ -294,7 +396,9 @@
       "stage": "2A_STOP_OBSERVATION",
       "entry": "State retained from D04D STOP",
       "exit": "Post-stop silence/read evidence",
-      "power": "Retain motor power; no NMT restart or heartbeat"
+      "power": "Retain motor power; no NMT restart or heartbeat",
+      "acceptance": "Post-stop silence/read evidence",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -307,7 +411,9 @@
       "stage": "2A_STOP_OBSERVATION",
       "entry": "State retained from D04D STOP",
       "exit": "Post-stop silence/read evidence",
-      "power": "Retain motor power; no NMT restart or heartbeat"
+      "power": "Retain motor power; no NMT restart or heartbeat",
+      "acceptance": "Post-stop silence/read evidence",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -320,7 +426,9 @@
       "stage": "2A_PREOP_RECOVERY",
       "entry": "D04E/F evidence; original silent/stopped or PRE-OP entry checks",
       "exit": "PRE-OP; three repeatability cycles in H",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "PRE-OP; three repeatability cycles in H",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -333,7 +441,9 @@
       "stage": "2A_PREOP_RECOVERY",
       "entry": "D04E/F evidence; original silent/stopped or PRE-OP entry checks",
       "exit": "PRE-OP; three repeatability cycles in H",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "PRE-OP; three repeatability cycles in H",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -346,7 +456,9 @@
       "stage": "2B_COLD",
       "entry": "Cold operational disabled mode1, 1000ms producer, RPDO4 FF, zero cache/sync setting, reviewed supply and independent inhibition",
       "exit": "Verified original cold baseline",
-      "power": "Retain motor power through I/J/K; no automatic repower"
+      "power": "Retain motor power through I/J/K; no automatic repower",
+      "acceptance": "Verified original cold baseline",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -359,7 +471,9 @@
       "stage": "2B_COLD",
       "entry": "Actual cold motor power-up, original 05/0002/0414/alarm0/mode1/1000ms/type255 baseline",
       "exit": "PRE-OP; 6061/2620 characterization",
-      "power": "Separate operator-controlled cold checkpoint after H; no automatic repower"
+      "power": "Separate operator-controlled cold checkpoint after H; no automatic repower",
+      "acceptance": "PRE-OP; 6061/2620 characterization",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -372,7 +486,9 @@
       "stage": "2B_CONFIG",
       "entry": "D04I PRE-OP mode1 then D04J mode7; original verified profile",
       "exit": "PRE-OP mode7/100ms/type1",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "PRE-OP mode7/100ms/type1",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -385,7 +501,9 @@
       "stage": "2B_CONFIG",
       "entry": "D04I PRE-OP mode1 then D04J mode7; original verified profile",
       "exit": "PRE-OP mode7/100ms/type1",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "Verify live setup after the original guarded configuration chain",
+      "expected": "All 11 expected state/configuration readbacks"
     },
     {
       "batch": 2,
@@ -398,7 +516,9 @@
       "stage": "2B_OD_DIAGNOSTICS",
       "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
       "exit": "Read-only result; terminal timeout may need review before another test",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "Report the original invalid-object abort criterion",
+      "expected": "Correlated SDO abort or exact J2 silent timeout with clean quarantine"
     },
     {
       "batch": 2,
@@ -411,7 +531,9 @@
       "stage": "2B_OD_DIAGNOSTICS",
       "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
       "exit": "Read-only result; terminal timeout may need review before another test",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "Read-only result; terminal timeout may need review before another test",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -424,7 +546,9 @@
       "stage": "2B_OD_DIAGNOSTICS",
       "entry": "Verified healthy PRE-OP and mode7 for recover; original entry guards",
       "exit": "Read-only result; terminal timeout may need review before another test",
-      "power": "Retain motor power"
+      "power": "Retain motor power",
+      "acceptance": "Probe timeout isolation on the same CAN session",
+      "expected": "Exact known timeout and subsequent correlated normal read"
     },
     {
       "batch": 2,
@@ -437,7 +561,9 @@
       "stage": "2B_WATCHDOG",
       "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
       "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
+      "power": "Retain motor power; no blind reset/recovery",
+      "acceptance": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -450,7 +576,9 @@
       "stage": "2B_WATCHDOG",
       "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
       "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
+      "power": "Retain motor power; no blind reset/recovery",
+      "acceptance": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -463,7 +591,9 @@
       "stage": "2B_WATCHDOG",
       "entry": "L healthy PRE-OP; M observed 04 from L; N verified 04/0020 from M",
       "exit": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
-      "power": "Retain motor power; no blind reset/recovery"
+      "power": "Retain motor power; no blind reset/recovery",
+      "acceptance": "N deliberately leaves watchdog alarm after heartbeat withdrawal",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -476,7 +606,9 @@
       "stage": "2C_MODE1",
       "entry": "Actual operator-controlled cold power-up; independently inhibited",
       "exit": "Verified original cold mode1 baseline",
-      "power": "Keep power through p/r"
+      "power": "Keep power through p/r",
+      "acceptance": "Verified original cold mode1 baseline",
+      "expected": "Correlated original state-transition, readback and clean terminal records"
     },
     {
       "batch": 2,
@@ -489,7 +621,9 @@
       "stage": "2C_MODE1",
       "entry": "Verified cold operational mode1 baseline, independently inhibited",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Cold checkpoint after watchdog tests"
+      "power": "Cold checkpoint after watchdog tests",
+      "acceptance": "Verify watchdog-related profile retention through original staged sequence",
+      "expected": "20 samples and final watchdog alarm with clean receive-only closure"
     },
     {
       "batch": 2,
@@ -502,7 +636,9 @@
       "stage": "2C_MODE1",
       "entry": "Retained D05-p 04/0020 mode1 baseline, independently inhibited",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Retain motor power after D05-p"
+      "power": "Retain motor power after D05-p",
+      "acceptance": "Verify supervised register readiness and return to a latched watchdog alarm",
+      "expected": "Exact ready result and final 0020 alarm; no motion"
     },
     {
       "batch": 2,
@@ -515,7 +651,9 @@
       "stage": "2C_MODE1",
       "entry": "Verified retained mode1 04/0020, CW0002/SW0414, original profile and continuous independent physical torque inhibition across logical enable",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Retain power from D05-r; independent local T confirmation; no automatic recovery"
+      "power": "Retain power from D05-r; independent local T confirmation; no automatic recovery",
+      "acceptance": "Verify the original inhibited controlword/cache sequence and watchdog return",
+      "expected": "Six verified steps, bounded cache readback and final alarm"
     },
     {
       "batch": 2,
@@ -528,7 +666,9 @@
       "stage": "2C_RESET_DIAGNOSTICS",
       "entry": "Verified PRE-OP, mode7, CW0002/SW0414, alarm0, near-neutral cache, producer100ms/type1, profile1500/accel100; exact model-specific limits",
       "exit": "Observe boot-up and PRE-OP; recheck all 29 fields",
-      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail"
+      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail",
+      "acceptance": "Observe boot-up and PRE-OP; recheck all 29 fields",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -541,7 +681,9 @@
       "stage": "2C_RESET_DIAGNOSTICS",
       "entry": "Verified PRE-OP, mode7, CW0002/SW0414, alarm0, near-neutral cache, producer100ms/type1, profile1500/accel100; exact model-specific limits",
       "exit": "Observe boot-up and PRE-OP; producer may revert to 1000ms; recheck all 29 fields",
-      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail"
+      "power": "Retain motor power; actual NMT reset is the test, not a power cycle; no automatic next step if guards fail",
+      "acceptance": "Observe boot-up and PRE-OP; producer may revert to 1000ms; recheck all 29 fields",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -554,7 +696,9 @@
       "stage": "2C_STATE_GATE_DIAGNOSTICS",
       "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
       "exit": "Original per-test terminal state; verify before next case",
-      "power": "Warm only when complete entry guard matches; no automatic state repair"
+      "power": "Warm only when complete entry guard matches; no automatic state repair",
+      "acceptance": "Original per-test terminal state; verify before next case",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -567,7 +711,9 @@
       "stage": "2C_STATE_GATE_DIAGNOSTICS",
       "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
       "exit": "Original per-test terminal state; verify before next case",
-      "power": "Warm only when complete entry guard matches; no automatic state repair"
+      "power": "Warm only when complete entry guard matches; no automatic state repair",
+      "acceptance": "Original per-test terminal state; verify before next case",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -580,7 +726,9 @@
       "stage": "2C_STATE_GATE_DIAGNOSTICS",
       "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
       "exit": "Original per-test terminal state; verify before next case",
-      "power": "Warm only when complete entry guard matches; no automatic state repair"
+      "power": "Warm only when complete entry guard matches; no automatic state repair",
+      "acceptance": "Original per-test terminal state; verify before next case",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -593,7 +741,9 @@
       "stage": "2C_STATE_GATE_DIAGNOSTICS",
       "entry": "Separate verified PRE-OP mode7/1000ms/type1 and original disabled profile; each test stages fresh neutral under independent inhibition",
       "exit": "Original per-test terminal state; verify before next case",
-      "power": "Warm only when complete entry guard matches; no automatic state repair"
+      "power": "Warm only when complete entry guard matches; no automatic state repair",
+      "acceptance": "Original per-test terminal state; verify before next case",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -602,7 +752,9 @@
       "selector": "v",
       "mode": "BLOCKED",
       "scope": "Zero-demand RPDO3",
-      "reason": "Original prerequisites and per-joint reviews retained"
+      "reason": "Original prerequisites and per-joint reviews retained",
+      "acceptance": "Zero-demand RPDO3",
+      "expected": "Original prerequisites and per-joint reviews retained"
     },
     {
       "batch": 2,
@@ -615,7 +767,9 @@
       "stage": "2D_COLD_INIT",
       "entry": "I requires fresh cold 05/mode1/cache0/1000ms/type255; C exact I PRE-OP mode7/cache0/100ms/type1",
       "exit": "C initializes verified neutral cache",
-      "power": "Cold checkpoint before I, retain motor power between I and C"
+      "power": "Cold checkpoint before I, retain motor power between I and C",
+      "acceptance": "C initializes verified neutral cache",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -628,7 +782,9 @@
       "stage": "2D_COLD_INIT",
       "entry": "I requires fresh cold 05/mode1/cache0/1000ms/type255; C exact I PRE-OP mode7/cache0/100ms/type1",
       "exit": "C initializes verified neutral cache",
-      "power": "Cold checkpoint before I, retain motor power between I and C"
+      "power": "Cold checkpoint before I, retain motor power between I and C",
+      "acceptance": "C initializes verified neutral cache",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -641,7 +797,9 @@
       "stage": "3_LEGACY_ALARM",
       "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
       "exit": "Original guard/diagnostic result only",
-      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed",
+      "acceptance": "Original guard/diagnostic result only",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -654,7 +812,9 @@
       "stage": "3_LEGACY_ALARM",
       "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
       "exit": "Original guard/diagnostic result only",
-      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed",
+      "acceptance": "Original guard/diagnostic result only",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -667,7 +827,9 @@
       "stage": "2E_POSITION_INTERFACE",
       "entry": "A(read-only lowercase a) actual cold disabled mode1; AP uppercase A exact disabled operational mode1/verified map",
       "exit": "AP neutral cache + lower profile and heartbeat withdrawal",
-      "power": "Cold checkpoint before a; retain motor power only if AP entry passes"
+      "power": "Cold checkpoint before a; retain motor power only if AP entry passes",
+      "acceptance": "AP neutral cache + lower profile and heartbeat withdrawal",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -680,7 +842,9 @@
       "stage": "2E_POSITION_INTERFACE",
       "entry": "A(read-only lowercase a) actual cold disabled mode1; AP uppercase A exact disabled operational mode1/verified map",
       "exit": "AP neutral cache + lower profile and heartbeat withdrawal",
-      "power": "Cold checkpoint before a; retain motor power only if AP entry passes"
+      "power": "Cold checkpoint before a; retain motor power only if AP entry passes",
+      "acceptance": "AP neutral cache + lower profile and heartbeat withdrawal",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -689,7 +853,9 @@
       "selector": "p",
       "mode": "BLOCKED",
       "scope": "Read-only limits preflight",
-      "reason": "Existing J2/node2-specific guard; J3 profile not approved"
+      "reason": "Existing J2/node2-specific guard; J3 profile not approved",
+      "acceptance": "Read-only limits preflight",
+      "expected": "Existing J2/node2-specific guard; J3 profile not approved"
     },
     {
       "batch": 2,
@@ -699,7 +865,9 @@
       "mode": "MANUAL",
       "scope": "Node/consumer/acceleration persistence, RPDO4/producer cold-start volatility; explicit save and power-cycle evidence",
       "reason": "",
-      "requirement_scope": "EXTERNAL_VENDOR"
+      "requirement_scope": "EXTERNAL_VENDOR",
+      "acceptance": "Node/consumer/acceleration persistence, RPDO4/producer cold-start volatility; explicit save and power-cycle evidence",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 3,
@@ -707,8 +875,10 @@
       "image": "DREG3R",
       "selector": "R",
       "mode": "CAMPAIGN",
-      "scope": "Mode1 alarm-state entry and snapshot",
-      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
+      "scope": "Selected-node read-only disabled-state entry and snapshot",
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending",
+      "acceptance": "Read and recheck disabled-state snapshot and heartbeat of the selected node",
+      "expected": "Unchanged snapshot, clean transport, at least three heartbeats"
     },
     {
       "batch": 3,
@@ -717,7 +887,9 @@
       "selector": "R",
       "mode": "CAMPAIGN",
       "scope": "5000 paired 2ms feedback cycles in guarded bursts",
-      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending",
+      "acceptance": "Meet the original release-to-pair bound with fresh selected-node uploads",
+      "expected": "5,000 paired cycles and 10,000 reads; maximum <2,000 us"
     },
     {
       "batch": 3,
@@ -726,7 +898,9 @@
       "selector": "R",
       "mode": "CAMPAIGN",
       "scope": "4000 mixed-register reads in guarded bursts",
-      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending",
+      "acceptance": "Meet the request-to-response deadline under mixed SDO workload",
+      "expected": "4,000 reads, maximum <=2,000 us, zero CAN errors and drops"
     },
     {
       "batch": 3,
@@ -735,7 +909,9 @@
       "selector": "r",
       "mode": "LEGACY",
       "scope": "Inhibited RPDO4 reply",
-      "reason": "Preserve exact entry state; no inherited approval"
+      "reason": "Preserve exact entry state; no inherited approval",
+      "acceptance": "Inhibited RPDO4 reply",
+      "expected": "Preserve exact entry state; no inherited approval"
     },
     {
       "batch": 3,
@@ -744,7 +920,9 @@
       "selector": "x",
       "mode": "BLOCKED",
       "scope": "Disable characterization",
-      "reason": "Preserve exact entry state; no inherited approval"
+      "reason": "Preserve exact entry state; no inherited approval",
+      "acceptance": "Disable characterization",
+      "expected": "Preserve exact entry state; no inherited approval"
     },
     {
       "batch": 3,
@@ -753,7 +931,9 @@
       "selector": "y",
       "mode": "BLOCKED",
       "scope": "Heartbeat-only isolation",
-      "reason": "Preserve exact entry state; no inherited approval"
+      "reason": "Preserve exact entry state; no inherited approval",
+      "acceptance": "Heartbeat-only isolation",
+      "expected": "Preserve exact entry state; no inherited approval"
     },
     {
       "batch": 3,
@@ -762,7 +942,9 @@
       "selector": "z",
       "mode": "BLOCKED",
       "scope": "RPDO4 enable-like effect characterization",
-      "reason": "Preserve exact entry state; no inherited approval"
+      "reason": "Preserve exact entry state; no inherited approval",
+      "acceptance": "RPDO4 enable-like effect characterization",
+      "expected": "Preserve exact entry state; no inherited approval"
     },
     {
       "batch": 3,
@@ -775,7 +957,9 @@
       "stage": "3_LEGACY_ALARM",
       "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
       "exit": "Original guard/diagnostic result only",
-      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed",
+      "acceptance": "Original guard/diagnostic result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -788,7 +972,9 @@
       "stage": "3_LEGACY_ALARM",
       "entry": "Original historical J2 alarm baseline and hardcoded historical raw counts for N/V/B",
       "exit": "Original guard/diagnostic result only",
-      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed"
+      "power": "No blind replay; fresh evidence and equivalent reviewed per-run anchors needed",
+      "acceptance": "Original guard/diagnostic result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -801,7 +987,9 @@
       "stage": "3_SEPARATE_STARTUP",
       "entry": "Each original cold/passive startup guard applies",
       "exit": "Original result only",
-      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset",
+      "acceptance": "Original result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -814,7 +1002,9 @@
       "stage": "3_SEPARATE_STARTUP",
       "entry": "Each original cold/passive startup guard applies",
       "exit": "Original result only",
-      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset",
+      "acceptance": "Original result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -827,7 +1017,9 @@
       "stage": "3_CACHE_CHAIN",
       "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
       "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
-      "power": "Warm permitted only where original guards and shutdown requirements allow"
+      "power": "Warm permitted only where original guards and shutdown requirements allow",
+      "acceptance": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -840,7 +1032,9 @@
       "stage": "3_CACHE_CHAIN",
       "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
       "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
-      "power": "Warm permitted only where original guards and shutdown requirements allow"
+      "power": "Warm permitted only where original guards and shutdown requirements allow",
+      "acceptance": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -853,7 +1047,9 @@
       "stage": "3_CACHE_CHAIN",
       "entry": "AS supports exact cold/warm entry; AT/AF require original exact known disabled warm/cold guards",
       "exit": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
-      "power": "Warm permitted only where original guards and shutdown requirements allow"
+      "power": "Warm permitted only where original guards and shutdown requirements allow",
+      "acceptance": "Neutral restored; PRE-OP/bus quiet; watchdog state may change",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -866,7 +1062,10 @@
       "stage": "3_RESET_TERMINAL",
       "entry": "Known guarded AS-like disabled entry; independent inhibition across ESP32 reboot",
       "exit": "Pending target may remain; no further SYNC, no auto recovery",
-      "power": "Terminal test; existing shutdown instruction retained"
+      "power": "Terminal test; existing shutdown instruction retained",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Pending target may remain; no further SYNC, no auto recovery",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -875,7 +1074,9 @@
       "selector": "k,K",
       "mode": "BLOCKED",
       "scope": "4000 reads",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "acceptance": "4000 reads",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -884,7 +1085,9 @@
       "selector": "k,A",
       "mode": "BLOCKED",
       "scope": "16000 reads, arbitration retry",
-      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
+      "reason": "Original J2 guard or reviewed fixture gate; no J3 profile yet",
+      "acceptance": "16000 reads, arbitration retry",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -897,7 +1100,9 @@
       "stage": "3_SEPARATE_STARTUP",
       "entry": "Each original cold/passive startup guard applies",
       "exit": "Original result only",
-      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset",
+      "acceptance": "Original result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -910,7 +1115,9 @@
       "stage": "3_SEPARATE_STARTUP",
       "entry": "Each original cold/passive startup guard applies",
       "exit": "Original result only",
-      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset"
+      "power": "Separate cold checkpoints where specified, never infer from ESP32 reset",
+      "acceptance": "Original result only",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -923,7 +1130,9 @@
       "stage": "3_FAULT_TERMINAL",
       "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
       "exit": "Existing terminal fault/shutdown instructions",
-      "power": "Separate supervised experiments; no automatic next test"
+      "power": "Separate supervised experiments; no automatic next test",
+      "acceptance": "Existing terminal fault/shutdown instructions",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -936,7 +1145,9 @@
       "stage": "3_FAULT_TERMINAL",
       "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
       "exit": "Existing terminal fault/shutdown instructions",
-      "power": "Separate supervised experiments; no automatic next test"
+      "power": "Separate supervised experiments; no automatic next test",
+      "acceptance": "Existing terminal fault/shutdown instructions",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -949,7 +1160,9 @@
       "stage": "3_FAULT_TERMINAL",
       "entry": "Original fixture approval and zero-demand/disabled entry checks; GP may leave logical enabled indication",
       "exit": "Existing terminal fault/shutdown instructions",
-      "power": "Separate supervised experiments; no automatic next test"
+      "power": "Separate supervised experiments; no automatic next test",
+      "acceptance": "Existing terminal fault/shutdown instructions",
+      "expected": "Original J2 guard or reviewed fixture gate; no J3 profile yet"
     },
     {
       "batch": 3,
@@ -959,7 +1172,10 @@
       "mode": "SYSTEM",
       "scope": "Isolated no-ACK",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Isolated no-ACK",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -969,7 +1185,10 @@
       "mode": "SYSTEM",
       "scope": "Isolated real-driver self-reception",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Isolated real-driver self-reception",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -979,7 +1198,10 @@
       "mode": "SYSTEM",
       "scope": "Two-board contention",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Two-board contention",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -989,7 +1211,10 @@
       "mode": "SYSTEM",
       "scope": "Synthetic peer",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Synthetic peer",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -999,7 +1224,10 @@
       "mode": "SYSTEM",
       "scope": "Nominal synthetic controller",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Nominal synthetic controller",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -1009,7 +1237,10 @@
       "mode": "SYSTEM",
       "scope": "Missing feedback synthetic controller",
       "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Missing feedback synthetic controller",
+      "expected": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
     },
     {
       "batch": 3,
@@ -1018,7 +1249,10 @@
       "selector": "s",
       "mode": "CAMPAIGN",
       "scope": "Virtual six-node scheduler",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Virtual six-node scheduler",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1027,7 +1261,10 @@
       "selector": "h",
       "mode": "CAMPAIGN",
       "scope": "Virtual heartbeat",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Virtual heartbeat",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1036,7 +1273,10 @@
       "selector": "q",
       "mode": "CAMPAIGN",
       "scope": "Virtual trajectory",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Virtual trajectory",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1045,7 +1285,10 @@
       "selector": "j",
       "mode": "CAMPAIGN",
       "scope": "Real-clock synthetic scheduler",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Real-clock synthetic scheduler",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1054,7 +1297,10 @@
       "selector": "r",
       "mode": "CAMPAIGN",
       "scope": "Offline recovery gate",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Offline recovery gate",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1063,7 +1309,10 @@
       "selector": "x",
       "mode": "CAMPAIGN",
       "scope": "PDO/SYNC codec",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "PDO/SYNC codec",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1072,7 +1321,10 @@
       "selector": "y",
       "mode": "CAMPAIGN",
       "scope": "Addressing",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "Addressing",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1081,7 +1333,10 @@
       "selector": "w",
       "mode": "CAMPAIGN",
       "scope": "SDO codec",
-      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX",
+      "qualification_scope": "esp32-offline",
+      "acceptance": "SDO codec",
+      "expected": "Exact workload terminal record with all expected checks passing"
     },
     {
       "batch": 3,
@@ -1091,7 +1346,10 @@
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
       "reason": "",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "host",
+      "acceptance": "Original host regression retained",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 3,
@@ -1101,7 +1359,10 @@
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
       "reason": "",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "host",
+      "acceptance": "Original host regression retained",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 3,
@@ -1111,7 +1372,10 @@
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
       "reason": "",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "host",
+      "acceptance": "Original host regression retained",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 3,
@@ -1121,7 +1385,10 @@
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
       "reason": "",
-      "requirement_scope": "SYSTEM_OR_HOST"
+      "requirement_scope": "SYSTEM_OR_HOST",
+      "qualification_scope": "host",
+      "acceptance": "Original host regression retained",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 3,
@@ -1131,7 +1398,9 @@
       "mode": "MANUAL",
       "scope": "Independent power-disconnection confirmation; not a safety-rated or moving stop",
       "reason": "",
-      "requirement_scope": "SYSTEM_FIXTURE"
+      "requirement_scope": "SYSTEM_FIXTURE",
+      "acceptance": "Independent power-disconnection confirmation; not a safety-rated or moving stop",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 4,
@@ -1139,8 +1408,10 @@
       "image": "DREG4P",
       "selector": "P",
       "mode": "CAMPAIGN",
-      "scope": "J2 motion-path timed transport preflight: 16000 W-order read-only uploads, one classified arbitration retry",
-      "reason": "Selected-node read-only disabled snapshot; fence mandatory in runner"
+      "scope": "Motion-path timed transport preflight with 16000 W-order read-only uploads",
+      "reason": "Selected-node read-only disabled snapshot; fence mandatory in runner",
+      "acceptance": "Run the motion-order read-only timed workload and prove terminal diagnostics",
+      "expected": "2,000 groups, 16,000 SDO reads, max read <8,000 us and zero errors"
     },
     {
       "batch": 4,
@@ -1149,7 +1420,9 @@
       "selector": "K",
       "mode": "CAMPAIGN",
       "scope": "Original D08-K active-mode stationary heartbeat and 4000 feedback reads",
-      "reason": "J2 M8025B only, independent continuous inhibition; no enable or nonzero demand"
+      "reason": "J2 M8025B only, independent continuous inhibition; no enable or nonzero demand",
+      "acceptance": "Verify inhibited original active-mode feedback and heartbeat workload",
+      "expected": "4,000 feedback reads and controller heartbeat gap <=102,000 us, clean disabled exit"
     },
     {
       "batch": 4,
@@ -1158,7 +1431,9 @@
       "selector": "W",
       "mode": "CAMPAIGN",
       "scope": "Supervised bounded J2 +100 motor RPM, measured normal zero/disable, ordinary early stop option",
-      "reason": "J2-only bounded motion after clean preflight and active-mode stress, separate physical authorization; previous fault remains open"
+      "reason": "J2-only bounded motion after clean preflight and active-mode stress, separate physical authorization; previous fault remains open",
+      "acceptance": "Correlate bounded velocity, zero demand and register disable with independent physical evidence",
+      "expected": "+100 motor RPM for at most 10 s, measured stop and verified disabled state"
     },
     {
       "batch": 4,
@@ -1167,7 +1442,9 @@
       "selector": "w,W",
       "mode": "BLOCKED",
       "scope": "Signed low-speed velocity",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "Signed low-speed velocity",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1176,7 +1453,9 @@
       "selector": "w,s",
       "mode": "BLOCKED",
       "scope": "100 RPM normal stop/timeout",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "100 RPM normal stop/timeout",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1185,7 +1464,9 @@
       "selector": "w,V,V",
       "mode": "BLOCKED",
       "scope": "Bounded 500 RPM",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "Bounded 500 RPM",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1194,7 +1475,9 @@
       "selector": "w,C,C",
       "mode": "BLOCKED",
       "scope": "Continuous velocity/manual stop",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "Continuous velocity/manual stop",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1203,7 +1486,9 @@
       "selector": "w,L,L",
       "mode": "BLOCKED",
       "scope": "Live velocity changes",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "Live velocity changes",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1212,7 +1497,9 @@
       "selector": "w,A,A",
       "mode": "BLOCKED",
       "scope": "Automated 500/250/100/500 trial",
-      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
+      "reason": "Original WL-PANIC-01 motion lock; no automatic motion authorization",
+      "acceptance": "Automated 500/250/100/500 trial",
+      "expected": "Original WL-PANIC-01 motion lock; no automatic motion authorization"
     },
     {
       "batch": 4,
@@ -1221,7 +1508,9 @@
       "selector": "m",
       "mode": "BLOCKED",
       "scope": "Eight bounded position moves and calibration",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "acceptance": "Eight bounded position moves and calibration",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1230,7 +1519,9 @@
       "selector": "m",
       "mode": "BLOCKED",
       "scope": "Single-axis PDO/SYNC streaming",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "acceptance": "Single-axis PDO/SYNC streaming",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1239,7 +1530,9 @@
       "selector": "m",
       "mode": "BLOCKED",
       "scope": "Locked streaming path",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "acceptance": "Locked streaming path",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1248,7 +1541,10 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Two-axis synchronized group",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "qualification_scope": "multi-axis",
+      "acceptance": "Two-axis synchronized group",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1257,7 +1553,10 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Three-axis synchronized group",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "qualification_scope": "multi-axis",
+      "acceptance": "Three-axis synchronized group",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1266,7 +1565,9 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Single-axis timing",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "acceptance": "Single-axis timing",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1275,7 +1576,9 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Single-axis trajectory",
-      "reason": "Original locked profile and physical prerequisites retained"
+      "reason": "Original locked profile and physical prerequisites retained",
+      "acceptance": "Single-axis trajectory",
+      "expected": "Original locked profile and physical prerequisites retained"
     },
     {
       "batch": 4,
@@ -1285,7 +1588,9 @@
       "mode": "MANUAL",
       "scope": "Independent angle, direction, zero, physical scale, multi-turn repeatability and rated mechanical travel",
       "reason": "",
-      "requirement_scope": "PHYSICAL"
+      "requirement_scope": "PHYSICAL",
+      "acceptance": "Independent angle, direction, zero, physical scale, multi-turn repeatability and rated mechanical travel",
+      "expected": "Evidence of the stated behavior on the applicable fixture"
     },
     {
       "batch": 4,
@@ -1294,7 +1599,9 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Measured zero-demand deceleration, stationary dwell and disabled final state after motion",
-      "reason": "Requires qualified transport, locally reviewed fixture and stopping limits; no independent physical acceptance yet"
+      "reason": "Requires qualified transport, locally reviewed fixture and stopping limits; no independent physical acceptance yet",
+      "acceptance": "Measured zero-demand deceleration, stationary dwell and disabled final state after motion",
+      "expected": "Requires qualified transport, locally reviewed fixture and stopping limits; no independent physical acceptance yet"
     },
     {
       "batch": 4,
@@ -1303,7 +1610,9 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Bounded single-axis moving position trajectory with 2ms RPDO4/SYNC and measured feedback/tracking",
-      "reason": "Requires calibrated travel, validated synchronous configuration, timing and motion release"
+      "reason": "Requires calibrated travel, validated synchronous configuration, timing and motion release",
+      "acceptance": "Bounded single-axis moving position trajectory with 2ms RPDO4/SYNC and measured feedback/tracking",
+      "expected": "Requires calibrated travel, validated synchronous configuration, timing and motion release"
     },
     {
       "batch": 4,
@@ -1312,7 +1621,10 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Verify no automatic motion after fault or controller reset; deliberate rearm only",
-      "reason": "Requires reviewed independent stopping fixture and physical observations"
+      "reason": "Requires reviewed independent stopping fixture and physical observations",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Verify no automatic motion after fault or controller reset; deliberate rearm only",
+      "expected": "Requires reviewed independent stopping fixture and physical observations"
     },
     {
       "batch": 4,
@@ -1321,7 +1633,10 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Moving watchdog/fault-stop, brake and restart qualification",
-      "reason": "Requires reviewed fixture and stopping instrumentation"
+      "reason": "Requires reviewed fixture and stopping instrumentation",
+      "qualification_scope": "isolated-fault-injection",
+      "acceptance": "Moving watchdog/fault-stop, brake and restart qualification",
+      "expected": "Requires reviewed fixture and stopping instrumentation"
     },
     {
       "batch": 4,
@@ -1330,7 +1645,10 @@
       "selector": "",
       "mode": "BLOCKED",
       "scope": "All six actuators, production backend and physical 2 ms coordinated timing",
-      "reason": "Requires full robot and release gate"
+      "reason": "Requires full robot and release gate",
+      "qualification_scope": "multi-axis",
+      "acceptance": "All six actuators, production backend and physical 2 ms coordinated timing",
+      "expected": "Requires full robot and release gate"
     }
   ]
 }

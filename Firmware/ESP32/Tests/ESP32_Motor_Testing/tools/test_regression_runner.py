@@ -458,5 +458,52 @@ class Batch1EntryTests(unittest.TestCase):
         self.assertFalse(batch1_entry_state(rows[:-1],2)[0])
         self.assertFalse(batch1_entry_state(rows,4)[0])
 
+class QualificationEvidenceTests(unittest.TestCase):
+    def test_unit_bound_j2_profile(self):
+        from motor_profiles import PROFILES
+        self.assertTrue(PROFILES[2].is_j2_reference(2,"M8025BE25B100L"))
+        self.assertFalse(PROFILES[2].is_j2_reference(9,"M8025B"))
+        self.assertFalse(PROFILES[3].is_j2_reference(2,"M8025B"))
+        with self.assertRaises(ValueError):
+            PROFILES[2].record("M8025B",24.0)
+        self.assertIsNone(PROFILES[2].calibrated_travel_raw)
+
+    def test_report_evidence_hash_and_missing_log(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from regression_report import verify_manifest, write_reports
+        with TemporaryDirectory() as temp:
+            folder=Path(temp)
+            meta={"joint":2,"node":2,"batch":1,"revision":"revision","source_sha256":"source"}
+            cases=[{"id":"example","scope":"Discovery","reason":""}]
+            rows={"example":("PASS","Read")}
+            write_reports(folder,cases,rows,meta)
+            report=json.loads((folder/"report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["tests"][0]["verdict"],"FAIL")
+            log=folder/"example.log"
+            log.write_text("PROD_END,COMPLETE\n",encoding="utf-8")
+            write_reports(folder,cases,{"example":("PASS","Read")},meta)
+            verify_manifest(folder,meta,("example",),{"example":"PASS"})
+            log.write_text("changed\n",encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify_manifest(folder,meta,("example",),{"example":"PASS"})
+
+    def test_production_upload_fixture_and_corruption(self):
+        from motor_profiles import PROFILES
+        from production_probe import FEEDBACK_KEYS, IDENTITY_KEYS, STARTUP_KEYS, assess_production
+        rows=["State: 0"]+[line.replace("222","17") for line in CLEAN]+["PROD_BEGIN,joint=2,node=2"]
+        for (index,sub),value in zip(IDENTITY_KEYS,PROFILES[2].identity):
+            rows.append(f"PROD_SDO,{index:04X},{sub},4,{value:08X},2,12,1")
+        for index,sub in STARTUP_KEYS:
+            rows += [f"PROD_EXPECT,{index:04X},{sub},4,00000001",
+                     f"PROD_SDO,{index:04X},{sub},4,00000001,2,12,1"]
+        for (index,sub),width in zip(FEEDBACK_KEYS,(2,4)):
+            rows.append(f"PROD_SDO,{index:04X},{sub},{width},00000000,2,12,1")
+        rows += ["PROD_HEARTBEAT,seen=1,state=5,controller_tx=0","PROD_END,COMPLETE"]
+        self.assertTrue(all(v[0]=="PASS" for v in assess_production(rows,2,2,"M8025B").values()))
+        self.assertTrue(all(v[0]=="FAIL" for v in assess_production(rows+[rows[-1]],2,2,"M8025B").values()))
+        self.assertTrue(all(v[0]=="FAIL" for v in assess_production(rows,2,3,"M8025B").values()))
+
 if __name__=="__main__":
     unittest.main()

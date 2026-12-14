@@ -169,7 +169,7 @@ def main():
         exe = p / ("harness.exe" if os.name == "nt" else "harness")
         subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                         "-I", str(p), "-I", str(ROOT / "main"),
-                        "-I", str(ROOT / "components/can_protocol/CANComm"),
+                        "-I", str(ROOT.parents[3] / "CANComm"),
                         str(p / "harness.c"), "-o", str(exe)], check=True)
         for i, name in enumerate(CASES):
             print(f"CASE {i}: {name}", flush=True)

@@ -1,6 +1,8 @@
 # Select one test. D01-D06 continue to use their original sources only.
 set(TEST "D01" CACHE STRING "ESP32 motor test (D01-D12)")
-if("${TEST}" STREQUAL "DREG")
+if("${TEST}" STREQUAL "DPROD")
+    set(TEST_SRCS "DPROD.c")
+elseif("${TEST}" STREQUAL "DREG")
     set(TEST_SRCS "DREG.c" "D01.c" "D02.c" "D03.c" "D04.c" "D05.c" "D06.c")
 elseif("${TEST}" STREQUAL "DREG2A")
     set(TEST_SRCS "DREG2A.c" "D05.c" "D04.c" "D04B.c" "D04C.c" "D04D.c" "D04E.c" "D04F.c" "D04G.c" "D04H.c")

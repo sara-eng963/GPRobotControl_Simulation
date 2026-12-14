@@ -1,5 +1,40 @@
 # Multi-actuator regression campaign
 
+## Current bench entry point
+
+Use the existing local `hardware/motor-regression` checkout. Run from this directory in the ESP-IDF 6.1 PowerShell. The ESP32-WROOM-32 bench uses 1 Mbit/s, TX GPIO21, RX GPIO22 and COM3.
+
+```powershell
+python tools/run_regression.py --check
+python tools/run_regression.py
+```
+
+Select Batch 1–4, physical joint, actual CAN node and COLD or WARM, then enter `r`. COLD means the motor supply was cycled and the starting configuration has not been changed since that cycle. Flashing or resetting the ESP32 leaves the motor's power history unchanged.
+
+For J2/node 2, use the commands below after verifying the nameplate and measuring supply. Replace the example voltage with the bench measurement and use `warm` for retained power. With `--run` the physical confirmations still apply.
+
+```powershell
+$j2 = @('--joint','2','--node','2','--model','M8025BE25B100L','--supply-v','36.0','--port','COM3','--build-dir','D:\gp-dreg','--run')
+python tools/run_regression.py --batch 1 --power-state cold @j2
+python tools/run_regression.py --batch 2 --power-state cold @j2
+python tools/run_regression.py --batch 3 --power-state warm @j2
+python tools/run_regression.py --batch 4 --power-state cold @j2
+```
+
+1. **Prepare the bench.** Verify termination, wiring, rated supply, sole CAN controller, secured stationary fixture, continuous independent torque inhibition for stationary work, and a tested independent motor-power cutoff. Confirm the physical label and CAN address. Preserve inhibition across every build, flash and state transition until an explicit motion checkpoint.
+2. **Qualify communication and inhibited behavior.** Run Batch 1 after a genuine cold start and repeat warm discovery after configuration. Follow Batch 2 cold/warm checkpoints and keep the same actuator connected. Stop when the live state cannot satisfy the next stage. Read the correlated clock, counters and raw log for each vendor-specific or review row.
+3. **Establish the timing baseline.** Run Batch 3 with the selected motor disabled and stationary. Its 2 ms paired uploads and mixed-read stress runs exercise the ESP32 transport. Isolated host and firmware fixtures use `--batch 3 --offline host` or `--batch 3 --offline esp32 --joint 2 --node 2 --port COM3`. Disconnect motor CAN before authorizing the offline firmware fixture.
+4. **Use Batch 4 under local supervision.** It runs a disabled read-only preflight and, on reviewed J2, an inhibited active-mode transport test. It requests a new cold disabled checkpoint before offering one bounded 100 motor RPM trial. Authorize `ARM100` only with an unloaded, guarded, free-rotation fixture and verified independent cutoff at hand. Use `0` for ordinary early stop and the cutoff immediately on unexpected motion, lost feedback or controller failure. Use the cutoff after completion as directed. Record independent observed stop, elapsed time, travel and final state against that run. A clean controller record remains REVIEW until physical stopping is independently established.
+5. **Complete the remaining physical qualification.** Establish per-unit direction, zero, signed command/feedback scale, independent travel bounds, speed/current limits and repeatable stopping measurements. Validate bounded absolute and relative position, both velocity directions and reversal, continuous velocity and live speed changes, then PDO/SYNC and moving 500 Hz position under an approved calibrated fixture. Qualify physical fault-stop and restart inhibition in an isolated setup. These rows remain BLOCKED until the corresponding paths and evidence are available.
+
+For subsequent units, run `python tools/run_regression.py --batch 1 --joint <1..6> --node <actual-node> --power-state cold --port COM3 --run` and enter the actual nameplate and measured supply. Use that same identity with Batches 2–4. Batch 2 state changes and Batch 4 motion require an independently reviewed unit profile. J2-specific deviations, calibrations and motion evidence do not qualify any other unit.
+
+Each new campaign writes `report.md`, `report.csv` and `report.json` in its `regression-results` directory. JSON includes evidence file digests and build and serial artifacts. Raw UART bytes use `.serial` and text uses `.log`. Retain the original directories. Source fingerprints include tracked edits and untracked test sources, so a change after capture invalidates live checkpoint reuse. Batch 1 accepts `--resume-from <run-directory>` with the same joint, node, model, startup and source. Only independently revalidated read-only results can be reused. Batch 2 accepts reviewed configuration or watchdog phase directories and requires a fresh live checkpoint. Legacy logs remain useful for offline interpretation.
+
+## Historical campaign notes
+
+The earlier notes below document the bring-up procedures and source revisions applicable to their recorded evidence.
+
 Source branch: `hardware/motor-regression`, based on `hardware/esp32-bringup`.
 No production sources changed. Existing D01–D12 and D04B–N standalone targets, test bodies, repetition counts, hard guards and historical evidence retained. D06 adds only an entry point for its existing read-only capture; D05 adds only its read-only discovery entry point. DREG dispatches D01, D02, D03, D04 and those read-only entry points. This first implementation is a **candidate**, not an executed build or hardware result.
 

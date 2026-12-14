@@ -1,7 +1,146 @@
-"""Evidence-based reporting only. Never changes verdicts or accesses hardware."""
+"""Evidence records and offline reports for motor qualification."""
 import csv
+import hashlib
 import json
+import os
+import subprocess
 from collections import Counter
+
+VERDICTS = {"PASS", "FAIL", "VENDOR_SPECIFIC", "REVIEW", "BLOCKED", "NOT APPLICABLE"}
+
+
+def git_provenance(project):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=project)
+
+    revision = git("rev-parse", "HEAD").decode().strip()
+    diff = git("diff", "--binary", "--no-ext-diff", "HEAD", "--", ":/")
+    digest = hashlib.sha256(revision.encode() + diff)
+    for name in sorted(git("ls-files", "--others", "--exclude-standard", "-z",
+                           "--", "main", "tools", "components").split(b"\0")):
+        if name:
+            digest.update(name + b"\0" + hashlib.sha256((project / os.fsdecode(name)).read_bytes()).digest())
+    return {"revision": revision, "source_sha256": digest.hexdigest(),
+            "tracked_changes": git("status", "--porcelain", "--untracked-files=no").decode().strip()}
+
+
+def atomic_text(path, contents):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(contents, encoding="utf-8")
+    temporary.replace(path)
+
+
+def evidence_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def file_reference(folder, path):
+    if path is None or not path.is_file() or path.stat().st_size == 0:
+        return None
+    return {"path": os.path.relpath(path, folder).replace(os.sep, "/"),
+            "sha256": evidence_digest(path)}
+
+
+def verify_manifest(folder, meta, ids, verdicts=None, paths=None):
+    """Validate source/run identity and every required case log before reuse."""
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    fields = ("joint", "node", "batch", "phase", "power_state", "model",
+              "supply_v", "revision", "source_sha256")
+    if report.get("schema") != 1 or any(report["metadata"].get(k) != meta.get(k) for k in fields):
+        raise ValueError("Evidence manifest identity mismatch")
+    rows = {row["test_id"]: row for row in report["tests"]}
+    if len(rows) != len(report["tests"]):
+        raise ValueError("Duplicate case in evidence manifest")
+    for cid in ids:
+        row = rows[cid]
+        path = (paths or {}).get(cid, folder / (cid + ".log"))
+        if (not row.get("evidence") or row["evidence"] != file_reference(folder, path) or
+                (verdicts is not None and row["verdict"] != verdicts[cid])):
+            raise ValueError(f"Missing, changed or inconsistent evidence for {cid}")
+
+
+OBSERVED_PREFIXES = (
+    "PROD_", "DISCOVERY,", "OBJECT,", "PDO,", "MAP,", "SUMMARY,", "HB_INTERVAL_US,",
+    "State: ", "TEC: ", "REC: ", "Bus errors: ", "RX drops: ", "TX blocked: ",
+    "TWAI_DIAG", "REG3_", "REG4", "D2D_", "HOST_REFERENCE,", "D06_REFERENCE",
+)
+CAN_DIAGNOSTIC_PREFIXES = (
+    "State: ", "TEC: ", "REC: ", "Bus errors: ", "RX drops: ", "TX blocked: ",
+    "TWAI_DIAG,", "TWAI_DIAG_CONFIG,", "D2D_ERROR_SUMMARY,", "D2D_TX_FENCE,", "D2D_ARB,",
+)
+
+
+def write_reports(folder, cases, results, metadata, paths=None):
+    """Write one report model to JSON, Markdown and a sortable CSV."""
+    import io
+
+    paths = paths or {}
+    rows = []
+    for case in cases:
+        cid = case["id"]
+        verdict, reason = results.get(cid, ("BLOCKED", "Case was not reached"))
+        if verdict == "NOT RUN":
+            verdict = "BLOCKED"
+        if verdict not in VERDICTS:
+            verdict, reason = "FAIL", f"Invalid verdict {verdict}: {reason}"
+        path = paths.get(cid, folder / (cid + ".log"))
+        reference = file_reference(folder, path)
+        evidence = []
+        if reference:
+            try:
+                evidence = path.read_text(encoding="utf-8").splitlines()
+            except UnicodeError:
+                if verdict in ("PASS", "VENDOR_SPECIFIC", "REVIEW"):
+                    verdict, reason = "FAIL", "Corrupt UTF-8 in case evidence"
+            if any("\x00" in line for line in evidence) and verdict in ("PASS", "VENDOR_SPECIFIC", "REVIEW"):
+                verdict, reason = "FAIL", "NUL byte in case evidence"
+        elif verdict in ("PASS", "VENDOR_SPECIFIC", "REVIEW"):
+            verdict, reason = "FAIL", "Missing or empty case evidence"
+        observed = [line for line in evidence if line.startswith(OBSERVED_PREFIXES) or
+                    "_END," in line or "FAIL" in line][:64]
+        results[cid] = verdict, reason
+        rows.append({"test_id": cid, "purpose": case["scope"],
+                     "acceptance_criterion": case.get("acceptance", case["reason"] or case["scope"]),
+                     "expected": case.get("expected", "Correlated terminal evidence and accepted case diagnostics"),
+                     "observed": observed or ([reason] if evidence else []),
+                     "can_diagnostics": [line for line in evidence if line.startswith(CAN_DIAGNOSTIC_PREFIXES)],
+                     "verdict": verdict, "reason": reason, "evidence": reference})
+    totals = Counter(row["verdict"] for row in rows)
+    artifacts = [file_reference(folder, path) for pattern in ("*.serial", "*.build.json", "*.build.log")
+                 for path in sorted(folder.glob(pattern))]
+    atomic_text(folder / "report.json", json.dumps({"schema": 1, "metadata": metadata,
+                "counts": totals, "tests": rows, "artifacts": [ref for ref in artifacts if ref]},
+                indent=2) + "\n")
+    csv_text = io.StringIO(newline="")
+    writer = csv.writer(csv_text)
+    writer.writerow(["joint", "node", "batch", "revision", "test_id", "purpose",
+                     "acceptance_criterion", "expected", "observed", "can_diagnostics", "verdict", "reason",
+                     "evidence", "evidence_sha256"])
+    md = [f'# J{metadata["joint"]} Batch {metadata["batch"]}',
+          "", f'Node {metadata["node"]} · {metadata.get("model", "unrecorded")} · '
+          f'{metadata.get("power_state", "unknown").upper()} · `{metadata["revision"]}`',
+          "", ", ".join(f"{name} {size}" for name, size in sorted(totals.items())),
+          "", "| Test | Purpose and acceptance | Expected | Observed | Verdict and reason | Evidence |",
+          "| --- | --- | --- | --- | --- | --- |"]
+    for row in rows:
+        ref = row["evidence"] or {}
+        observed = "; ".join(row["observed"])
+        writer.writerow([*(metadata[k] for k in ("joint", "node", "batch", "revision")),
+                         *(row[k] for k in ("test_id", "purpose", "acceptance_criterion", "expected")),
+                         observed, "; ".join(row["can_diagnostics"]), row["verdict"],
+                         row["reason"], ref.get("path"), ref.get("sha256")])
+        description = row["purpose"]
+        if row["purpose"] != row["acceptance_criterion"]:
+            description += "<br>" + row["acceptance_criterion"]
+        cells = [row["test_id"], description,
+                 row["expected"], observed[:300] or "No evidence",
+                 "**" + row["verdict"] + "** " + row["reason"],
+                 f'[Log]({ref["path"]})' if ref else ""]
+        md.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", " ") for cell in cells) + " |")
+    atomic_text(folder / "report.csv", csv_text.getvalue())
+    atomic_text(folder / "report.md", "\n".join(md) + "\n")
+    return totals
 from pathlib import Path
 
 def describe(case, status, reason, lines, node, producer_ms=None):

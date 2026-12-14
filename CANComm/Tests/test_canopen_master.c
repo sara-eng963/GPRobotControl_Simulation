@@ -184,6 +184,17 @@ int main(void)
     );
 
     CHECK(
+        canopen_master_begin_read_identity(&master, 1U, 1U, 0U) &&
+        fake.tx_count == 1U && fake.tx[0].id == 0x602U &&
+        canopen_master_poll_receive_only(&master, 10U) &&
+        canopen_master_sdo_state(&master) == CANOPEN_MASTER_SDO_TIMEOUT &&
+        fake.tx_count == 1U && !master.controller_heartbeat_sent,
+        "Inhibited receive-only poll expires an SDO without sending controller heartbeat"
+    );
+    canopen_master_sdo_clear(&master);
+    fake_clear_tx(&fake);
+
+    CHECK(
         canopen_master_service_heartbeat(&master, 0U) &&
         fake.tx_count == 1U &&
         fake.tx[0].id == 0x77FU &&

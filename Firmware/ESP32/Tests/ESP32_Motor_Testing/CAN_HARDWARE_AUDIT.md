@@ -2,6 +2,14 @@
 Baseline production revision: a84b235e0cc6f23c8c9b3992157853b94210b18b.
 Reference: AVATAR M CANopen manual v1.6, catalogue July 2026. Tracker: [Motor Testing](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit).
 
+## Regression framework handover
+
+The current entry point and per-unit physical prerequisites are in [the regression runbook](REGRESSION_RUNBOOK.md). A new disabled-state ESP32 probe exercises the production CANopen coordinator for identity, commissioning reads, feedback uploads and heartbeat reception. The coordinator suppresses controller heartbeat transmission during those reads. The ESP32 images use the canonical SDO, NMT, heartbeat and AVATAR PDO sources. The six-axis Joint Drive ports retain their original topology contract and are covered by source-compiled host fixtures. See [the coverage crosswalk](tools/REGRESSION_WORKFLOW.md).
+
+The July 2026 catalogue, page 9, supplies J2's 36 V ±10%, 7 A, 101:1 reduction and 1,500 motor RPM maximum for its exact variant. Catalogue ratings are distinct from calibrated bench travel and motion limits. The manual's mode and PDO descriptions supply register context. J2 records establish the observed silent SDO probes, post-STOP silence, volatile producer/RPDO4 settings, watchdog recovery behavior and possible enable-like RPDO4 effects. The historical evidence below retains its original conditions and limitations.
+
+The J2 DREG3R retest on 14 December captured the paired/stress transport criteria after an earlier incomplete run. Batch 4 subsequently recorded clean read-only and inhibited stationary runs, followed by a bounded velocity result requiring physical review. Prior ACK and controller-reset faults remain relevant to fault containment. No new motor power, flash or physical motion evidence was acquired during this implementation. Physical moving position, fault-stop, per-unit qualification and six-axis hardware timing remain open.
+
 ## Current handover — end of 13 Dec 2026 testing session
 
 **Resume at D08-KA, not D08-WL.** Operator intends to depower J2 for the night; actual power-off is not independently confirmed. Branch `hardware/esp32-bringup`; latest test firmware source `ac9fecad64bf5f8742b8c83e44bd76fe852dd278` already compiled/flashed per console. Documentation commits after that source do not require reflashing. J2 M8025B node 2, 1 Mbit/s, ESP32 GPIO21/22, COM3. Operator reports checked wiring, secured unloaded bench and an added emergency power-stop button; independent cutoff rating/function and torque inhibition must be verified locally. No production firmware changes in this session.

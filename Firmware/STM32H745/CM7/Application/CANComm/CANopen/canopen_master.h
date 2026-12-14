@@ -87,6 +87,10 @@ bool canopen_master_poll(
     uint32_t now_ms
 );
 
+/* Service bounded RX and SDO expiration without sending a controller heartbeat.
+ * For observation and inhibited diagnostics where heartbeat can change drive state. */
+bool canopen_master_poll_receive_only(CanopenMaster *master, uint32_t now_ms);
+
 /* NMT command broadcast to all configured AVATAR nodes. */
 bool canopen_master_send_nmt_all(
     CanopenMaster *master,

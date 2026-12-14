@@ -1,15 +1,25 @@
+get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../../../../../.." ABSOLUTE)
+set(CANOPEN "${REPO}/CANComm/CANopen")
+set(AVATAR "${REPO}/ServoDrive/AvatarM")
+if("${TEST}" STREQUAL "DPROD")
+    set(PRODUCTION_MASTER
+        "${REPO}/Firmware/STM32H745/CM7/Application/CANComm/CANopen/canopen_master.c"
+        "${AVATAR}/avatar_m_drive.c"
+        "${REPO}/ServoDrive/CiA402/cia402.c")
+endif()
 idf_component_register(
     SRCS
         "can_backend_twai.c"
-        "CANComm/CANopen/canopen_sdo.c"
-        "CANComm/CANopen/canopen_nmt.c"
-        "CANComm/CANopen/canopen_heartbeat.c"
-        "ServoDrive/AvatarM/avatar_m_pdo.c"
+        "${CANOPEN}/canopen_sdo.c"
+        "${CANOPEN}/canopen_nmt.c"
+        "${CANOPEN}/canopen_heartbeat.c"
+        "${AVATAR}/avatar_m_pdo.c"
+        ${PRODUCTION_MASTER}
     INCLUDE_DIRS
         "."
-        "CANComm"
-        "CANComm/CANopen"
-        "ServoDrive/AvatarM"
+        "${REPO}/CANComm"
+        "${CANOPEN}"
+        "${AVATAR}"
     PRIV_REQUIRES
         esp_driver_twai
         esp_timer

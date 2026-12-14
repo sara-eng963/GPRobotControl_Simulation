@@ -7,9 +7,9 @@ import csv
 import datetime
 import json
 from pathlib import Path
-import subprocess
-import sys
 import uuid
+from motor_profiles import PROFILES, bench_details
+from regression_report import git_provenance, verify_manifest, write_reports
 
 PHASES = ("2A", "2B-full", "2C-profile", "2C-control")
 VENDOR_CASES = frozenset(("D04D","D04I","D04J","D03-abort","D03-modes"))
@@ -30,16 +30,16 @@ def eligible_for_next(phase, ids, rows, complete, rc):
         return False
     return True
 
-def read_phase_result(pointer, root, phase, revision, joint, node, ids, expected_power=None):
+def read_phase_result(pointer, root, phase, provenance, joint, node, ids, model, expected_power):
     """No scanning for latest files, no reuse of stale phase output."""
     record=json.loads(pointer.read_text(encoding="utf-8"))
     folder=Path(record["folder"]).resolve()
     if folder.parent!=(root/"regression-results").resolve():
         raise ValueError("Phase output is outside the evidence root")
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
-    if (meta.get("phase"),meta.get("revision"),meta.get("joint"),meta.get("node"),meta.get("batch"))!=(phase,revision,joint,node,2):
+    if (meta.get("phase"),meta.get("revision"),meta.get("joint"),meta.get("node"),meta.get("batch"))!=(phase,provenance["revision"],joint,node,2):
         raise ValueError("Phase identity mismatch")
-    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=(expected_power or ("warm" if phase in ("2B-tail","2C-control") else "cold")):
+    if meta.get("source_sha256")!=provenance["source_sha256"] or meta.get("model")!=model or meta.get("power_state")!=expected_power:
         raise ValueError("Phase provenance mismatch")
     with (folder/"results.csv").open(newline="",encoding="utf-8") as f:
         raw=list(csv.DictReader(f))
@@ -48,38 +48,47 @@ def read_phase_result(pointer, root, phase, revision, joint, node, ids, expected
     rows={r["test_id"]:r for r in raw}
     for cid in ids:
         r=rows[cid]
-        if (r["joint"],r["node"],r["revision"],r["batch"])!=(str(joint),str(node),revision,"2"):
+        if (r["joint"],r["node"],r["revision"],r["batch"])!=(str(joint),str(node),provenance["revision"],"2"):
             raise ValueError("Case identity mismatch: "+cid)
+    accepted={cid:rows[cid]["status"] for cid in ids if rows[cid]["status"] in ("PASS","REVIEW","VENDOR_SPECIFIC")}
+    verify_manifest(folder,meta,accepted,accepted)
     return folder,rows,record.get("complete") is True
 
-def run_batch2(args, root, cases, phase_ids):
+def run_batch2(args, root, cases, phase_ids, run_phase):
     """Run available complete chains in order, stop on any unexpected result.
 
     All other inventory rows remain BLOCKED, not silently omitted. This is
     a campaign candidate, NOT release or complete hardware qualification.
     """
-    if (args.joint,args.node)!=(2,2):
-        print("Batch 2 campaign currently has a reviewed J2/node2 profile only.")
+    try:
+        details=bench_details(args)
+    except (ValueError,EOFError) as exc:
+        print("Motor profile rejected:",exc)
         return 2
-    revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
-    dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=root,text=True).strip()
-    if dirty:
-        print("Tracked working tree changes detected; no campaign executed.")
-        return 2
+    provenance=git_provenance(root)
+    revision=provenance["revision"]
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    campaign=root/"regression-results"/("campaign_J2_batch2_"+stamp+"_"+uuid.uuid4().hex[:8])
+    campaign=root/"regression-results"/(f"campaign_J{args.joint}_batch2_"+stamp+"_"+uuid.uuid4().hex[:8])
     campaign.mkdir(parents=True,exist_ok=False)
+    metadata={**provenance,**details,"joint":args.joint,"node":args.node,"batch":2,
+              "power_state":args.power_state,"port":args.port}
+    (campaign/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
+    if not PROFILES[args.joint].is_j2_reference(args.node,args.model):
+        results=dict.fromkeys((c["id"] for c in cases),("BLOCKED","No reviewed state-changing profile for this unit"))
+        write_reports(campaign,cases,results,metadata)
+        print("Batch 2 state changes blocked. Evidence:",campaign)
+        return 1
     phases=PHASES
     if args.resume_from:
         from run_regression import reviewed_2b_resume, reviewed_2c_resume, reviewed_control_resume
         try:
             meta=json.loads((args.resume_from/"metadata.json").read_text(encoding="utf-8"))
-            if meta.get("phase")=="2B-config":
+            if meta.get("phase") in ("2B-config","2B-full"):
                 reviewed_2b_resume(args.resume_from)
-                phases=("2B-tail",)
+                phases=("2B-tail","2C-profile","2C-control")
             elif meta.get("phase")=="2B-tail":
                 reviewed_2c_resume(args.resume_from)
-                phases=("2C-profile",)
+                phases=("2C-profile","2C-control")
             elif meta.get("phase")=="2C-profile":
                 reviewed_control_resume(args.resume_from)
                 phases=("2C-control",)
@@ -87,6 +96,9 @@ def run_batch2(args, root, cases, phase_ids):
                 raise ValueError("Unsupported resume checkpoint")
         except (OSError,ValueError,KeyError) as exc:
             print("Resume rejected:",exc)
+            write_reports(campaign,cases,
+                          dict.fromkeys((c["id"] for c in cases),("BLOCKED","Resume evidence rejected: "+str(exc))),
+                          metadata)
             return 2
     scheduled=[cid for phase in phases for cid in phase_ids[phase]]
     all_ids={c["id"] for c in cases}
@@ -108,60 +120,72 @@ def run_batch2(args, root, cases, phase_ids):
     print("Independent physical inhibition, rated supply, secured unloaded fixture, sole controller and independent stop required throughout.")
     reached_all=True
     try:
-        if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
-            print("Offline checks failed; no motor power checkpoint or hardware access.")
-            return 2
         last_folder=None
+        previous_ok=False
         for phase in phases:
+            if phase=="2C-control" and not (previous_ok or phases==("2C-control",)):
+                rows["D05-t"]={"status":"BLOCKED","reason":"D05 profile/readiness evidence failed","source":""}
+                reached_all=False
+                continue
             warm=phase in ("2B-tail","2C-control") or (phase=="2A" and args.power_state=="warm")
             if warm:
                 if phase=="2A":
                     print("\nWarm start: the live read-only entry must match the original reviewed 2A mode1 baseline. No automatic recovery.")
                 else:
                     print("\nContinuation: retain the configuration established by "+("D05-r" if phase=="2C-control" else "D04K")+". Do not power-cycle.")
-                prompt="Confirm same motor, retained power/state and no intervening commands; enter r to proceed: "
+                prompt="Confirm unchanged motor power/state, no intervening commands and continuous independent inhibition. Enter r: "
             else:
                 print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
                 print("Use your approved safe power-cycle procedure; maintain independent torque inhibition. No automated power cycle.")
-                prompt="Confirm actual cold startup and unchanged configuration since startup; enter r to proceed: "
+                prompt="Confirm actual cold startup, stationary fixture, rated supply, sole controller, independent cutoff and continuous inhibition. Enter r: "
             if input(prompt).strip()!="r":
                 reached_all=False
                 break
             pointer=campaign/(phase+".json")
-            cmd=[sys.executable,str(root/"tools"/"run_regression.py"),"--batch","2","--phase",phase,
+            cmd=["--batch","2","--phase",phase,
                  "--joint",str(args.joint),"--node",str(args.node),"--port",args.port,
+                 "--model",args.model,"--supply-v",str(args.supply_v),
                  "--power-state","warm" if warm else "cold","--phase-result",str(pointer)]
             if phase=="2C-control":
                 prior=last_folder or args.resume_from
                 if prior is None:
                     raise ValueError("Missing D05 profile/readiness evidence")
                 cmd+=["--resume-from",str(prior.resolve())]
-            elif args.resume_from:
+            elif phase=="2B-tail":
                 cmd+=["--resume-from",str(args.resume_from.resolve())]
+            elif phase=="2C-profile" and args.resume_from:
+                prior=last_folder if previous_ok else None
+                if prior is None and phase==phases[0]:
+                    prior=args.resume_from
+                if prior is not None:
+                    cmd+=["--resume-from",str(prior.resolve())]
             if args.build_dir is not None:
                 cmd+=["--build-dir",str(args.build_dir.resolve())]
             if phase=="2A":
                 cmd+=["--hb-timeout","300","--feedback-timeout","3000","--observe-seconds","10"]
-            rc=subprocess.run(cmd,cwd=root).returncode
+            rc=run_phase(cmd,authorized_phase=True)
             if not pointer.is_file():
                 print("No terminal phase result; campaign stopped.")
                 reached_all=False
                 break
-            folder,phase_rows,complete=read_phase_result(pointer,root,phase,revision,args.joint,args.node,phase_ids[phase],"warm" if warm else "cold")
+            folder,phase_rows,complete=read_phase_result(pointer,root,phase,provenance,args.joint,args.node,
+                                                         phase_ids[phase],args.model,"warm" if warm else "cold")
             last_folder=folder
             for cid in phase_ids[phase]:
                 r=phase_rows[cid]
                 rows[cid]={"status":r["status"],"reason":r["reason"],"source":str(folder/(cid+".log"))}
             save()
-            if not eligible_for_next(phase,phase_ids[phase],phase_rows,complete,rc):
-                print("Phase did not meet its continuation contract; no next phase.")
+            previous_ok=eligible_for_next(phase,phase_ids[phase],phase_rows,complete,rc)
+            if not previous_ok:
+                print("Phase continuation blocked. Any independent cold phase requires a fresh physical checkpoint.")
                 reached_all=False
-                break
-    except (OSError,ValueError,KeyError,KeyboardInterrupt) as exc:
+    except (OSError,ValueError,KeyError,KeyboardInterrupt,EOFError,SystemExit) as exc:
         print("Campaign stopped:",exc)
         reached_all=False
     finally:
         save()
+        write_reports(campaign,cases,{cid:(row["status"],row["reason"]) for cid,row in rows.items()},
+                      metadata,{cid:Path(row["source"]) if row["source"] else None for cid,row in rows.items()})
     counts={}
     for row in rows.values():
         counts[row["status"]]=counts.get(row["status"],0)+1

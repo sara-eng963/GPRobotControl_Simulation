@@ -448,7 +448,7 @@ bool canopen_master_service_heartbeat(
 /* Runtime owner is installed by Supervisor after scheduling starts.
  * This coordinator is RTOS-independent; foreign callers fail closed.
  * Cross-task clients must use published snapshots and command queues. */
-bool canopen_master_poll(
+bool canopen_master_poll_receive_only(
     CanopenMaster *master,
     uint32_t now_ms
 )
@@ -458,11 +458,6 @@ bool canopen_master_poll(
         master == NULL ||
         !master->initialized
     )
-    {
-        return false;
-    }
-
-    if (!canopen_master_service_heartbeat(master, now_ms))
     {
         return false;
     }
@@ -542,6 +537,12 @@ bool canopen_master_poll(
     }
 
     return true;
+}
+
+bool canopen_master_poll(CanopenMaster *master, uint32_t now_ms)
+{
+    return canopen_master_service_heartbeat(master, now_ms) &&
+           canopen_master_poll_receive_only(master, now_ms);
 }
 
 bool canopen_master_send_nmt_all(

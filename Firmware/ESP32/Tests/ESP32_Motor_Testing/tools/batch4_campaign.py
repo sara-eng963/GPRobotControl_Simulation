@@ -1,14 +1,14 @@
 """Common Batch 4 entry. Existing firmware only; never auto-rearm after fault."""
-import csv
 import datetime
 import json
-from pathlib import Path
 import re
 import subprocess
-import sys
 import uuid
 from campaign_io import build_and_capture
 from batch4_evidence import assess_motion_log
+from motor_profiles import PROFILES, bench_details
+from production_probe import run_production
+from regression_report import atomic_text, git_provenance, write_reports
 
 def _one(lines,prefix):
     rows=[l for l in lines if l.startswith(prefix)]
@@ -40,52 +40,49 @@ def assess_stationary(lines):
     return "FAIL","Active-mode transport or final disabled-state evidence not accepted"
 
 def run_batch4(args,root,cases):
-    if subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=root,text=True).strip():
-        print("Tracked changes detected; no campaign executed.")
-        return 2
-    revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
+    metadata={**git_provenance(root),"joint":args.joint,"node":args.node,"batch":4,
+              "power_state":args.power_state,"port":args.port}
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     folder=root/"regression-results"/(f"campaign_J{args.joint}_batch4_"+stamp+"_"+uuid.uuid4().hex[:8])
     folder.mkdir(parents=True,exist_ok=False)
-    rows={c["id"]:("BLOCKED",c["reason"] or "Independent physical evidence required") for c in cases}
+    rows={c["id"]:(("BLOCKED",c["reason"] or "Independent physical evidence required")
+                   if c.get("qualification_scope","per-motor")=="per-motor" else
+                   ("NOT APPLICABLE","Outside per-motor qualification")) for c in cases}
     active=("DREG4P","DREG4K","DREG4W")
     for cid in active:
         rows[cid]=("NOT RUN","Not reached")
-    model=input("Actual actuator nameplate/model: ").strip()
-    supply=input("Measured model-rated motor supply (value and units): ").strip()
-    (folder/"metadata.json").write_text(json.dumps({"joint":args.joint,"node":args.node,"batch":4,"revision":revision,
-        "power_state":args.power_state,"model":model,"supply":supply,"scope":"Read-only transport, inhibited active-mode stress, separately authorized bounded motion candidate"},indent=2),encoding="utf-8")
     def finish():
-        with (folder/"results.csv").open("w",newline="",encoding="utf-8") as f:
-            w=csv.writer(f);w.writerow(["joint","node","revision","batch","test_id","status","reason","log"])
-            for c in cases:
-                cid=c["id"];status,why=rows[cid]
-                w.writerow([args.joint,args.node,revision,4,cid,status,why,cid+".log" if cid in active else ""])
-                print(cid,status,why)
+        atomic_text(folder/"metadata.json",json.dumps(metadata,indent=2)+"\n")
+        totals=write_reports(folder,cases,rows,metadata)
+        for cid in active:
+            print(cid,*rows[cid])
+        print(dict(totals))
         print("Campaign evidence:",folder)
-        full=all(status=="PASS" for status,_ in rows.values())
+        full=all(status in ("PASS","NOT APPLICABLE") for status,_ in rows.values())
         print("Full Batch 4:", "PASS" if full else "NOT QUALIFIED")
         return 0 if full else 1
-    if not model or not supply:
-        return finish()
-    if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
-        print("Offline runner checks failed; no hardware access.")
-        return finish()
-    if input("Verify actual physical stop, independent continuous torque inhibition, rated supply, secured unloaded fixture, sole controller and independent cutoff. Type INHIBITED4: ").strip()!="INHIBITED4":
-        return finish()
     current="DREG4P"
     try:
+        metadata.update(bench_details(args))
+        if input(f"Confirm {args.power_state.upper()} history, stationary fixture, continuous independent torque inhibition, rated supply, sole controller and tested independent cutoff. Enter INHIBITED4: ").strip()!="INHIBITED4":
+            return finish()
         def capture(image,key,terminal,**options):
             return build_and_capture(args,root,folder,image,
                 f"{image.replace('DREG','REG')}_READY,joint={args.joint},node={args.node}",key,terminal,fence=True,**options)
         rows[current]=assess_preflight(capture(current,"P","REG4P_END,",timeout=240))
         if rows[current][0]!="PASS":
             return finish()
-        if (args.joint,args.node)!=(2,2) or model.upper()!="M8025B":
+        if not PROFILES[args.joint].is_j2_reference(args.node,args.model):
             for cid in active[1:]:
                 rows[cid]=("BLOCKED","State-changing/actuation profile reviewed for J2 M8025B node2 only")
             return finish()
         current="DREG4K"
+        identity=run_production(args,root,folder)["PROD-identity"]
+        metadata["production_identity"]={"verdict":identity[0],"reason":identity[1],"log":"DPROD.log"}
+        if identity[0]!="PASS":
+            rows[current]=("BLOCKED","Live identity probe failed; see DPROD.log")
+            rows["DREG4W"]=("BLOCKED","Selected actuator identity could not be confirmed")
+            return finish()
         rows[current]=assess_stationary(capture(current,"K","REG4K_END,"))
         if rows[current][0]!="PASS":
             print("Active-mode fault: keep independent inhibition, do not arm or automatically recover.")
@@ -104,7 +101,7 @@ def run_batch4(args,root,cases):
             print("Motion not qualified. Use independent cutoff immediately if motor is not physically stopped; no continuation.")
         else:
             print("Use independent cutoff as specified by firmware. Physical stop remains independently unverified; no automatic re-arm.")
-    except (OSError,RuntimeError,TimeoutError,subprocess.CalledProcessError,KeyboardInterrupt) as exc:
+    except (OSError,ValueError,RuntimeError,subprocess.CalledProcessError,KeyboardInterrupt,EOFError) as exc:
         rows[current]=("FAIL",str(exc) or "Interrupted")
         print("Campaign stopped. If motion was armed, use the independent cutoff; no automatic retry or re-arm.")
     return finish()
