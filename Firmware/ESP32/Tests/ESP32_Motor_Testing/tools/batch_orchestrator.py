@@ -11,7 +11,7 @@ import subprocess
 import sys
 import uuid
 
-PHASES = ("2A", "2B-full")
+PHASES = ("2A", "2B-full", "2C-profile")
 VENDOR_CASES = frozenset(("D04D","D04I","D04J","D03-abort","D03-modes"))
 
 def eligible_for_next(phase, ids, rows, complete, rc):
@@ -69,12 +69,27 @@ def run_batch2(args, root, cases, phase_ids):
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     campaign=root/"regression-results"/("campaign_J2_batch2_"+stamp+"_"+uuid.uuid4().hex[:8])
     campaign.mkdir(parents=True,exist_ok=False)
-    phases=("2B-tail",) if args.resume_from else PHASES
+    phases=PHASES
+    if args.resume_from:
+        from run_regression import reviewed_2b_resume, reviewed_2c_resume
+        try:
+            meta=json.loads((args.resume_from/"metadata.json").read_text(encoding="utf-8"))
+            if meta.get("phase")=="2B-config":
+                reviewed_2b_resume(args.resume_from)
+                phases=("2B-tail",)
+            elif meta.get("phase")=="2B-tail":
+                reviewed_2c_resume(args.resume_from)
+                phases=("2C-profile",)
+            else:
+                raise ValueError("Unsupported resume checkpoint")
+        except (OSError,ValueError,KeyError) as exc:
+            print("Resume rejected:",exc)
+            return 2
     scheduled=[cid for phase in phases for cid in phase_ids[phase]]
     all_ids={c["id"] for c in cases}
     if len(scheduled)!=len(set(scheduled)) or not set(scheduled)<=all_ids:
         raise ValueError("Invalid campaign inventory")
-    integrated=set(phase_ids["2A"]+phase_ids["2B-full"])
+    integrated={cid for phase in PHASES for cid in phase_ids[phase]}
     rows={c["id"]:{"status":"NOT RUN" if c["id"] in integrated else "BLOCKED",
                    "reason":("Not reached" if c["id"] in scheduled else "Outside current continuation; prior evidence not inherited") if c["id"] in integrated else "Not yet integrated: "+c["reason"],
                    "source":""} for c in cases}
@@ -90,6 +105,9 @@ def run_batch2(args, root, cases, phase_ids):
     print("Independent physical inhibition, rated supply, secured unloaded fixture, sole controller and independent stop required throughout.")
     reached_all=True
     try:
+        if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
+            print("Offline checks failed; no motor power checkpoint or hardware access.")
+            return 2
         for phase in phases:
             warm=phase=="2B-tail"
             if warm:
@@ -106,7 +124,7 @@ def run_batch2(args, root, cases, phase_ids):
             cmd=[sys.executable,str(root/"tools"/"run_regression.py"),"--batch","2","--phase",phase,
                  "--joint",str(args.joint),"--node",str(args.node),"--port",args.port,
                  "--power-state","warm" if warm else "cold","--phase-result",str(pointer)]
-            if warm:
+            if args.resume_from:
                 cmd+=["--resume-from",str(args.resume_from.resolve())]
             if args.build_dir is not None:
                 cmd+=["--build-dir",str(args.build_dir.resolve())]
