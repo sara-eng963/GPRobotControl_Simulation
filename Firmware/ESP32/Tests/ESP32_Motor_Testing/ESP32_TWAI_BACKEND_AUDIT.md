@@ -42,7 +42,7 @@ TR01 user console excerpt, exact tested Git SHA, ELF, SDK version, supply measur
 
 | Test | Configuration | Acceptance / purpose | Status |
 |---|---|---|---|
-| TR00-RX | D04E existing no application TX, default timing, 10s | Report IDs, heartbeat states and counters; distinguish observable bus activity from silence. Controller normally acknowledges incoming frames (not true silent listen-only). | NEXT after TR01 |
+| TR00-RX | D04E existing no application TX, default timing, 10s | Report IDs, heartbeat states and counters; distinguish observable bus activity from silence. Controller normally acknowledges incoming frames (not true silent listen-only). | FAIL: no frames observed |
 | TR01 | D02 default timing, fence OFF | 222/222 valid, clean counters | FAIL preserved |
 | TR01R | Matched baseline D02 only after live traffic and entry verified, deliberate separate run | Same acceptance as TR01, no blind retry | Pending |
 | TR02 | Default timing, fence ON | Compare callback/idle behavior with matched baseline; no added retries | Pending |
@@ -69,3 +69,28 @@ D04E starts automatically; interpret as observation of current state, not proof 
 ## Release criteria
 
 Matched repeatable cross-joint stationary evidence, verified bit timing, bounded TX ownership and callback validation, accurate raw error/RX loss accounting, fault tests against independent equipment, explicitly defined deadlines and recovery policy, no concealed errors, and separate production integration qualification. Physical motion and safety gates remain unchanged.
+
+## TR00-RX result — 2026-12-14
+
+J2/node2, D04E, 1 Mbit/s, TX21/RX22, sample request0, fence0, retry0. 10 seconds, total=0 hb=0 pdo=0 other=0 invalid=0 errors=0. State0 TEC0 REC0 bus errors0 RX drops0, TX blocked NO, attempts0 successes0, callback/trace drops0, TX queue free4. No application TX. This confirms no observable frames at the ESP32 in this window, not physical bus voltage, drive power, NMT STOP, or healthy communication. With previous 100ms producer setting retained and active, ~100 heartbeat frames expected. Together with TR01 zero unrelated frames and first-request missing ACK, current incident prioritizes power/connection/transceiver/reference/motor CAN state. Prior D05-t ACK after 20 successful heartbeats and J4 intermittent errors remain separate valid evidence. No timing sweep or fence comparison until live traffic restored. Check setup with independent inhibition; deenergize before wiring changes. If no obvious setup problem, use independent listen-only scope/analyzer to establish actual bus traffic; verify supply and transceiver TX/RX levels. Do not restore controller heartbeat to force recovery. Repeat receive-only observation using same configuration, not blind active retry.
+
+## Independent review disposition — 2026-12-14
+
+User supplied independent source review (pre-latest pull). Evaluated against shared diagnostic backend, not a claim about production STM32 or separate timed path.
+
+| Item | Disposition / required engineering action |
+|---|---|
+| RX drop permanently latches receive failure | Intentional diagnostic fail-closed criterion. Production should separate latched fault/command inhibit from ability to drain RX and maintain monitoring. Count and expose drops; never silently clear a missed feedback event. Test overflow and explicit recovery. |
+| TX permanent lockout | Correct diagnostic first-error stop. Production needs explicit transport state, bounded error classes and supervised recovery; do not remove latch or retry every loop blindly. Pending TX must be reconciled before reuse. |
+| 100ms blocking TX | Confirmed incompatible with 2ms cyclic deadline if used for real-time path. Define per-transaction absolute deadlines and single owner; timed backend separately exists. No unverified PDO fire-and-forget. |
+| Global static TX frame and payload | Concurrency defect if multiple producers call directly; use single transport owner, immutable owned frame storage until completion. A stack-local frame without lifecycle guarantee is unsafe. Enforce callback identity and detect stale completion. |
+| Single-entry completion queue | Appropriate for exactly one outstanding request; not inherently a deadlock. Multiple in-flight frames require matching completion IDs, ownership and measured capacity. Distinguish driver depth4 from callback queue depth1. |
+| Hardware acceptance filters | Evaluate under realistic load; original ESP32 has limited mask/dual-filter expressiveness, not arbitrary exact CANopen whitelist. Preserve diagnostic accept-all mode and necessary EMCY, heartbeat, feedback and management frames. Filtering is not an ACK cure. |
+| ISR workload | ESP-IDF receive-from-ISR API is required in RX callback; existing extraction, validation and bounded queue copy are broadly appropriate. Measure ISR latency and queue loss before redesign. Move application decoding to task. |
+| RX queue32 | Size from measured burst rate and maximum service gap, not arbitrary 64/128. Instrument high-water, drops and latency; test both nominal and overflow. Larger queue alone can hide stale data. |
+| SYNC jitter | One deadline-driven scheduler with ordered RPDO completion and SYNC release; do not bypass ownership guard or transmit SYNC before complete target set. CAN arbitration priority does not preempt a frame already on wire. |
+| Heartbeat watchdog | Motor watchdog concerns received controller heartbeats, not directly ESP RX drops. Monitor per-node freshness and controller heartbeat scheduling separately. Inhibit motion on missing feedback. |
+| Bus-off | State-change diagnostics; explicit controlled recovery using SDK API (twai_node_recover); validate pending frames, neutralization and independent rearm. Never auto-resume motion. |
+| TX mailbox and retries | Submission success != ACK/complete. Record matching callback, error flags and counters; keep single-shot for diagnostic A/B. Evaluate deadline-aware retry only after classifying errors and ensuring command semantics; do not conceal failures. |
+
+Reference: [ESP-IDF v6.1.1 TWAI guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html). Proposed future work: first a host-testable single-owner transport contract and fault-state policy, then ESP diagnostic implementation and separate timed-path qualification. No source changes authorized by this audit entry; no claims of fixes validated. Current immediate blocker is observed bus silence, not queue overflow or sustained timing.
