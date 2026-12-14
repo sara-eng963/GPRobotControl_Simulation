@@ -38,6 +38,7 @@ static bool neutral_only,neutral_attempted,neutral_ack;
 static bool verify_only;
 /* L is a separate, read-only mode1 transport experiment, not a motion profile. */
 static bool mode1_benchmark,mode1_snapshot;
+static bool reg4_timed_readonly;
 static uint32_t mode1_rpdo_type,mode1_sync_control,mode1_cache;
 static unsigned verify_velocity_excursions;
 static int32_t verify_vel_min,verify_vel_max;
@@ -61,7 +62,7 @@ static unsigned cold_cache_samples;
 static unsigned init_preop_hb,init_writes,init_acks,init_verified;
 static int64_t init_previous_hb,init_gap_min,init_gap_max;
 static CanBackendResult receive_frame(CanFrame *f){
-    if(!hardware_hb)return can_backend_receive(&bus,f);
+    if(!hardware_hb&&!reg4_timed_readonly)return can_backend_receive(&bus,f);
     if(!d2d_transport_ok())return CAN_BACKEND_ERROR;
     D2dRx r;
     if(!d2d_pop(&r))return CAN_BACKEND_WOULD_BLOCK;
@@ -148,7 +149,10 @@ static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
         return fail("TX_ALLOWLIST");
     *start=now();
     if(*start>=deadline)return fail("RELEASE_DEADLINE");
-    if(hardware_hb){
+    if(reg4_timed_readonly){
+        bool ok=d2d_arbitration_recovered()?d2d_send(&f,deadline,done):d2d_send_read_retry(&f,deadline,done);
+        if(!ok)return fail("REG4_TIMED_TX");
+    }else if(hardware_hb){
         if(!d2d_send(&f,deadline,done))return fail("B_TIMED_TX");
     }else{
         if(can_backend_send(&bus,&f)!=CAN_BACKEND_OK)return fail("TX_BACKEND");
@@ -158,7 +162,7 @@ static bool read_od(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *value,
     while(now()<deadline){
         CanBackendResult q=receive_frame(&f);
         if(q==CAN_BACKEND_WOULD_BLOCK){
-            if(hardware_hb)(void)d2d_wait(deadline);
+            if(hardware_hb||reg4_timed_readonly)(void)d2d_wait(deadline);
             continue;
         }
         if(q!=CAN_BACKEND_OK)return fail("RX_BACKEND");
@@ -2995,7 +2999,74 @@ static void reg3_readonly_campaign(void)
 }
 #endif
 
+#ifdef DREG4P_IMAGE
+/* Motion-path transport qualification only. Keep all actuation paths locked.
+ * Uses the exact eight W feedback OD reads, timed driver and one correlated
+ * arbitration-only retry per run. No heartbeat or recovery traffic. */
+static bool reg4_clean(void){
+    D2dBusInfo info={0};
+    return (d2d_info(&info)&&info.state==0&&!info.tec&&!info.rec&&!info.drops&&
+            info.errors==d2d_arbitration_recovered()&&d2d_arbitration_recovered()<=1U&&
+            d2d_transport_ok())||fail("REG4_TRANSPORT");
+}
+static void reg4_preflight(void){
+    if(TEST_JOINT!=2U||NODE!=2U){printf("REG4P_BLOCKED,unreviewed_joint\n");return;}
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("DREG4P: timed motion-path transport preflight, read-only J2 mode1 alarm state.\n");
+    printf("Keep continuous independent physical torque inhibition, rated supply, secured unloaded fixture, sole controller and independent cutoff. No writes or motion. Enter P to authorize.\n");
+    fflush(stdout);
+    unsigned n=0;int first=0;
+    for(;;){
+        int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(n)break;continue;}
+        if(!n)first=ch;
+        if(n<2U)++n;
+    }
+    if(n!=1U||first!='P'){printf("REG4P_CANCELLED\n");return;}
+    mode1_benchmark=true;reg4_timed_readonly=true;
+    if(!d2d_bus_init()){printf("REG4P_END,STOPPED,reason=INIT\n");return;}
+    bool entry=wait_idle(1200)&&hb>=3U&&reg4_clean()&&benchmark_baseline()&&reg4_clean();
+    printf("REG4P_RESULT,ENTRY,%s,reason=%s\n",entry?"PASS":"BLOCKED",reason);
+    bool ok=entry;
+    unsigned groups=0,reads=0;
+    int64_t max_read=0,max_group=0;
+    static const uint16_t indices[]={0x606CU,0x6041U,0x6040U,0x260EU,0x60FFU,0x6064U,0x6078U,0x6079U};
+    static const uint8_t widths[]={2,2,2,2,4,4,2,2};
+    for(unsigned i=0;ok&&i<2000U;++i){
+        int64_t start=now();
+        for(unsigned j=0;j<8U;++j){
+            uint32_t value=0;int64_t t=0,td=0,tr=0;
+            if(!read_od(indices[j],0,widths[j],&value,now()+8000LL,&t,&td,&tr)){ok=false;break;}
+            ++reads;if(tr-t>max_read)max_read=tr-t;
+            if((j==1U&&value!=0x0434U)||(j==2U&&value!=0U)||
+               (j==3U&&value!=0x20U)||(j==4U&&value!=0U)){
+                bad_value=value;ok=fail("REG4_REGISTER_CHANGED");break;
+            }
+        }
+        if(!ok||!reg4_clean()){ok=false;break;}
+        ++groups;
+        if(now()-start>max_group)max_group=now()-start;
+        /* Vary release phase relative to existing drive heartbeat;
+         * keep RX serviced and yield between groups. */
+        if(!wait_idle(8U+i%7U)){ok=false;break;}
+        if(i%50U==49U&&(!benchmark_baseline()||!reg4_clean())){ok=false;break;}
+    }
+    if(ok)ok=groups==2000U&&reads==16000U&&benchmark_baseline()&&reg4_clean();
+    D2dTxDiagnostic last=d2d_last_tx();
+    D2dBusInfo info={0};bool snapshot=d2d_info(&info),quiet=d2d_bus_quiet();
+    d2d_print_errors();d2d_print_arbitration();
+    printf("REG4P_RESULT,W_FEEDBACK_ORDER,%s,groups=%u,reads=%u,max_read_us=%" PRId64 ",max_group_us=%" PRId64 "\n",ok?"PASS":"FAIL",groups,reads,max_read,max_group);
+    printf("REG4P_LAST_TX,stage=%u,id=%03X,index=%04X\n",(unsigned)last.stage,(unsigned)last.id,(unsigned)failed_index);
+    printf("REG4P_END,%s,tec=%u,rec=%u,errors=%u,drops=%u,arb=%" PRIu32 ",quiet=%u,reason=%s\n",
+           ok&&snapshot&&quiet?"COMPLETE_READ_ONLY":"STOPPED",(unsigned)info.tec,(unsigned)info.rec,(unsigned)info.errors,(unsigned)info.drops,d2d_arbitration_recovered(),(unsigned)quiet,reason);
+    printf("No motion release; alarm-state traffic only, no active-mode TPDO or heartbeat TX.\n");
+}
+#endif
+
 void app_main(void){
+#ifdef DREG4P_IMAGE
+    reg4_preflight();return;
+#endif
 #ifdef DREG3R_IMAGE
     reg3_readonly_campaign();return;
 #endif
