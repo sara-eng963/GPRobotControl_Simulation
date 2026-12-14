@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, OBSERVE_2A, entry_2a_expected, fast_heartbeat_expected
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -108,6 +108,28 @@ class RegressionTests(unittest.TestCase):
         self.assertFalse(entry_2a_expected(rows+[summary.replace("state=05","state=7F")]))
         self.assertFalse(entry_2a_expected(rows[:-1]+[summary]))
         self.assertFalse(entry_2a_expected(rows[:1]*23+[summary]))
+    def test_stop_vendor_candidate_strict(self):
+        lines=[
+            "FRAME,1,NMT_TX_REQUEST,0x000,2,8002",
+            "FRAME,2,NMT_TX_DONE_OBSERVED,0x000,2,8002",
+            "PREOP_HEARTBEAT,PASS","PREOP_SDO_READ,PASS",
+            "FRAME,3,NMT_TX_REQUEST,0x000,2,0202",
+            "FRAME,4,NMT_TX_DONE_OBSERVED,0x000,2,0202",
+            "STATE_EXPECTED,0x04,consecutive=0,tpdo_seen=0",
+            "STOP_OBSERVATION_COMPLETE,total=0",
+            "D04D STOPPED: state/configuration requires independent verification.",
+        ]+CLEAN[:-1]+[CLEAN[-1].replace("222","16")]
+        self.assertEqual(assess(case("D04D"),lines)[0],"FAIL")
+        self.assertTrue(stop_silence_candidate(lines))
+        historical=[l for l in lines if not l.startswith("STOP_OBSERVATION_COMPLETE,")]
+        self.assertFalse(stop_silence_candidate(historical))
+        self.assertTrue(stop_silence_candidate(historical,historical=True))
+        for old,new in (("total=0","total=1"),("tpdo_seen=0","tpdo_seen=1"),("TEC: 0","TEC: 1"),("0202","0203"),("PREOP_SDO_READ,PASS","PREOP_SDO_READ,FAIL")):
+            self.assertFalse(stop_silence_candidate([l.replace(old,new) for l in lines]))
+        self.assertFalse(stop_silence_candidate(lines+["FRAME,5,HEARTBEAT,0x702,1,05"]))
+    def test_post_stop_recovery_scope(self):
+        self.assertEqual(RECOVER_2A,("D04G","D04H"))
+        self.assertEqual([case(i)["selector"] for i in RECOVER_2A],["r","r"])
     def test_post_stop_phase_scope(self):
         self.assertEqual(OBSERVE_2A,("D04E","D04F"))
         self.assertEqual([case(i)["selector"] for i in OBSERVE_2A],["",""])
