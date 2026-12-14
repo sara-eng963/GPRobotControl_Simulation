@@ -22,6 +22,7 @@ INVENTORY = Path(__file__).with_name("regression_inventory.json")
 CASES = json.loads(INVENTORY.read_text(encoding="utf-8"))["cases"]
 CHAIN_2A = ("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H")
 OBSERVE_2A = ("D04E","D04F")
+RECOVER_2A = ("D04G","D04H")
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 
 def assess(case, lines):
@@ -123,6 +124,55 @@ def known_od_timeout(case, lines, joint, node):
         return False
     diag=re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),",log)
     return bool(diag) and all(int(a)==seq and int(b)==seq for a,b in diag)
+
+def stop_silence_candidate(lines, historical=False):
+    """Original D04D FAIL remains in the log. Only the exact observed J2
+    STOP outcome is eligible for the original post-STOP diagnostics."""
+    case=next(c for c in CASES if c["id"]=="D04D")
+    if assess(case,lines)!=("FAIL","Original state-dependent test stopped"):
+        return False
+    if lines.count("PREOP_HEARTBEAT,PASS")!=1 or lines.count("PREOP_SDO_READ,PASS")!=1:
+        return False
+    log="\n".join(lines)
+    if re.search(r"(?m)ORPHAN_SDO|^TIMEOUT,|^ABORT,",log):
+        return False
+    nmt=re.findall(r"(?m)^FRAME,\d+,(NMT_TX_REQUEST|NMT_TX_DONE_OBSERVED),0x000,2,([0-9A-Fa-f]{4})\s*$",log)
+    if nmt!=[("NMT_TX_REQUEST","8002"),("NMT_TX_DONE_OBSERVED","8002"),("NMT_TX_REQUEST","0202"),("NMT_TX_DONE_OBSERVED","0202")]:
+        return False
+    diag=re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),",log)
+    if diag!=[("16","16")]:
+        return False
+    done=next(i for i,l in enumerate(lines) if re.fullmatch(r"FRAME,\d+,NMT_TX_DONE_OBSERVED,0x000,2,0202",l))
+    tail=lines[done+1:]
+    if tail.count("STATE_EXPECTED,0x04,consecutive=0,tpdo_seen=0")!=1 or any(l.startswith("FRAME,") for l in tail):
+        return False
+    if historical:
+        # Older D04D did not count all RX frames. Require separate E/F
+        # acceptance evidence before the recovery phase; not silence proof.
+        return not any(l.startswith("STOP_OBSERVATION_COMPLETE,") and l!="STOP_OBSERVATION_COMPLETE,total=0" for l in tail)
+    return tail.count("STOP_OBSERVATION_COMPLETE,total=0")==1
+
+def reviewed_stop_evidence(command_folder, observation_folder):
+    """Verify the actual local logs from the two explicitly selected runs."""
+    root=(ROOT/"regression-results").resolve()
+    first,second=command_folder.resolve(),observation_folder.resolve()
+    for folder,phase in ((first,"2A"),(second,"2A-observe")):
+        if folder.parent!=root or not re.fullmatch(r"J2_node2_\d{8}T\d{6}Z",folder.name):
+            raise ValueError("Select original J2 regression-results directories")
+        meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
+        if (meta.get("joint"),meta.get("node"),str(meta.get("model","")).upper(),meta.get("batch"),meta.get("phase"))!=(2,2,"M8025B",2,phase) or meta.get("tracked_changes") or meta.get("power_state") not in ("warm","cold"):
+            raise ValueError("Prior run identity or clean-state provenance mismatch")
+        if phase=="2A-observe" and meta.get("power_state")!="warm":
+            raise ValueError("Prior observation did not retain motor power")
+    if first.name>=second.name:
+        raise ValueError("STOP observation must follow its command run")
+    if not stop_silence_candidate((first/"D04D.log").read_text(encoding="utf-8").splitlines(),historical=True):
+        raise ValueError("Original STOP command log does not match reviewed J2 discrepancy")
+    for cid in OBSERVE_2A:
+        case=next(c for c in CASES if c["id"]==cid)
+        if assess(case,(second/(cid+".log")).read_text(encoding="utf-8").splitlines())[0]!="PASS":
+            raise ValueError(cid+" observation criteria not met")
+    return {"command":str(first),"observation":str(second)}
 
 def entry_2a_expected(lines):
     """Verify exact original 23-register discovery, not a guessed state."""
@@ -296,7 +346,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
-    p.add_argument("--phase",choices=("2A","2A-observe"),help="J2 full 2A chain or separate post-STOP diagnostic observation")
+    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover"),help="J2 full 2A chain, post-STOP observation or reviewed PRE-OP recovery")
+    p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
+    p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
     p.add_argument("--joint",type=int,choices=range(1,7))
     p.add_argument("--node",type=int,choices=range(1,127))
     p.add_argument("--port",default="COM3")
@@ -319,7 +371,18 @@ def main():
         return 0
     chain2a=args.batch==2 and args.phase=="2A"
     observe2a=args.batch==2 and args.phase=="2A-observe"
-    phase2a=chain2a or observe2a
+    recover2a=args.batch==2 and args.phase=="2A-recover"
+    phase2a=chain2a or observe2a or recover2a
+    stop_evidence=None
+    if recover2a:
+        if args.stop_command_evidence is None or args.stop_observation_evidence is None:
+            p.error("2A-recover requires both prior STOP evidence directories")
+        try:
+            stop_evidence=reviewed_stop_evidence(args.stop_command_evidence,args.stop_observation_evidence)
+        except (OSError,ValueError) as exc:
+            p.error("Prior STOP evidence rejected: "+str(exc))
+    elif args.stop_command_evidence or args.stop_observation_evidence:
+        p.error("Prior STOP evidence arguments are for 2A-recover only")
     if args.batch!=1 and not phase2a:
         print("This batch/phase is not automated or authorized. Use --plan; original tests remain available.")
         return 2
@@ -335,7 +398,7 @@ def main():
         if not 1<=args.node<=126: p.error("Invalid node")
     if phase2a and (args.joint,args.node)!=(2,2):
         p.error("2A candidate currently reviewed only for J2/node2")
-    if observe2a and args.power_state!="warm":
+    if (observe2a or recover2a) and args.power_state!="warm":
         p.error("Post-STOP observation requires unchanged motor power since reviewed D04D STOP; no repower or recovery")
     if chain2a and args.power_state not in ("warm","cold"):
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
@@ -370,6 +433,10 @@ def main():
             p.error("2A candidate requires confirmed M8025B nameplate")
         print("Batch 2A: original configuration writes and NMT PRE-OP/STOP only. No enable, target, SYNC, NMT Start, reset or save.")
         print("Entry: known healthy disabled operational mode1, original 1000ms producer; preserve motor power throughout D04B-H. Verify current baseline and independent inhibition locally.")
+    elif recover2a:
+        if model.upper()!="M8025B":
+            p.error("2A recovery requires confirmed M8025B nameplate")
+        print("Reviewed STOP logs accepted. D04G guarded PRE-OP recovery, then D04H original three cycles; no NMT START, enable, target or SYNC.")
     elif observe2a:
         if model.upper()!="M8025B":
             p.error("2A observation requires confirmed M8025B nameplate")
@@ -393,6 +460,9 @@ def main():
     if observe2a and input("Confirm previous D04D STOP TX completed, motor power/state unchanged, no intervening commands, and continuous independent inhibition. Type OBSERVESTOP: ").strip()!="OBSERVESTOP":
         print("Cancelled; no hardware access.")
         return 2
+    if recover2a and input("Confirm same inhibited actuator, motor power unchanged and no commands since the referenced D04F. Type RECOVERSTOP: ").strip()!="RECOVERSTOP":
+        print("Cancelled; no hardware access.")
+        return 2
     checkout_key=hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:10]
     build_dir=(args.build_dir or (Path(tempfile.gettempdir())/("gp-dreg-"+checkout_key))).resolve()
     if build_dir==ROOT or build_dir in ROOT.parents:
@@ -404,14 +474,14 @@ def main():
     folder.mkdir(parents=True,exist_ok=False)
     sha=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,text=True).strip()
-    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"scope":"operator-confirmed inhibited configuration bench" if chain2a else "operator-confirmed read-only bench"}
+    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a else "operator-confirmed read-only bench"}
     (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     results={c["id"]:("NOT RUN","Not reached") for c in cases}
     start_index=next((i for i,c in enumerate(cases) if c["id"]==args.start),0)
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else OBSERVE_2A)] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
@@ -474,13 +544,24 @@ def main():
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
                 if status=="FAIL":
-                    if not args.only and args.continue_known_od_timeouts and known_od_timeout(c,lines,args.joint,args.node):
+                    if chain2a and current=="D04D" and stop_silence_candidate(lines):
+                        results[current]=("REVIEW","Original 04 heartbeat criterion FAIL; exact J2 silent STOP candidate, D04E/F required")
+                        save()
+                        print("REG_VENDOR_CANDIDATE,D04D; original criterion retained, post-STOP diagnostics only")
+                    elif not args.only and args.continue_known_od_timeouts and known_od_timeout(c,lines,args.joint,args.node):
                         results[current]=(status,reason+"; known J2 timeout reproduced, receive-only quarantine clean")
                         save()
                         print("REG_EXPECTED_FAILURE_RETAINED,"+current+"; independent read-only continuation authorized")
                     else:
                         print("Stopped on failed criterion. No automatic retry, reset or continuation. Review the complete log.")
                         break
+                if chain2a and current=="D04F" and results["D04D"][0]=="REVIEW":
+                    if results["D04E"][0]!="PASS" or status!="PASS":
+                        print("Vendor-specific STOP evidence incomplete; no recovery sent.")
+                        break
+                    results["D04D"]=("VENDOR_SPECIFIC","Original 04 heartbeat criterion FAIL; J2 post-STOP silence and single-read timeout reproduced by D04E/F; actual state unconfirmed")
+                    save()
+                    print("REG_VENDOR_SPECIFIC,D04D; post-STOP observations reproduced; guarded recovery still requires local confirmation")
                 if chain2a and current=="D04-fast":
                     if status!="REVIEW" or not fast_heartbeat_expected(lines):
                         results[current]=("FAIL","Fast heartbeat did not reproduce exact healthy idle-feedback-only baseline")
