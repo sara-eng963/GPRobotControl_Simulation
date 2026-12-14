@@ -12,21 +12,21 @@
     },
     {
       "batch": 1,
-      "id": "D03-cold",
-      "image": "D03",
-      "selector": "cold",
-      "mode": "AUTO",
-      "scope": "Cold configuration snapshot",
-      "reason": "Actual cold motor startup before any configuration change; power provenance required. ESP32 reset is not a motor power cycle."
-    },
-    {
-      "batch": 1,
       "id": "D05-d",
       "image": "D05D",
       "selector": "d",
       "mode": "AUTO",
       "scope": "Original 23-register read-only D05 discovery",
       "reason": "Before terminal D04 observation; original strict receive and read guards retained"
+    },
+    {
+      "batch": 1,
+      "id": "D03-cold",
+      "image": "D03",
+      "selector": "cold",
+      "mode": "AUTO",
+      "scope": "Cold configuration snapshot",
+      "reason": "Actual cold motor startup before any configuration change; power provenance required. ESP32 reset is not a motor power cycle."
     },
     {
       "batch": 1,
