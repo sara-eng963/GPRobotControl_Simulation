@@ -17,6 +17,17 @@
 #define RX_QUEUE_LENGTH 32
 #define TX_TIMEOUT_MS 100
 
+/* Standalone D02 controlled transport comparison. Defaults preserve baseline. */
+#ifndef TWAI_DIAG_SAMPLE_PERMILL
+#define TWAI_DIAG_SAMPLE_PERMILL 0
+#endif
+#ifndef TWAI_DIAG_TX_FENCE
+#define TWAI_DIAG_TX_FENCE 0
+#endif
+#if TWAI_DIAG_TX_FENCE
+static unsigned fence_before, fence_after, fence_fail;
+#endif
+
 static twai_node_handle_t node;
 
 static QueueHandle_t rx_queue;
@@ -127,6 +138,17 @@ static CanBackendResult backend_send(
         return CAN_BACKEND_ERROR;
     }
 
+    #if TWAI_DIAG_TX_FENCE
+    /* Do not reuse the static descriptor while the driver owns a frame. */
+    if (uxQueueMessagesWaiting(tx_queue) != 0 ||
+        twai_node_transmit_wait_all_done(node, 0) != ESP_OK) {
+        ++fence_fail;
+        tx_failure = "TX_PRE_FENCE";
+        tx_blocked = true;
+        return CAN_BACKEND_ERROR;
+    }
+    ++fence_before;
+    #endif
     ++tx_attempts;
     last_tx = *frame;
     last_done = (TxDone){0};
@@ -157,6 +179,17 @@ static CanBackendResult backend_send(
         tx_blocked = true;
         return CAN_BACKEND_ERROR;
     }
+    #if TWAI_DIAG_TX_FENCE
+    /* Callback success alone is not evidence of completed driver ownership. */
+    if (!last_done.frame_matches ||
+        twai_node_transmit_wait_all_done(node, 0) != ESP_OK) {
+        ++fence_fail;
+        tx_failure = !last_done.frame_matches ? "TX_FRAME_MISMATCH" : "TX_POST_FENCE";
+        tx_blocked = true;
+        return CAN_BACKEND_ERROR;
+    }
+    ++fence_after;
+    #endif
     ++tx_successes;
     return CAN_BACKEND_OK;
 }
@@ -203,6 +236,7 @@ void can_twai_init(CanBackend *backend)
         .io_cfg.quanta_clk_out = -1,
         .io_cfg.bus_off_indicator = -1,
         .bit_timing.bitrate = CAN_BITRATE,
+        .bit_timing.sp_permill = TWAI_DIAG_SAMPLE_PERMILL,
         .fail_retry_cnt = 0,
         .tx_queue_depth = 4
     };
@@ -234,6 +268,8 @@ void can_twai_init(CanBackend *backend)
     printf("\nTWAI BACKEND READY\n");
     printf("Bitrate: %d bit/s\n", CAN_BITRATE);
     printf("TX=21 RX=22\n");
+    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=%u,retry=0\n",
+           (unsigned)TWAI_DIAG_SAMPLE_PERMILL, (unsigned)TWAI_DIAG_TX_FENCE);
 }
 
 /* ============== DIAGNOSTICS ============== */
@@ -273,6 +309,9 @@ void can_twai_print_status(void)
                (unsigned)last_done_received,(unsigned)last_done.success,
                (unsigned)last_done.frame_matches,last_done.time_us,last_wait_return_us);
     }
+    #if TWAI_DIAG_TX_FENCE
+    printf("TWAI_TX_FENCE,before=%u,after=%u,fail=%u\n", fence_before, fence_after, fence_fail);
+    #endif
     BusError entry;
     UBaseType_t pending = uxQueueMessagesWaiting(error_queue);
     while (pending-- && xQueueReceive(error_queue,&entry,0)==pdTRUE) {
