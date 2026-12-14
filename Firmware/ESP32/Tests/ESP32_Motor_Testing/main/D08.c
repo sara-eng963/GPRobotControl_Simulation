@@ -3117,6 +3117,10 @@ static void reg4_preflight(void){
         if(i%50U==49U&&!disabled_snapshot_guard(reg4_clean)){ok=false;break;}
     }
     if(ok)ok=groups==2000U&&reads==16000U&&disabled_snapshot_guard(reg4_clean);
+    /* Drain the console after the silent workload; no further CAN TX.
+     * Preserve the measured latencies and capture final diagnostics after settling. */
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(50));
     D2dTxDiagnostic last=d2d_last_tx();
     D2dBusInfo info={0};bool snapshot=d2d_info(&info),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
