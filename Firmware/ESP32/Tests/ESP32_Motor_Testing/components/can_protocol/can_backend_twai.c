@@ -287,6 +287,21 @@ void can_twai_init(CanBackend *backend)
 
 /* ============== DIAGNOSTICS ============== */
 
+bool can_twai_diag_clean(void)
+{
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+    if (!node || twai_node_get_info(node, &status, &record) != ESP_OK) return false;
+    return (int)status.state == 0 && !status.tx_error_count && !status.rx_error_count &&
+           !record.bus_err_num && !rx_drops && !tx_blocked &&
+           tx_attempts == tx_successes && !strcmp(tx_failure, "NONE") &&
+           !tx_callback_drops && !error_events && !error_trace_drops
+#if TWAI_DIAG_TX_FENCE
+           && !fence_fail
+#endif
+           ;
+}
+
 void can_twai_print_status(void)
 {
     twai_node_status_t status = {0};
