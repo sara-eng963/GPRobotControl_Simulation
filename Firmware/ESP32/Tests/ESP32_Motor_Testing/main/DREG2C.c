@@ -1,4 +1,4 @@
-/* J2 mode1 profile/readiness only; no general D05 menu, enable or motion dispatch. */
+/* J2 mode1 diagnostics; no general D05 menu or motion dispatch. D05T requires separate local authorization and continuous physical inhibition. */
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
@@ -9,6 +9,7 @@
 void reg_d05_discovery(void);
 void reg_d05_profile(void);
 void reg_d05_readiness(void);
+void reg_d05_control(void);
 
 static void read_command(char *out, size_t cap, bool ready)
 {
@@ -54,6 +55,7 @@ void app_main(void)
         if(!strcmp(command,"D05D"))run=reg_d05_discovery;
         else if(!strcmp(command,"D05P"))run=reg_d05_profile;
         else if(!strcmp(command,"D05R"))run=reg_d05_readiness;
+        else if(!strcmp(command,"D05T"))run=reg_d05_control;
         if(!run){
             printf("REG_REJECTED\n");
             fflush(stdout);
