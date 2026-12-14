@@ -1057,3 +1057,12 @@ done:
     if(control_mode)printf("Logical controlword characterization only; keep inhibition and independently establish safe state before touching or reconfiguring the fixture.\n");
     else printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
 }
+
+#ifdef MOTOR_REGRESSION_IMAGE
+/* Expose ONLY the original read-only d path; no selectable write commands. */
+void reg_d05_discovery(void){
+    can_twai_init(&prep_bus);
+    if(can_backend_valid(&prep_bus)){(void)discovery();can_twai_print_status();}
+    printf("Read-only discovery. No writes or heartbeat restoration.\n");
+}
+#endif
