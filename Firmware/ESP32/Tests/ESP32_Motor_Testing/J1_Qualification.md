@@ -1,0 +1,117 @@
+# J1 — CAN and Joint Drive qualification handoff
+
+**Disposition (14 Dec 2026 UTC): PARTIAL — Batch 1 attempted; production probe evidence rejected; no state-changing or motion release.**
+
+**Scope:** One physical AVATAR actuator on the ESP32-WROOM-32 / SN65HVD230 bench at 1 Mbit/s (GPIO21 TX, GPIO22 RX, COM3). STM32 FDCAN, multi-axis synchronization and robot-level coordination are outside the present qualification scope. A software or register-level PASS is not a physical safety or motion release. Dates embedded in evidence folders are UTC; the session extended into 15 December in Cairo.
+
+**Repository:** `sara-eng963/GPRobotControl_Simulation`, `hardware/motor-regression`. Latest reviewed code: [`b873fac246985aacda3c296e6ef876539a6782ee`](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/b873fac246985aacda3c296e6ef876539a6782ee). Earlier archived runs retain their original revisions; this commit does not retroactively qualify them. See `Firmware/ESP32/Tests/ESP32_Motor_Testing/REGRESSION_RUNBOOK.md`, `IMPLEMENTATION_CHECKPOINT.md`, `ESP32_TWAI_BACKEND_AUDIT.md` and `tools/REGRESSION_WORKFLOW.md`.
+
+**Tracker:** [Motor Testing — 05 Joint verification](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit?gid=104#gid=104), with `03 Actuators` and `04 Findings` for profile data and common defects. The spreadsheet uses BLOCKED for unresolved REVIEW where the full row criterion is unmet; retain original report verdicts below.
+
+## 1. Verified identity and baseline
+
+| Item | Observed / recorded | Interpretation |
+|---|---|---|
+| Physical joint / CAN node | J1 / 1 | D04E raw HB `0x701`, D05-d `2615=1`; SDO `601/581` |
+| Model | M8010B | Operator nameplate entry, not independently verified from a photograph |
+| Supply | 34 V | Operator-entered; model-rated range not recorded in runner profile |
+| Profile recognition | `nameplate_matches_profile=false` | Profile only accepts `M8010`; review M8010B variant and rating before state changes |
+| Device identity | 1018:01 `0x331`; :02 `0x1`; :03 `0x100`; :04 `0x237` | Same reported serial as J2; not unique physical identity |
+| Cold NMT / control / status / alarm | `05` / `0002` / `0414` / `0000` | Register observation, not torque verification |
+| Requested mode | 6060 = 1 | Actual mode 6061 not reached |
+| Producer 1017 / consumer 1016:01 | 1000 ms / `0x007F03E8` (127, 1000 ms) | J2 consumer is 2000 ms; do not assume common defaults |
+| SYNC / synchronization control | 1005 = `0x80`; 261C = 0 | Read-only, no functional SYNC test |
+| Target / profile / acceleration | 607A=0; 60FF=0; 6081=1500; 6083=20000 | Raw values, not approved motion limits or physically verified units |
+| Electronic gear | 260A=32768, 260B=8192 | Raw ratio 4:1; not calibrated command/feedback scale |
+| Stationary encoder reference | 16 samples, mean 1800012.812 counts; span 1 | D06-c REVIEW; physical zero/direction/scale unmeasured |
+
+## 2. Communication and PDO mapping
+
+Passive discovery received 210 frames in 10 s, no application TX, errors or drops. HB `701#05` at ~1 s, TPDO1 `181` DLC6 and TPDO3 `381` DLC8 at ~100 ms. D04E had a node-2 filter, so its summary counted these frames as `other`; the raw IDs establish node 1. D02 completed 111 position + 111 status uploads (222/222 TX). D05-d completed 23/23 reads. D03-a completed 43/43 uploads; the map readback is verified, not command execution.
+
+| PDO | COB-ID | Transmission type | Mapping / payload length |
+|---|---|---|---|
+| RPDO1 | 201 | FF | 6040:16 + 6060:8 + 607A:32 (7 bytes) |
+| RPDO2 | 301 | FF | 607A:32 + 6081:32 (8 bytes) |
+| RPDO3 | 401 | FF | 6040:16 + 6060:8 + 60FF:32 (7 bytes) |
+| RPDO4 | 501 | FF | 607A:32 (4 bytes) |
+| TPDO1 | 181 | FF | 6064:32 + 6041:16 (6 bytes) |
+| TPDO2 | 281 | FF | 6064:32 + 6041:16 (6 bytes) |
+| TPDO3 | 381 | FF | 6064:32 + 606C:32 (8 bytes); SDO 606C width differs (16 bits) |
+| TPDO4 | 481 | FF | 6064:32 + 6041:16 (6 bytes); mapping readback, wire trigger untested |
+
+TPDO4 inhibit and event timers (`1803:03`, `1803:05`) both read zero. Production requires synchronous RPDO4 type 1 and a 100 ms producer; these are commissioned settings, not the observed cold defaults. J1 has not yet received configuration writes.
+
+## 3. Failed and blocked cases — root cause separation
+
+| Case | Evidence | Assessment / required action |
+|---|---|---|
+| PROD-identity/startup/feedback/heartbeat | All four original FAIL: `NUL byte in case evidence`. DPROD.log has a NUL at byte offset 13 (before `HOST_INPUT,r`); all 17 SDO records, `PROD_HEARTBEAT`, clean 17/17 TX terminal diagnostics and `PROD_END,COMPLETE` are present. | Evidence handling issue. Preserve original FAIL; revalidate original raw records under corrected, tested parser rather than blind repeat. 1017 and RPDO4 type genuinely differ from commissioned expectations; this is not a motor transport failure. |
+| D03-s | `2620:00` TIMEOUT, 29 valid uploads, 30/30 TX, no errors/drops, no explicit SDO abort. | Original acquisition FAIL. J2 also exhibited this object timeout; do not automatically grant J2's quarantine/exception to J1. Determine whether optional or required; verify per-unit behavior and bounded recovery. |
+| D03-cold/r/a | Acquisition succeeded; REVIEW for mapping discrepancy. | Cold type FF vs required type 01; map/COB-IDs verified. Assess cold defaults separately from commissioned targets. |
+| D03-mode / D03-limit / D04 | BLOCKED (not reached after D03-s). | Obtain 6061 behavior, dedicated 2620 observation/recovery as applicable, full measured heartbeat/feedback diagnostic. Do not infer actual mode or loss/return from read-only captures. |
+| D06-c / 2A-UI | Raw stationary reference REVIEW; external UI/nameplate record BLOCKED. | Calibration and measured limits deferred; no physical position release. |
+
+Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do not reinterpret the four production failures as four independent CAN failures. Neither a NUL-free subset nor an observed vendor deviation grants an automatic PASS.
+
+## 4. Next actions, in priority order
+
+1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.
+2. Confirm the actual M8010B variant/rated supply and profile limits. Extend `tools/motor_profiles.py` without inheriting J2's reduction, rating, identity uniqueness, or permitted state-changing profile. Resolve planned versus actual actuator ratio from authoritative unit evidence.
+3. Finish only missing Batch 1 checks with an independently inhibited bench: 6061, 2620/no-response and recovery criteria, D04 freshness/controlled observations, external nameplate/config record. Establish per-J1 evidence before granting any vendor-specific exception.
+4. Implement/review J1's inhibited commissioning entry and sequence before running Batch 2; verify 100 ms producer, type 1 RPDO4 and approved consumer configuration, profile speed/acceleration, NMT, mode and watchdog response, readbacks, persistence and safe terminal state. Do not force a J2 sequence onto J1. Then qualify Batch 3 selected-node read-only timing/stress without repeating accepted J2-only evidence as J1 evidence.
+5. Batch 4 remains deferred until transport disposition, calibrated fixture, per-unit profile and independent stop/restart measurements are approved. Position, reversal, continuous/live velocity and moving 500 Hz PDO/SYNC are not tested on J1. No autonomous movement or restart.
+
+## 5. Production-code implications
+
+| Area | Action to review before production release |
+|---|---|
+| `CANComm/CANopen` and production master | Keep node-parametric COB-IDs; verify per-unit identity and exact correlated SDO replies. Distinguish no-response from explicit abort. Do not retry unsafe writes or allow malformed evidence to qualify a drive. |
+| `ServoDrive/AvatarM` / commissioning port | Cold 1000 ms/type FF must not be mistaken for commissioned 100 ms/type 1. Consumer differs on J1; establish required settings and verify readbacks before allowing control. |
+| Mode and status handling | 6060 is requested mode, not proof of actual mode. `0414`/`0434`/`0437` vendor behavior on J2 is a lead, not a J1 qualification. |
+| Position and velocity | 32-bit PDO vs 16-bit SDO velocity; use correct signedness/width. Do not infer command scale from electronic gear or stationary counts. |
+| Transport and evidence tooling | Shared ISR assertion and heartbeat ACK issues (J2) remain open; no moving J1 release based on clean nominal captures. Review F13–F15 in tracker. |
+
+## 6. Exact recorded Batch 1 verdicts
+
+| Test ID | Recorded verdict | Recorded reason |
+|---|---|---|
+| PROD-identity | FAIL | NUL byte in case evidence |
+| PROD-startup | FAIL | NUL byte in case evidence |
+| PROD-feedback | FAIL | NUL byte in case evidence |
+| PROD-heartbeat | FAIL | NUL byte in case evidence |
+| D01 | PASS | Backend initialized; no actuator qualification |
+| D05-d | PASS | Original 23-register discovery complete; raw configuration only |
+| D03-cold | REVIEW | Acquisition passed; mapping discrepancy requires comparison |
+| D02 | PASS | Original D02 acquisition; same-drive cross-read consistency |
+| D03-r | REVIEW | Acquisition passed; mapping discrepancy requires comparison |
+| D03-a | REVIEW | Acquisition passed; mapping discrepancy requires comparison |
+| D03-p | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-v | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-1 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-2 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-3 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-4 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-5 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-6 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-7 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-8 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-9 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-extra | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D06-c | REVIEW | 16 samples acquired; independent angle and scaling not qualified |
+| D03-s | FAIL | Original D03 acquisition failed or stopped |
+| D03-mode | BLOCKED | Not reached |
+| D03-limit | BLOCKED | Not reached |
+| D04 | BLOCKED | Not reached |
+| 2A-UI | BLOCKED | External/manual evidence required; no automated dispatch |
+
+## 7. Evidence provenance
+
+- `J1_node1_20261214T224350Z`: `metadata.json`, `DPROD.log/.serial`, `DREG.build.json`, `D02.log`, `D05-d.log`, `D03-*`, `D06-c.log`, `report.json`, `report.csv`, `report.md`.
+- Source fingerprint `6ae17d7bc856e72cd85b00478fe1b9816e6b466a9ef2ab865bf650f5af52b94c`; tracked changes empty in metadata. Model entry and supply are operator inputs, not independent measurements by this review.
+- Passive D04E discovery supplied in conversation; not a file in this ZIP.
+- `J1_Batch1.zip` — SHA-256 `2ad587966108a844e5d5849e2613304355eed6b565a6b7ce200a2c807dafd6c7`
+
+## Living-document status and update rule
+
+**Full qualification: PARTIAL — Batch 1 incomplete.** Update this file in place on every accepted or failed run, retaining original verdicts, exact evidence paths, revisions and production-code implications. Only change the full qualification status to CLOSED when all applicable release gates are satisfied or formally excluded with reviewed justification; a reduced-scope campaign closure is not full release. Do not duplicate raw ZIP captures in Git.

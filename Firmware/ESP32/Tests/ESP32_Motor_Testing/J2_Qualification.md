@@ -1,0 +1,211 @@
+# J2 — CAN and Joint Drive qualification handoff
+
+**Disposition (14 Dec 2026 UTC): COMMUNICATION / SCHEDULED COMMISSIONING CAMPAIGN CLOSED; FULL SINGLE-ACTUATOR QUALIFICATION PARTIAL — CALIBRATION AND MOTION DEFERRED.**
+
+**Scope:** One physical AVATAR actuator on the ESP32-WROOM-32 / SN65HVD230 bench at 1 Mbit/s (GPIO21 TX, GPIO22 RX, COM3). STM32 FDCAN, multi-axis synchronization and robot-level coordination are outside the present qualification scope. A software or register-level PASS is not a physical safety or motion release. Dates embedded in evidence folders are UTC; the session extended into 15 December in Cairo.
+
+**Repository:** `sara-eng963/GPRobotControl_Simulation`, `hardware/motor-regression`. Latest reviewed code: [`b873fac246985aacda3c296e6ef876539a6782ee`](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/b873fac246985aacda3c296e6ef876539a6782ee). Earlier archived runs retain their original revisions; this commit does not retroactively qualify them. See `Firmware/ESP32/Tests/ESP32_Motor_Testing/REGRESSION_RUNBOOK.md`, `IMPLEMENTATION_CHECKPOINT.md`, `ESP32_TWAI_BACKEND_AUDIT.md` and `tools/REGRESSION_WORKFLOW.md`.
+
+**Tracker:** [Motor Testing — 05 Joint verification](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit?gid=104#gid=104), with `03 Actuators` and `04 Findings` for profile data and common defects. The spreadsheet uses BLOCKED for unresolved REVIEW where the full row criterion is unmet; retain original report verdicts below.
+
+## 1. Identity and commissioning profile
+
+| Item | Observed / recorded | Qualification limit |
+|---|---|---|
+| Physical joint / node | J2 / 2 | SDO `602/582`, HB `702`, RPDO4 `502`, TPDO4 `482` |
+| Model | M8025B; runner profile variant M8025BE25B100L | Exact suffix/ratio still to verify against nameplate; do not substitute J1 data |
+| Supply | 34 V operator entry | Reviewed runner profile 32.4–39.6 V; independent mechanical release not implied |
+| Identity | `0x331`, `1`, `0x100`, `0x237` | Duplicate serial observed; joint assignment + verified node identify bench unit |
+| Electronic gear | 32768 / 8192 | Raw 4:1; not physical scaling. Profile reduction 101, old plan 81:1; reconcile actual label. |
+| Cold baseline | NMT05, CW0002/SW0414, alarm0, requested mode1; 1017=1000 ms, RPDO4 type255 | Production commissioned targets differ |
+| Commissioned baseline | 1017=100 ms, 1016:01=007F07D0 (127/2000 ms), RPDO4 type1, SYNC080 | 11-field configuration readback verified; actual mode/physical motion not established |
+| RPDO4 / TPDO4 | 502: 607A:00 32 bits; 482: 6064:00 32 + 6041:00 16, DLC6 | Mapping, inhibited target cache and read-only/nominal timing evidence; moving 500 Hz pending |
+| Other PDOs | RPDO1/2/3 202/302/402; TPDO1/2/3 182/282/382 | TPDO3 velocity mapped 32-bit vs SDO606C 16-bit; historical nominal signed velocity observations |
+
+## 2. Latest accepted work — do not replay without a relevant change
+
+| Test group | Accepted result | Limit |
+|---|---|---|
+| Batch 1 / DPROD / D02 / D03 / D05-d | Production master identity, feedback, HB PASS; nominal SDO and map acquisition accepted. Cold 1000/type FF and optional object timeouts assessed vendor-specific. | Not full production initialization or physical calibration. |
+| Batch 2A | Configuration 8/16/32-bit write/readback, silent STOP behavior, SDO silence and PRE-OP recovery/repeatability exercised. | D04D original observed-04 criterion unmet; D04-fast REVIEW; no physical stop inference. |
+| Batch 2B | D04I/J vendor-specific, D04K all 11 fields, D03-abort/modes timeouts with quarantine, D03-recover, D04L/M/N accepted. D04N latest 64/64 TX, 0 errors/drops. | 6061 actual mode and 2620 access unresolved; watchdog register behavior only. |
+| Batch 2C | Latest grouped campaign 2C-entry, D05-p/r/t PASS; D05-t 220/220 TX, 0 errors/drops. | D05-t logical six-step controlword response, not physical enable/stop approval. |
+| D08-a | 20 matching map values, 5 observed types, cold position interface acquired. | Read-only. |
+| DREG3R | 5000 paired 2 ms cycles, 10000 SDO reads, max release-to-pair 695 us; 4000 mixed reads, max request-to-RX 343 us; 16002/16002 TX, zero errors/drops. | Nominal single-node burst, not moving PDO/SYNC or WCET. |
+| DREG4P/K | 16000 motion-order read-only uploads; 4000 active heartbeat/stationary feedback reads; clean transport. | Does not reproduce the moving ACK fault or SDK assertion. |
+| DREG4W | 100 motor RPM achieved, 437 feedback samples, 4 commands, 144 heartbeat records; stage7 COMPLETE; fenced 3836/3836, error events0; retained warm entry recorded. | REVIEW: independent physical stopping/elapsed travel/dwell absent; cold-entry provenance issue. No motion release. |
+| D08-x | Isolated no-peer ACK classified and failed TX contained. | Latest transport diagnostic PASS, not root-cause closure. |
+| D08-y | 12000/12000 isolated self-receptions; fence before/after12000, fail0; max TX771 us/cycle979 us; errors/drops0. | PASS, no external arbitration induced. |
+| D08-AR | Firmware `PASS_RESET_CACHE_ONLY`: staged target retained out of active cache, NMT04/alarm0020, CW0002/SW0414, no post-reset HB/RPDO/SYNC/config TX, clean counters. | Original automated FAIL: two NUL bytes offsets15/31 before `HOST_INPUT,r` (offset1364). Diagnostic records intact; parser/evidence review remains. Pending target may still exist; no physical restart proof. |
+
+The two earlier cold-labelled 2B/2C entry failures were retained configuration mismatches, not CAN failures. Latest 2B passed after actual cold entry. Its mode7/state04/alarm0020 terminal state could not satisfy warm mode1 2C; later `2C-remaining` succeeded following the required cold checkpoint. No automatic heartbeat restoration or unsafe state repair was used.
+
+## 3. Open issues and production implications
+
+| Priority / area | Evidence / issue | Required disposition |
+|---|---|---|
+| Critical: WL-PANIC-01 | ESP-IDF v6.1 TWAI ISR assertion `_node_isr_main` at `esp_twai_onchip.c:299` during live velocity test. | Preserve exact SDK/source fingerprint. Determine cause or demonstrate bounded containment on reviewed configuration. Do not infer closure from nominal self-reception. |
+| Critical: moving ACK fault (W-CAN-01) | Earlier controller heartbeat `77F` ACK loss, TEC8, no verified ordinary stop. Separate from ISR assertion and earlier defective wiring. | Verify electrical/driver cause or bounded containment; reviewed independent fault-stop evidence required before expanded motion. Latest transport code rejects ambiguous completion and blocks follow-on traffic, not proof of root-cause fix. |
+| High: evidence parser/exporter | D08-AR startup NUL rejected the capture. J1 DPROD reproduces startup noise; latest isolated and reset folders omitted from consolidated ZIP. | Preserve raw bytes and source verdicts; isolate startup noise with strict transaction/reset checks; fix inclusion/provenance rules and revalidate without replaying accepted hardware tests. |
+| High: cold vs commissioned settings | 1000 ms/type FF cold vs 100 ms/type1 production. | `canopen_master` / commissioning port must establish and read back required settings at each applicable startup. Controlled save/power-cycle persistence remains outstanding. |
+| High: vendor OD and mode | 6061, 2620, 6502 and invalid identity subindex exhibited no-response in tested states. | Classify per object, state and unit, not as universal unsupported abort. Keep required actual-mode verification fail-closed until qualified alternative/vendor evidence. |
+| Critical: control/status semantics | D05-t six-step vendor sequence passed register-level criterion; 0007 can yield 0437, 0414/0434 noncanonical; 0000 not physical stop evidence. | Resolve vendor-specific state mapping and safe readiness/disable behavior in `ServoDrive/CiA402`, `AvatarM` and production commissioning logic. Do not infer torque from statusword alone. |
+| High: position scale and limits | D06-c raw reference, gear readback, no independent measured angle, zero or command scaling. | Calibration deferred by operator. Record direction, zero, measured signed command/feedback scaling, travel bounds and stopping reserve before position/motion release. |
+| High: functional motion | Extended DREG4J/V/S code implemented at b873fac; final firmware build was interrupted during implementation; no hardware validation of those paths. | Build and validate only after reviewed calibration/transport prerequisites; relative move is controller-calculated absolute target, not vendor-native relative trigger. Independent normal-stop, fault-stop and restart evidence required. |
+
+## 4. Remaining work — no repeat of accepted nominal tests
+
+- **Evidence-only:** reconcile isolated x/y PASS and D08-AR source FAIL with the consolidation logic. Preserve all source logs. Reassess D04-fast and DREG4W REVIEW; independent stop evidence is not recoverable from register feedback alone.
+- **Commissioning gaps:** controlled persistence and external UI/nameplate/rating evidence; actual-mode compatibility and vendor OD limits; review additional blocked D05 and D08 legacy paths against current requirements. Do not mark overlapping or historical tests PASS by equivalence without traceability.
+- **Transport gate:** close or demonstrate approved bounded containment for both historical faults on the exact reviewed build. Nominal pass evidence does not establish moving fault containment. Fix runner/exporter evidence integrity independently.
+- **Calibration:** explicitly deferred, not waived. Establish independent physical scale, direction, zero, travel and stop envelope when work resumes.
+- **Motion:** build-verify and execute reviewed absolute/controller-relative position, reversal, continuous/live velocity, and moving 500 Hz streaming profiles only after gates close. Capture independent physical stop and tracking measurements; isolated fault-stop and inhibited restart observation are separate requirements. No automatic motion after faults.
+- **Closure:** produce a qualification ZIP with full evidence and exact scope. J2 can remain a communication reference while other motors undergo read-only discovery; cannot be declared production-ready for motion.
+
+## 5. Evidence summary and exact recorded test inventory
+
+`J2_CAN_Qualification.zip` consolidated report: **41 PASS, 13 VENDOR_SPECIFIC, 4 REVIEW, 54 BLOCKED, 20 NOT APPLICABLE**. It predates inclusion of the two newest isolated diagnostics and reset capture; those are documented separately, not silently added to the original counts. BLOCKED includes unintegrated/legacy/overlapping cases and absent prerequisites; it is not a count of motor defects. The 20 N/A rows include excluded/other scopes. No system-level tests are required for the current single-actuator scope.
+
+### Accepted and reviewed entries (source report)
+
+| Test ID | Recorded verdict | Recorded reason |
+|---|---|---|
+| PROD-identity | PASS | AVATAR identity uploads match the selected profile |
+| PROD-startup | VENDOR_SPECIFIC | Verified J2 cold defaults 1000 ms and type 255. Commissioned targets are 100 ms and type 1. |
+| PROD-feedback | PASS | Correlated statusword and actual-position uploads |
+| PROD-heartbeat | PASS | PROD_HEARTBEAT,seen=1,state=5,controller_tx=0 |
+| D01 | PASS | Backend initialized; no actuator qualification |
+| D05-d | PASS | Original 23-register discovery complete; raw configuration only |
+| D03-cold | VENDOR_SPECIFIC | Verified PDO4 COB-IDs and mappings. RPDO4 type 255 is the J2 cold default; the commissioned type is 1. |
+| D02 | PASS | Original D02 acquisition; same-drive cross-read consistency |
+| D03-r | VENDOR_SPECIFIC | Verified PDO4 COB-IDs and mappings. RPDO4 type 255 is the J2 cold default; the commissioned type is 1. |
+| D03-a | VENDOR_SPECIFIC | Verified PDO4 COB-IDs and mappings. RPDO4 type 255 is the J2 cold default; the commissioned type is 1. |
+| D03-p | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-v | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-1 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-2 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-3 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-4 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-5 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-6 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-7 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-8 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-9 | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D03-extra | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D06-c | REVIEW | 16 samples acquired; independent angle and scaling not qualified |
+| D03-s | VENDOR_SPECIFIC | Original D03 acquisition failed or stopped; original acquisition criterion failed, known J2 timeout reproduced with clean receive-only quarantine |
+| D03-mode | VENDOR_SPECIFIC | Original D03 acquisition failed or stopped; original acquisition criterion failed, known J2 timeout reproduced with clean receive-only quarantine |
+| D03-limit | VENDOR_SPECIFIC | Original D03 acquisition failed or stopped; original acquisition criterion failed, known J2 timeout reproduced with clean receive-only quarantine |
+| D04 | VENDOR_SPECIFIC | Cold heartbeat timing verified. The idle TPDO4 latch agrees with type 255 and event timer zero; triggered feedback and fault return require separate evidence. |
+| 2A-entry | PASS | Reviewed 2A entry register baseline; physical inhibition independent |
+| D04B | PASS | Original D04B scope only; no physical stop or torque qualification |
+| D04C | PASS | Original D04C scope only; no physical stop or torque qualification |
+| D04-fast | REVIEW | Original D04 requires timing/counter and controlled loss/return review |
+| D04D | VENDOR_SPECIFIC | Original 04 heartbeat criterion FAIL; J2 post-STOP silence and single-read timeout reproduced by D04E/F; actual state unconfirmed |
+| D04E | PASS | Original D04E scope only; no physical stop or torque qualification |
+| D04F | PASS | Original D04F scope only; no physical stop or torque qualification |
+| D04G | PASS | Original D04G scope only; no physical stop or torque qualification |
+| D04H | PASS | Original D04H scope only; no physical stop or torque qualification |
+| 2B-entry | PASS | Cold J2 entry register baseline; independent inhibition required |
+| D04I | VENDOR_SPECIFIC | J2 PRE-OP OD timeouts reproduced; actual mode and max position unverified |
+| D04J | VENDOR_SPECIFIC | Requested mode7 readback PASS; actual mode remains unverified |
+| D04K | PASS | Original eleven-field configuration readback; no functional mode or motion claim |
+| D03-abort | VENDOR_SPECIFIC | Original OD criterion FAIL; exact PRE-OP J2 timeout reproduced after clean receive-only quarantine |
+| D03-modes | VENDOR_SPECIFIC | Original OD criterion FAIL; exact PRE-OP J2 timeout reproduced after clean receive-only quarantine |
+| D03-recover | PASS | Acquisition only; compare raw OD/mapping to 2A |
+| D04L | PASS | Bounded heartbeat train and watchdog-associated 04 observed; physical stop not qualified |
+| D04M | PASS | Original stable 04/0020 alarm readback |
+| D04N | PASS | Inhibited heartbeat recovery and watchdog return; no restart authorization |
+| 2C-entry | PASS | J2 default mode1 entry baseline |
+| D05-p | PASS | 20 original profile samples; observed retention and watchdog-associated speed reset reproduced |
+| D05-r | PASS | Register readiness and final watchdog alarm; no target neutrality or enable authorization |
+| D05-t | PASS | Original six-step register-only vendor response and watchdog return; no physical enable or stop qualification |
+| D08-a | PASS | Position interface acquired with 20 matching map values and five observed types; no actuation |
+| DREG3R-entry | PASS | Read-only entry and snapshot verified |
+| DREG3R-paired | PASS | 5000 paired cycles within 2ms |
+| DREG3R-stress | PASS | 4000 mixed reads within 2ms |
+| DREG4P | PASS | 16000 motion-order read-only uploads; clean timed transport |
+| DREG4K | PASS | Original K: active controller heartbeat and 4000 stationary feedback reads; disabled final state |
+| DREG4W | REVIEW | Firmware reports completed bounded trial; independent physical stop and evidence provenance still required |
+| PHYSICAL-NORMAL-STOP | REVIEW | Zero demand and disabled feedback verified in the serial trace; independent measured stop and stationary dwell missing |
+
+### Remaining blocked entries (source report; reconcile by requirement)
+
+| Test ID | Recorded verdict | Recorded reason |
+|---|---|---|
+| 2A-UI | BLOCKED | Missing a paired operator nameplate/UI and fixture check record for the selected run. |
+| D05-k | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-a | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-o | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-g | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-s | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-m | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D05-v | BLOCKED | State-changing bring-up procedure. Requires a reviewed J2 staging and cleanup sequence with continuous physical inhibition. |
+| D08-i | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| D08-c | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| D08-n | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| D08-v | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| D08-A | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| D08-p | BLOCKED | Current evidence has no accepted J2 commissioning capture for this stage. Read-only and inhibited staged writes have different entry and completion criteria. |
+| 2A-PERSISTENCE | BLOCKED | No controlled presave and post-repower pair establishes persistence of each configuration field. |
+| D07-r | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D07-x | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D07-y | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D07-z | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D08-t | BLOCKED | Legacy timing capture remains outside this evidence window. Contemporary DREG3R and DREG4K cover their stated workloads without awarding legacy variant credit. |
+| D08-b | BLOCKED | Requires the specific timed, watchdog or recovery stimulus and clean terminal evidence; burst reads alone do not exercise it. |
+| D08-z | BLOCKED | Legacy timing capture remains outside this evidence window. Contemporary DREG3R and DREG4K cover their stated workloads without awarding legacy variant credit. |
+| D08-u | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D08-AS | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D08-AT | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D08-AF | BLOCKED | RPDO/SYNC diagnostic can change a latent demand or logical state. Needs a separately reviewed inhibited setup and verified neutral exit. |
+| D08-AR | BLOCKED | Inhibited intentional reset candidate is available. Pending correlated reset and post-watchdog evidence for this build. |
+| D08-KA | BLOCKED | Legacy timing capture remains outside this evidence window. Contemporary DREG3R and DREG4K cover their stated workloads without awarding legacy variant credit. |
+| D08-KP | BLOCKED | Legacy timing capture remains outside this evidence window. Contemporary DREG3R and DREG4K cover their stated workloads without awarding legacy variant credit. |
+| D08-KT | BLOCKED | Requires the specific timed, watchdog or recovery stimulus and clean terminal evidence; burst reads alone do not exercise it. |
+| D08-G | BLOCKED | Requires the specific timed, watchdog or recovery stimulus and clean terminal evidence; burst reads alone do not exercise it. |
+| D08-GP | BLOCKED | Requires the specific timed, watchdog or recovery stimulus and clean terminal evidence; burst reads alone do not exercise it. |
+| D08-RH | BLOCKED | Requires the specific timed, watchdog or recovery stimulus and clean terminal evidence; burst reads alone do not exercise it. |
+| D08-x | BLOCKED | Fenced no-peer ACK diagnostic is available in the separate isolated scope. A new correlated capture is pending. |
+| D08-y | BLOCKED | Fenced real-driver self-reception is available in the separate isolated scope. A new correlated capture is pending. |
+| D13.01 | BLOCKED | No timed independent cutoff measurement and reset-latch observation for this fixture in the selected runs. |
+| DREG4V-reversal | BLOCKED | Reviewed transport and calibrated travel required |
+| DREG4V-continuous | BLOCKED | Reviewed transport and calibrated travel required |
+| DREG4V-live | BLOCKED | Reviewed transport and calibrated travel required |
+| D08-W | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D08-W100 | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D08-WV | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D08-WC | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D08-WL | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D08-WA | BLOCKED | Original WL-PANIC-01 motion lock; no automatic motion authorization |
+| D06-m | BLOCKED | Missing released J2 travel, command/feedback calibration, control sequence and verified stop profile. |
+| D07-m | BLOCKED | Missing released J2 travel, command/feedback calibration, control sequence and verified stop profile. |
+| D08-m | BLOCKED | Missing released J2 travel, command/feedback calibration, control sequence and verified stop profile. |
+| D11 | BLOCKED | Missing released J2 travel, command/feedback calibration, control sequence and verified stop profile. |
+| D12 | BLOCKED | Missing released J2 travel, command/feedback calibration, control sequence and verified stop profile. |
+| PHYSICAL-CALIBRATION | BLOCKED | Missing independently measured direction, scale, calibrated travel and reviewed stop limits |
+| PHYSICAL-500HZ-POSITION | BLOCKED | Needs released position profile, changed-target/SYNC qualification in motion, and transport fault containment |
+| PHYSICAL-RESTART-INHIBIT | BLOCKED | Separate isolated reset/watchdog containment and independently observed no-restart evidence required |
+| PHYSICAL-FAULT-STOP | BLOCKED | Separate isolated physical fault-stop fixture and independently measured stopping limits required |
+
+### Additional diagnostic archive
+
+| Test | Recorded verdict | Qualification interpretation |
+|---|---|---|
+| D08-x | PASS | No-peer ACK failure contained; actual moving ACK cause open |
+| D08-y | PASS | Clean 12000-frame isolated self-reception; external arbitration not tested |
+| D08-AR | FAIL | Startup NUL in log; firmware reported cache-only pass; evidence integrity and independent restart observation remain open |
+
+## 6. Evidence provenance
+
+- `qualification_J2_20261214T223810Z_7fce2b3a/report.json` and its referenced source folders (archive below).
+- `J2_node2_20261214T210558Z`: Batch 1; `campaign_J2_batch2_20261214T215544Z_ffc68c2e` and `J2_node2_20261214T215633Z`: map/2B; `campaign_J2_batch2_20261214T222428Z_c8c4150e`, `J2_node2_20261214T222436Z`, `J2_node2_20261214T222708Z`: completed 2C.
+- `campaign_J2_batch3_20261214T212552Z_1a6f72a9`: DREG3R; `campaign_J2_batch4_20261214T212804Z_08ee539c`: DREG4P/K/W.
+- `campaign_J2_batch3_20261214T223251Z_4433642a`: DREG3X/Y isolated tests; `campaign_J2_batch3_20261214T223612Z_87a8e8a2`: DREG3A reset capture, original parser FAIL. Raw `.serial`, `.log`, reports and build evidence retained in `J2_Transport_Reset_Evidence.zip`.
+- Latest consolidation/source fingerprint `6ae17d7bc856e72cd85b00478fe1b9816e6b466a9ef2ab865bf650f5af52b94c`; original earlier individual run revisions preserved in reports.
+- `J2_CAN_Qualification.zip` — SHA-256 `83b37dd63d80a90c378db10025377c6883d213480a8eddbabc4c8c5115f6f335`
+- `J2_Transport_Reset_Evidence.zip` — SHA-256 `ab12b22330ab16e9dcf3cc70e761ec17561bd90f2e28f08b4bd6012fc1928be2`
+
+## Living-document status and update rule
+
+**Full qualification: PARTIAL — communication campaign closed; motion deferred.** Update this file in place on every accepted or failed run, retaining original verdicts, exact evidence paths, revisions and production-code implications. Only change the full qualification status to CLOSED when all applicable release gates are satisfied or formally excluded with reviewed justification; a reduced-scope campaign closure is not full release. Do not duplicate raw ZIP captures in Git.
