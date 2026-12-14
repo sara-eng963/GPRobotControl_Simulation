@@ -11,7 +11,7 @@ import subprocess
 import sys
 import uuid
 
-PHASES = ("2A", "2B-full", "2C-profile")
+PHASES = ("2A", "2B-full", "2C-profile", "2C-control")
 VENDOR_CASES = frozenset(("D04D","D04I","D04J","D03-abort","D03-modes"))
 
 def eligible_for_next(phase, ids, rows, complete, rc):
@@ -39,7 +39,7 @@ def read_phase_result(pointer, root, phase, revision, joint, node, ids):
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
     if (meta.get("phase"),meta.get("revision"),meta.get("joint"),meta.get("node"),meta.get("batch"))!=(phase,revision,joint,node,2):
         raise ValueError("Phase identity mismatch")
-    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=("warm" if phase=="2B-tail" else "cold"):
+    if meta.get("tracked_changes") or str(meta.get("model","")).upper()!="M8025B" or meta.get("power_state")!=("warm" if phase in ("2B-tail","2C-control") else "cold"):
         raise ValueError("Phase provenance mismatch")
     with (folder/"results.csv").open(newline="",encoding="utf-8") as f:
         raw=list(csv.DictReader(f))
@@ -71,7 +71,7 @@ def run_batch2(args, root, cases, phase_ids):
     campaign.mkdir(parents=True,exist_ok=False)
     phases=PHASES
     if args.resume_from:
-        from run_regression import reviewed_2b_resume, reviewed_2c_resume
+        from run_regression import reviewed_2b_resume, reviewed_2c_resume, reviewed_control_resume
         try:
             meta=json.loads((args.resume_from/"metadata.json").read_text(encoding="utf-8"))
             if meta.get("phase")=="2B-config":
@@ -80,6 +80,9 @@ def run_batch2(args, root, cases, phase_ids):
             elif meta.get("phase")=="2B-tail":
                 reviewed_2c_resume(args.resume_from)
                 phases=("2C-profile",)
+            elif meta.get("phase")=="2C-profile":
+                reviewed_control_resume(args.resume_from)
+                phases=("2C-control",)
             else:
                 raise ValueError("Unsupported resume checkpoint")
         except (OSError,ValueError,KeyError) as exc:
@@ -108,10 +111,11 @@ def run_batch2(args, root, cases, phase_ids):
         if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
             print("Offline checks failed; no motor power checkpoint or hardware access.")
             return 2
+        last_folder=None
         for phase in phases:
-            warm=phase=="2B-tail"
+            warm=phase in ("2B-tail","2C-control")
             if warm:
-                print("\nContinuation: retain the configuration established by D04K. Do not power-cycle.")
+                print("\nContinuation: retain the configuration established by "+("D05-r" if phase=="2C-control" else "D04K")+". Do not power-cycle.")
                 prompt="Confirm same motor, retained power/state and no intervening commands; enter r to proceed: "
             else:
                 print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
@@ -124,7 +128,12 @@ def run_batch2(args, root, cases, phase_ids):
             cmd=[sys.executable,str(root/"tools"/"run_regression.py"),"--batch","2","--phase",phase,
                  "--joint",str(args.joint),"--node",str(args.node),"--port",args.port,
                  "--power-state","warm" if warm else "cold","--phase-result",str(pointer)]
-            if args.resume_from:
+            if phase=="2C-control":
+                prior=last_folder or args.resume_from
+                if prior is None:
+                    raise ValueError("Missing D05 profile/readiness evidence")
+                cmd+=["--resume-from",str(prior.resolve())]
+            elif args.resume_from:
                 cmd+=["--resume-from",str(args.resume_from.resolve())]
             if args.build_dir is not None:
                 cmd+=["--build-dir",str(args.build_dir.resolve())]
@@ -136,6 +145,7 @@ def run_batch2(args, root, cases, phase_ids):
                 reached_all=False
                 break
             folder,phase_rows,complete=read_phase_result(pointer,root,phase,revision,args.joint,args.node,phase_ids[phase])
+            last_folder=folder
             for cid in phase_ids[phase]:
                 r=phase_rows[cid]
                 rows[cid]={"status":r["status"],"reason":r["reason"],"source":str(folder/(cid+".log"))}
