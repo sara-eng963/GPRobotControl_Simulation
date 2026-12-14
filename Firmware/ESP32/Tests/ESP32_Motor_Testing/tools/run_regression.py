@@ -742,6 +742,10 @@ def main():
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
+    if args.batch==1 and not args.only and not args.start and (args.joint,args.node)==(2,2):
+        # Preserve the raw FAIL and require the existing exact receive-only
+        # quarantine classifier. This does not waive errors on another node.
+        args.continue_known_od_timeouts=True
     if args.continue_known_od_timeouts and (args.joint,args.node)!=(2,2):
         p.error("Known timeout continuation is restricted to reviewed J2/node2")
     if args.only=="D03-cold" and args.power_state!="cold":
