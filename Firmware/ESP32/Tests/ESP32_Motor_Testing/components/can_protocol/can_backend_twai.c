@@ -237,6 +237,9 @@ void can_twai_init(CanBackend *backend)
         .io_cfg.bus_off_indicator = -1,
         .bit_timing.bitrate = CAN_BITRATE,
         .bit_timing.sp_permill = TWAI_DIAG_SAMPLE_PERMILL,
+#ifdef TWAI_DIAG_ACK_PROBE
+        .flags.enable_self_test = 1, /* ACK is not checked; DACK only. */
+#endif
         .fail_retry_cnt = 0,
         .tx_queue_depth = 4
     };
@@ -268,6 +271,9 @@ void can_twai_init(CanBackend *backend)
     printf("\nTWAI BACKEND READY\n");
     printf("Bitrate: %d bit/s\n", CAN_BITRATE);
     printf("TX=21 RX=22\n");
+#ifdef TWAI_DIAG_ACK_PROBE
+    printf("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0\n");
+#endif
     printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=%u,retry=0\n",
            (unsigned)TWAI_DIAG_SAMPLE_PERMILL, (unsigned)TWAI_DIAG_TX_FENCE);
 }
