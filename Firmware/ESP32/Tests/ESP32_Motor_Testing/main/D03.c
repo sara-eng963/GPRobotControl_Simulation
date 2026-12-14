@@ -151,6 +151,9 @@ static bool reg_timeout_quarantine(CanBackend *b)
             }
             ++seen;
         }
+        if(state==0x7FU && f.id!=0x700U+node){
+            trace("REG_UNEXPECTED_PREOP_RX",&f,esp_timer_get_time());return false;
+        }
         if(f.id>=0x081U&&f.id<=0x0FFU){
             trace("REG_UNEXPECTED_EMCY",&f,esp_timer_get_time());return false;
         }
@@ -452,8 +455,9 @@ void app_main(void) {
     if(TEST_JOINT==2U&&TEST_NODE==2U&&node==2U&&!ok&&last_sdo_timeout&&
        errors==1U&&unsupported==0U&&
        ((snapshot&&seq==30U&&good==29U)||
-        ((mode_probe||limit_probe)&&seq==3U&&good==2U))){
-        const unsigned object=mode_probe?0x6061U:0x2620U;
+        ((mode_probe||limit_probe)&&seq==3U&&good==2U)||
+        ((abort_probe||modes_probe)&&seq==4U&&good==3U&&hb_last==0x7FU))){
+        const unsigned object=abort_probe?0x1018U:modes_probe?0x6502U:mode_probe?0x6061U:0x2620U;
         const bool quiet=reg_timeout_quarantine(&b);
         printf("REG_OD_TIMEOUT_QUARANTINE,index=%04X,seq=%u,good=%u,result=%s\n",
                object,seq,good,quiet?"PASS_RECEIVE_ONLY":"BLOCKED");
