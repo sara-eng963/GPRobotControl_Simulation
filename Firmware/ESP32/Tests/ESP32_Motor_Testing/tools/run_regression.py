@@ -23,6 +23,8 @@ CASES = json.loads(INVENTORY.read_text(encoding="utf-8"))["cases"]
 CHAIN_2A = ("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H")
 OBSERVE_2A = ("D04E","D04F")
 RECOVER_2A = ("D04G","D04H")
+CHAIN_2B = ("2B-entry","D04I","D04J","D04K")
+CONFIRM_2B = frozenset(CHAIN_2B[1:])
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 
 def assess(case, lines):
@@ -43,6 +45,30 @@ def assess(case, lines):
     if not diag or any(int(a)!=int(b) or failure!='NONE' or any(int(v)!=0 for v in (d,e,f)) for a,b,failure,d,e,f in diag):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
+    if case["id"]=="2B-entry":
+        return ("PASS","Cold J2 entry register baseline; independent inhibition required") if entry_2b_expected(lines) else ("FAIL","Cold baseline not established; no configuration writes or NMT permitted")
+    if case["id"] in CHAIN_2B[1:]:
+        cid=case["id"]
+        if re.search(r"(?m)^(?:D04[I-K] (?:STOPPED|CANCELLED)|TIMEOUT,|ABORT,|PROFILE_MISMATCH,|FRAME,[^\n]*ORPHAN_SDO)",log):
+            return "FAIL","Original "+cid+" state/transaction guard failed"
+        if cid=="D04I":
+            if not has("PREOP_BASELINE,PASS") or not has("D04I CHARACTERIZATION COMPLETE:"):
+                return "FAIL","Original D04I characterization incomplete"
+            probes=[l for l in lines if l.startswith("PROBE,")]
+            if probes==["PROBE,0x6061,TIMEOUT_250MS","PROBE,0x2620,TIMEOUT_250MS"]:
+                return "VENDOR_SPECIFIC","J2 PRE-OP OD timeouts reproduced; actual mode and max position unverified"
+            return "REVIEW","Different OD behavior; review before configuration"
+        if cid=="D04J":
+            if not all(l in lines for l in ("MODE_WRITE_ACK,PASS","D04J REQUESTED_MODE_READBACK,PASS")):
+                return "FAIL","Requested mode write/readback incomplete"
+            if "D04J ACTUAL_MODE_READBACK,PASS" in lines and "PROBE,0x6061,READ,width=1,value=0x00000007" in lines:
+                return "PASS","Requested and actual mode readback verified in this test"
+            if "D04J ACTUAL_MODE_READBACK,UNVERIFIED" in lines and "PROBE,0x6061,TIMEOUT_250MS" in lines:
+                return "VENDOR_SPECIFIC","Requested mode7 readback PASS; actual mode remains unverified"
+            return "REVIEW","Actual mode evidence differs; review before configuration"
+        if all(l in lines for l in ("HEARTBEAT_CONFIG_ACK_READBACK,PASS","RPDO4_CONFIG_ACK_READBACK,PASS","D04K CONFIGURATION_READBACK,PASS (11 fields)")):
+            return "PASS","Original eleven-field configuration readback; no functional mode or motion claim"
+        return "FAIL","Original D04K configuration incomplete"
     if case["id"]=="2A-entry":
         return ("PASS","Reviewed 2A entry register baseline; physical inhibition independent") if entry_2a_expected(lines) else ("FAIL","2A entry baseline not established; no configuration writes permitted")
     if case["id"] in CHAIN_2A and case["id"]!="D04-fast":
@@ -201,6 +227,12 @@ def entry_2a_expected(lines):
             values[(0x606C,0)] in (0,1,65535) and
             324*327<=values[(0x6079,0)]*10<=396*327)
 
+def entry_2b_expected(lines):
+    return (entry_2a_expected(lines) and
+            "DISCOVERY,2,0x1403,2,1,0x000000FF" in lines and
+            "DISCOVERY,2,0x607A,0,4,0x00000000" in lines and
+            "DISCOVERY,2,0x261C,0,2,0x00000000" in lines)
+
 def fast_heartbeat_expected(lines):
     """Only the known J2 idle TPDO4 absence is eligible for an explicit
     local review checkpoint. No automatic advancement from a REVIEW."""
@@ -283,7 +315,7 @@ class Bench:
                 break
             if l.startswith(("REG_READY,","rst:","Guru Meditation","assert failed:","REG_REJECTED")):
                 raise RuntimeError("Uncommanded reset before requested restart")
-        self.wait_ready(require_sw_reset=self.ready.startswith("REG_READY,version=2a,"))
+        self.wait_ready(require_sw_reset=self.ready.startswith(("REG_READY,version=2a,","REG_READY,version=2b,")))
 
     def run(self, case, args):
         image=case["image"]
@@ -326,7 +358,7 @@ class Bench:
                     once("node",args.node)
                 if l.startswith(f"Node {args.node}. Enter r for production PDO4"):
                     once("selector",case["selector"])
-            elif case["id"] in CONFIRM_2A and "Type r then Enter to confirm." in l:
+            elif case["id"] in (CONFIRM_2A | CONFIRM_2B) and ("Type r then Enter to confirm." in l or "Type r then Enter only when prerequisites are verified." in l):
                 answer=input(f"{case['id']}: verify independent inhibition, unchanged motor power and original prerequisites. Enter r to authorize this test: ").strip()
                 once("run","r" if answer=="r" else "x")
                 end=time.monotonic()+180
@@ -346,7 +378,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
-    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover"),help="J2 full 2A chain, post-STOP observation or reviewed PRE-OP recovery")
+    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
     p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
     p.add_argument("--joint",type=int,choices=range(1,7))
@@ -372,7 +404,9 @@ def main():
     chain2a=args.batch==2 and args.phase=="2A"
     observe2a=args.batch==2 and args.phase=="2A-observe"
     recover2a=args.batch==2 and args.phase=="2A-recover"
+    chain2b=args.batch==2 and args.phase=="2B-config"
     phase2a=chain2a or observe2a or recover2a
+    stateful=phase2a or chain2b
     stop_evidence=None
     if recover2a:
         if args.stop_command_evidence is None or args.stop_observation_evidence is None:
@@ -383,12 +417,12 @@ def main():
             p.error("Prior STOP evidence rejected: "+str(exc))
     elif args.stop_command_evidence or args.stop_observation_evidence:
         p.error("Prior STOP evidence arguments are for 2A-recover only")
-    if args.batch!=1 and not phase2a:
+    if args.batch!=1 and not stateful:
         print("This batch/phase is not automated or authorized. Use --plan; original tests remain available.")
         return 2
     if args.batch==1 and args.phase:
         p.error("--phase 2A belongs to Batch 2")
-    if phase2a and (args.start or args.only or args.continue_known_od_timeouts):
+    if stateful and (args.start or args.only or args.continue_known_od_timeouts):
         p.error("2A phases have fixed ordered cases; no arbitrary resume or known OD timeout exception")
     if args.joint is None:
         p.error("--joint is required")
@@ -396,12 +430,14 @@ def main():
         try: args.node=int(input("Confirmed actual actuator CAN node (1..126): "))
         except ValueError: p.error("Invalid node")
         if not 1<=args.node<=126: p.error("Invalid node")
-    if phase2a and (args.joint,args.node)!=(2,2):
+    if stateful and (args.joint,args.node)!=(2,2):
         p.error("2A candidate currently reviewed only for J2/node2")
     if (observe2a or recover2a) and args.power_state!="warm":
         p.error("Post-STOP observation requires unchanged motor power since reviewed D04D STOP; no repower or recovery")
     if chain2a and args.power_state not in ("warm","cold"):
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
+    if chain2b and args.power_state!="cold":
+        p.error("2B-config requires actual operator-confirmed motor cold start")
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
@@ -433,6 +469,10 @@ def main():
             p.error("2A candidate requires confirmed M8025B nameplate")
         print("Batch 2A: original configuration writes and NMT PRE-OP/STOP only. No enable, target, SYNC, NMT Start, reset or save.")
         print("Entry: known healthy disabled operational mode1, original 1000ms producer; preserve motor power throughout D04B-H. Verify current baseline and independent inhibition locally.")
+    elif chain2b:
+        if model.upper()!="M8025B":
+            p.error("2B candidate requires confirmed M8025B nameplate")
+        print("2B-config: cold entry discovery, original D04I PRE-OP/OD probes, D04J requested mode7, D04K configuration readback. No enable, target, SYNC or NMT Start.")
     elif recover2a:
         if model.upper()!="M8025B":
             p.error("2A recovery requires confirmed M8025B nameplate")
@@ -463,6 +503,9 @@ def main():
     if recover2a and input("Confirm same inhibited actuator, motor power unchanged and no commands since the referenced D04F. Type RECOVERSTOP: ").strip()!="RECOVERSTOP":
         print("Cancelled; no hardware access.")
         return 2
+    if chain2b and input("Confirm reviewed cold configuration chain and continuous independent torque inhibition. Keep motor power unchanged after cold entry. Type CHAIN2B: ").strip()!="CHAIN2B":
+        print("Cancelled; no hardware access.")
+        return 2
     checkout_key=hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:10]
     build_dir=(args.build_dir or (Path(tempfile.gettempdir())/("gp-dreg-"+checkout_key))).resolve()
     if build_dir==ROOT or build_dir in ROOT.parents:
@@ -474,14 +517,14 @@ def main():
     folder.mkdir(parents=True,exist_ok=False)
     sha=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,text=True).strip()
-    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a else "operator-confirmed read-only bench"}
+    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a or chain2b else "operator-confirmed read-only bench"}
     (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     results={c["id"]:("NOT RUN","Not reached") for c in cases}
     start_index=next((i for i,c in enumerate(cases) if c["id"]==args.start),0)
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2B if chain2b else CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if stateful else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
@@ -506,7 +549,7 @@ def main():
     except ImportError:
         print("PySerial unavailable; activate the ESP-IDF Python environment.")
         return 2
-    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2A" if phase2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
+    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2B" if chain2b else "-DTEST=DREG2A" if phase2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
     print("Building/flashing once:",subprocess.list2cmdline(cmd))
     try:
         subprocess.run(cmd,cwd=ROOT,check=True)
@@ -518,11 +561,11 @@ def main():
     current=None
     try:
         with (folder/"session.log").open("w",encoding="utf-8",buffering=1) as session:
-            bench=Bench(args.port,session,args.joint,args.node,version="2a" if phase2a else "1")
+            bench=Bench(args.port,session,args.joint,args.node,version="2b" if chain2b else "2a" if phase2a else "1")
             bench.wait_ready()
             need_restart=False
             for c in active:
-                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A):
+                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A) and not (chain2b and c["id"] in CHAIN_2B):
                     results[c["id"]]=("BLOCKED",c["reason"] or "Manual evidence required; not automated")
                     save()
                     continue
@@ -555,6 +598,15 @@ def main():
                     else:
                         print("Stopped on failed criterion. No automatic retry, reset or continuation. Review the complete log.")
                         break
+                if chain2b and status!="PASS":
+                    if status!="VENDOR_SPECIFIC":
+                        print("2B result requires review; no subsequent test authorized.")
+                        break
+                    if input("Original J2 OD timeout reproduced; no actual mode or limit qualification. Review the log and confirm unchanged inhibition/state; type CONTINUE2B: ").strip()!="CONTINUE2B":
+                        print("Stopped at 2B vendor-specific review checkpoint.")
+                        break
+                    session.write("HOST_REVIEW,"+current+",CONTINUE2B\n")
+                    session.flush()
                 if chain2a and current=="D04F" and results["D04D"][0]=="REVIEW":
                     if results["D04E"][0]!="PASS" or status!="PASS":
                         print("Vendor-specific STOP evidence incomplete; no recovery sent.")
