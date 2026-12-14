@@ -24,7 +24,8 @@ CHAIN_2A = ("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04
 OBSERVE_2A = ("D04E","D04F")
 RECOVER_2A = ("D04G","D04H")
 CHAIN_2B = ("2B-entry","D04I","D04J","D04K")
-CONFIRM_2B = frozenset(CHAIN_2B[1:])
+CHAIN_2B_FULL = CHAIN_2B + ("D03-abort","D03-modes","D03-recover","D04L","D04M","D04N")
+CONFIRM_2B = frozenset(CHAIN_2B[1:] + ("D04L","D04M","D04N"))
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 
 def assess(case, lines):
@@ -45,6 +46,31 @@ def assess(case, lines):
     if not diag or any(int(a)!=int(b) or failure!='NONE' or any(int(v)!=0 for v in (d,e,f)) for a,b,failure,d,e,f in diag):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
+    if case["id"] in ("D04L","D04M","D04N"):
+        cid=case["id"]
+        if re.search(r"(?m)^(?:D04[L-N] STOPPED|D04[L-N] CANCELLED|CANCELLED|HOST_SCHEDULE_OVERRUN|FRAME,[^\n]*ORPHAN_SDO)",log):
+            return "FAIL","Original watchdog test stopped"
+        if cid=="D04L":
+            train=re.search(r"(?m)^HEARTBEAT_TRAIN,tx=30,drive_rx=(\d+)$",log)
+            elapsed=re.search(r"(?m)^OBSERVED_04,elapsed_since_last_tx_us=(\d+)$",log)
+            if (train and int(train[1])>=20 and elapsed and 1900000<=int(elapsed[1])<=3000000
+                and has("D04L WATCHDOG_CANDIDATE:") and has("D04L CHARACTERIZATION COMPLETE;")
+                and re.search(r"(?m)^SILENCE_OBSERVATION,drive_rx=\d+,observed_04=1$",log)):
+                return "PASS","Bounded heartbeat train and watchdog-associated 04 observed; physical stop not qualified"
+            return "FAIL","Expected watchdog observation incomplete"
+        if cid=="D04M":
+            if all(has(marker) for marker in ("ALARM_SNAPSHOT,alarm=0x0020,status=0x0414,control=0x0002,requested_mode=7","D04M POST_READ_STATE,04_OBSERVED","D04M CHARACTERIZATION COMPLETE.")):
+                return "PASS","Original stable 04/0020 alarm readback"
+            return "FAIL","Original 04/0020 alarm baseline not verified"
+        train=re.search(r"(?m)^HEARTBEAT_TRAIN,tx=30,drive_rx=(\d+),mean_us=(\d+),min_us=(\d+),max_us=(\d+)$",log)
+        if (train and int(train[1])>=20 and 75000<=int(train[3])<=int(train[2])<=int(train[4])<=125000
+            and has("RECOVERY_SNAPSHOT,preop_seen=1,alarm=0x0000")
+            and has("D05_PLANNING_SNAPSHOT,")
+            and re.search(r"(?m)^AFTER_SILENCE,drive_rx=\d+,relatched=1,alarm=0x0020$",log)
+            and has("D04N RECOVERY_OBSERVATION,ALARM_CLEARED_AND_PREOP_OBSERVED")
+            and has("D04N WATCHDOG_RETURN,OBSERVED")):
+            return "PASS","Inhibited heartbeat recovery and watchdog return; no restart authorization"
+        return "FAIL","Original D04N recovery/return evidence incomplete"
     if case["id"]=="2B-entry":
         return ("PASS","Cold J2 entry register baseline; independent inhibition required") if entry_2b_expected(lines) else ("FAIL","Cold baseline not established; no configuration writes or NMT permitted")
     if case["id"] in CHAIN_2B[1:]:
@@ -100,6 +126,11 @@ def assess(case, lines):
     if image == "D03":
         if not re.search(r"(?m)^D03 ACQUISITION: PASS\s*$",log):
             return "FAIL","Original D03 acquisition failed or stopped"
+        if case["id"]=="D03-recover":
+            if ("D03_RECOVER_END,COMPLETE_READ_ONLY,valid=8,expected_timeout_errors=1" not in lines
+                or not re.search(r"(?m)^SUMMARY,valid=8,optional_unsupported=0,errors=1,tpdo_seen=0,",log)
+                or any(int(a)!=9 or int(b)!=9 for a,b,*_ in diag)):
+                return "FAIL","Original timeout isolation/recovery count mismatch"
         if "D03 DEFAULT MAP CHECK: MISMATCH" in log:
             return "REVIEW","Acquisition passed; mapping discrepancy requires comparison"
         if any("optional_unsupported=" in l and not "optional_unsupported=0," in l for l in lines):
@@ -129,20 +160,27 @@ def known_od_timeout(case, lines, joint, node):
     and same-driver passive quarantine before another independent probe."""
     if (joint,node)!=(2,2):
         return False
-    expected={"D03-s":("2620",30,29),"D03-mode":("6061",3,2),
-              "D03-limit":("2620",3,2)}.get(case["id"])
+    expected={"D03-s":("2620",0,30,29),"D03-mode":("6061",0,3,2),
+              "D03-limit":("2620",0,3,2),"D03-abort":("1018",5,4,3),"D03-modes":("6502",0,4,3)}.get(case["id"])
     if expected is None or assess(case,lines)!=("FAIL","Original D03 acquisition failed or stopped"):
         return False
-    idx,seq,good=expected
+    idx,sub,seq,good=expected
     rows=[l.split(",") for l in lines if l.startswith("OBJECT,") and not l.startswith("OBJECT,seq,")]
     if len(rows)!=seq or any(len(row)<7 for row in rows):
         return False
     if any(row[1]!=str(i+1) or row[2]!="2" or row[6]!="OK" for i,row in enumerate(rows[:-1])):
         return False
     last=rows[-1]
-    if last[1]!=str(seq) or last[2]!="2" or last[3].upper()!="0X"+idx or last[4]!="0" or last[6]!="TIMEOUT":
+    if last[1]!=str(seq) or last[2]!="2" or last[3].upper()!="0X"+idx or last[4]!=str(sub) or last[6]!="TIMEOUT":
         return False
     log="\n".join(lines)
+    if case["id"] in ("D03-abort","D03-modes"):
+        expected_rows=[("6041","0414"),("260E","0000"),("1018","0331") if case["id"]=="D03-abort" else ("6060","0007")]
+        if any(len(row)<10 or row[3].upper()!="0X"+obj or row[4]!=("1" if obj=="1018" else "0")
+               or row[9].upper()!="0X"+val.zfill(8) for row,(obj,val) in zip(rows,expected_rows)):
+            return False
+        if not re.search(r"(?m)^NMT_OBSERVED,hb_count=[1-9]\d*,last_state=0x7F$",log) or not re.search(r"(?m)^SUMMARY,valid=3,optional_unsupported=0,errors=1,tpdo_seen=0,",log):
+            return False
     if not re.search(r"(?m)^SUMMARY,valid="+str(good)+r",optional_unsupported=0,errors=1,",log):
         return False
     marker=f"REG_OD_TIMEOUT_QUARANTINE,index={idx},seq={seq},good={good},result=PASS_RECEIVE_ONLY"
@@ -358,7 +396,7 @@ class Bench:
                     once("node",args.node)
                 if l.startswith(f"Node {args.node}. Enter r for production PDO4"):
                     once("selector",case["selector"])
-            elif case["id"] in (CONFIRM_2A | CONFIRM_2B) and ("Type r then Enter to confirm." in l or "Type r then Enter only when prerequisites are verified." in l):
+            elif case["id"] in (CONFIRM_2A | CONFIRM_2B) and ("Type r then Enter to confirm." in l or "Type r then Enter only" in l):
                 answer=input(f"{case['id']}: verify independent inhibition, unchanged motor power and original prerequisites. Enter r to authorize this test: ").strip()
                 once("run","r" if answer=="r" else "x")
                 end=time.monotonic()+180
@@ -378,7 +416,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
-    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config"),help="J2 reviewed state-dependent regression phase")
+    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
     p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
     p.add_argument("--joint",type=int,choices=range(1,7))
@@ -404,7 +442,8 @@ def main():
     chain2a=args.batch==2 and args.phase=="2A"
     observe2a=args.batch==2 and args.phase=="2A-observe"
     recover2a=args.batch==2 and args.phase=="2A-recover"
-    chain2b=args.batch==2 and args.phase=="2B-config"
+    chain2b=args.batch==2 and args.phase in ("2B-config","2B-full")
+    full2b=chain2b and args.phase=="2B-full"
     phase2a=chain2a or observe2a or recover2a
     stateful=phase2a or chain2b
     stop_evidence=None
@@ -472,7 +511,7 @@ def main():
     elif chain2b:
         if model.upper()!="M8025B":
             p.error("2B candidate requires confirmed M8025B nameplate")
-        print("2B-config: cold entry discovery, original D04I PRE-OP/OD probes, D04J requested mode7, D04K configuration readback. No enable, target, SYNC or NMT Start.")
+        print("2B: cold entry, original mode/configuration tests"+(", OD diagnostics and inhibited watchdog recovery/withdrawal" if full2b else "")+". No enable, target, SYNC or NMT Start.")
     elif recover2a:
         if model.upper()!="M8025B":
             p.error("2A recovery requires confirmed M8025B nameplate")
@@ -524,7 +563,7 @@ def main():
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2B if chain2b else CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if stateful else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in ((CHAIN_2B_FULL if full2b else CHAIN_2B) if chain2b else CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if stateful else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
@@ -565,7 +604,7 @@ def main():
             bench.wait_ready()
             need_restart=False
             for c in active:
-                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A) and not (chain2b and c["id"] in CHAIN_2B):
+                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A) and not (chain2b and c["id"] in CHAIN_2B_FULL):
                     results[c["id"]]=("BLOCKED",c["reason"] or "Manual evidence required; not automated")
                     save()
                     continue
@@ -583,6 +622,8 @@ def main():
                 lines=bench.run(c,args)
                 (folder/(current+".log")).write_text("\n".join(lines)+"\n",encoding="utf-8")
                 status,reason=assess(c,lines)
+                if full2b and current in ("D03-abort","D03-modes") and known_od_timeout(c,lines,args.joint,args.node):
+                    status,reason="VENDOR_SPECIFIC","Original OD criterion FAIL; exact PRE-OP J2 timeout reproduced after clean receive-only quarantine"
                 results[current]=(status,reason)
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
