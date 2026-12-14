@@ -95,6 +95,12 @@ static unsigned seq, good, unsupported, errors, pdo_seen, other;
 static bool discrepancy;
 static int64_t response_timeout_us=RESPONSE_US;
 static bool last_sdo_timeout;
+#ifdef MOTOR_REGRESSION_READONLY
+/* Warm Batch 1 acquisition is not drive readiness. Only the explicitly
+ * observed disabled watchdog profile can admit a nonzero alarm. */
+static bool reg_warm,reg_status_seen,reg_alarm_seen;
+static uint32_t reg_status,reg_alarm;
+#endif
 
 static void hex_bytes(const CanFrame *f) {
     for (unsigned i=0; i<f->dlc && i<8; ++i) printf("%02X", (unsigned)f->data[i]);
@@ -137,7 +143,11 @@ static bool reg_timeout_quarantine(CanBackend *b)
 {
     const uint8_t state=hb_last;
     unsigned seen=0;
-    if(!hb_count||(state!=0x05U&&state!=0x7FU))return false;
+    bool permitted=state==0x05U||state==0x7FU;
+#ifdef MOTOR_REGRESSION_READONLY
+    permitted=permitted||(reg_warm&&reg_alarm_seen&&reg_alarm==0x20U&&state==0x04U);
+#endif
+    if(!hb_count||!permitted)return false;
     const int64_t end=esp_timer_get_time()+2500000LL;
     while(esp_timer_get_time()<end){
         CanFrame f={0};
@@ -151,6 +161,12 @@ static bool reg_timeout_quarantine(CanBackend *b)
             }
             ++seen;
         }
+#ifdef MOTOR_REGRESSION_READONLY
+        if(state==0x04U&&f.id!=0x700U+node&&f.id!=0x180U+node&&
+           f.id!=0x280U+node&&f.id!=0x380U+node&&f.id!=0x480U+node){
+            trace("REG_UNEXPECTED_STOPPED_RX",&f,esp_timer_get_time());return false;
+        }
+#endif
         if(state==0x7FU && f.id!=0x700U+node){
             trace("REG_UNEXPECTED_PREOP_RX",&f,esp_timer_get_time());return false;
         }
@@ -199,6 +215,22 @@ static Result read_object(CanBackend *b, Object o, uint32_t *value) {
         }
         if(p.type!=CANOPEN_SDO_RESPONSE_READ||(o.width && p.data_size!=o.width)) {result="UNEXPECTED_TYPE_OR_WIDTH";break;}
         if(o.index==0x6041 && (p.value & 8U)) {result="DRIVE_ALARM";break;}
+#ifdef MOTOR_REGRESSION_READONLY
+        if(reg_warm&&o.index==0x6041){
+            if(reg_status_seen&&reg_status!=p.value){result="REG_STATUS_CHANGED";break;}
+            reg_status=p.value;reg_status_seen=true;
+        }
+        if(reg_warm&&o.index==0x260E){
+            if(reg_alarm_seen&&reg_alarm!=p.value){result="REG_ALARM_CHANGED";break;}
+            if(p.value!=0U&&!(p.value==0x20U&&reg_status_seen&&
+               (reg_status==0x0414U||reg_status==0x0434U))){
+                result="ALARM_CODE_NONZERO";break;
+            }
+            reg_alarm=p.value;reg_alarm_seen=true;
+            if(reg_alarm==0x20U)
+                printf("REG_D03_WATCHDOG,READ_ONLY,sw=%04" PRIX32 ",alarm=%04" PRIX32 "\n",reg_status,reg_alarm);
+        }else
+#endif
         if(o.index==0x260E && p.value!=0) {result="ALARM_CODE_NONZERO";break;}
         *value=p.value; result="OK"; out=OK; break;
     }
@@ -273,6 +305,18 @@ void app_main(void) {
     printf("Node %u. Enter r for production PDO4, a for all PDO mappings, s for configuration snapshot, v for supplemental OD sweep, cold for startup readback, p for D05 preflight.\n",(unsigned)node);
     printf("Or select one supplemental read: 1=606C, 2=6078, 3=6079, 4=2612, 5=2613, 6=607A, 7=60FF, 8=1803:03, 9=1803:05, mode=6061, limit=2620, extra=remaining manual OD reads, abort=one read-only invalid identity subindex probe, modes=read supported drive modes 6502, recover=read-only post-timeout transaction recovery.\n");
     if(!read_line(input,sizeof input)) {printf("D03 BLOCKED\n");return;}
+#ifdef MOTOR_REGRESSION_READONLY
+    if(!strncmp(input,"warm-",5)){
+        memmove(input,input+5,strlen(input+5)+1);
+        /* Only the Batch 1 read-only selectors; never relax the Batch 2
+         * recovery/abort/mode qualification or the cold baseline. */
+        if(!strcmp(input,"cold")||!strcmp(input,"abort")||
+           !strcmp(input,"modes")||!strcmp(input,"recover")){
+            printf("D03 BLOCKED: invalid warm selector\n");return;
+        }
+        reg_warm=true;
+    }
+#endif
     const bool mode_probe=!strcmp(input,"mode");
     const bool limit_probe=!strcmp(input,"limit");
     const bool single = (input[0]>='1' && input[0]<='9' && input[1]=='\0') || mode_probe || limit_probe;
