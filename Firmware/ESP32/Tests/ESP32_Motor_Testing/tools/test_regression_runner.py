@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, entry_2a_expected, fast_heartbeat_expected
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -90,6 +90,62 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(assess(case("D05-d"),CLEAN+rows+[summary.replace("valid=23","valid=22")])[0],"FAIL")
         self.assertEqual(assess(case("D05-d"),CLEAN+rows+[summary,"TEC: 1"])[0],"FAIL")
         self.assertLess([c["id"] for c in CASES].index("D05-d"),[c["id"] for c in CASES].index("D04"))
+    def test_2a_entry_guard(self):
+        od=[(0x2615,0,2,2),(0x6040,0,2,2),(0x6041,0,2,0x0414),(0x260E,0,2,0),
+            (0x6060,0,1,1),(0x1017,0,2,1000),(0x1016,0,1,1),(0x1016,1,4,0x007F07D0),
+            (0x6064,0,4,181947482),(0x607A,0,4,0),(0x606C,0,2,0),(0x6078,0,2,8),
+            (0x6079,0,2,11233),(0x6081,0,4,1500),(0x6083,0,4,100),(0x60FF,0,4,0),
+            (0x260A,0,2,32768),(0x260B,0,2,8192),(0x261C,0,2,0),
+            (0x1403,1,4,0x502),(0x1403,2,1,255),(0x1803,1,4,0x482),(0x1803,2,1,255)]
+        rows=[f"DISCOVERY,2,0x{i:04X},{s},{w},0x{v:08X}" for i,s,w,v in od]
+        summary="D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state=05,valid=23,total=23,reason=NONE"
+        self.assertTrue(entry_2a_expected(rows+[summary]))
+        self.assertEqual(assess(case("2A-entry"),CLEAN+rows+[summary])[0],"PASS")
+        for index,new in ((1,15),(2,0x0437),(3,32),(4,7),(5,100),(10,2),(12,9000)):
+            altered=rows.copy()
+            altered[index]=altered[index].rsplit(",",1)[0]+f",0x{new:08X}"
+            self.assertFalse(entry_2a_expected(altered+[summary]))
+        self.assertFalse(entry_2a_expected(rows+[summary.replace("state=05","state=7F")]))
+        self.assertFalse(entry_2a_expected(rows[:-1]+[summary]))
+        self.assertFalse(entry_2a_expected(rows[:1]*23+[summary]))
+    def test_2a_chain_exact_order(self):
+        self.assertEqual(CHAIN_2A,("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H"))
+        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A)
+    def test_2a_fast_review(self):
+        lines=["PRODUCER_MS,100","MONITOR_START,heartbeat_ms=300,feedback_ms=3000,duration_s=10",
+            "SUMMARY,hb=100,intervals=99,fb=0,malformed=0,hb_loss=0,hb_return=0,fb_loss=1,fb_return=0,latch=0x02",
+            "HB_INTERVAL_US,min=100000,mean=100000,max=100000"]+[f"HEARTBEAT,{i},{i*100000},0x05" for i in range(1,101)]
+        self.assertTrue(fast_heartbeat_expected(lines))
+        for old,new in (("latch=0x02","latch=0x03"),("hb_loss=0","hb_loss=1"),("max=100000","max=300000"),("0x05","0x04"),("PRODUCER_MS,100","PRODUCER_MS,1000")):
+            self.assertFalse(fast_heartbeat_expected([l.replace(old,new) for l in lines]))
+        self.assertFalse(fast_heartbeat_expected(lines[:-1]))
+    def test_2a_original_completion_markers(self):
+        b=["WRITE_ACK,PASS","AFTER,1","D04B CONFIGURATION ACK/READBACK: PASS;"]
+        self.assertEqual(assess(case("D04B"),CLEAN+b)[0],"PASS")
+        self.assertEqual(assess(case("D04B"),CLEAN+b[:-1])[0],"FAIL")
+        h=["CYCLE,1,PASS","CYCLE,2,PASS","CYCLE,3,PASS","D04H REPEATABILITY: PASS"]+["STOP_SILENCE,PASS","STOP_SDO_NO_RESPONSE,PASS"]*3
+        self.assertEqual(assess(case("D04H"),CLEAN+h)[0],"PASS")
+        self.assertEqual(assess(case("D04H"),CLEAN+h[:-1])[0],"FAIL")
+        self.assertEqual(assess(case("D04H"),CLEAN+h+["TEC: 1"])[0],"FAIL")
+    def test_2a_post_stop_evidence(self):
+        e=["SUMMARY,total=0,hb=0,pdo=0,other=0,invalid=0,errors=0","D04E: NO FRAMES OBSERVED."]
+        self.assertEqual(assess(case("D04E"),CLEAN[:-1]+[CLEAN[-1].replace("222","0")]+e)[0],"PASS")
+        self.assertEqual(assess(case("D04E"),CLEAN+e)[0],"FAIL")
+        f=["D04F RESULT: NO_SDO_RESPONSE;"]
+        counters=CLEAN[:-1]+[CLEAN[-1].replace("222","1")]
+        self.assertEqual(assess(case("D04F"),counters+f)[0],"PASS")
+        self.assertEqual(assess(case("D04F"),counters+f+["FRAME,123,RX_OBSERVED,0x582,8,0000000000000000"])[0],"FAIL")
+    def test_2a_restart_reason(self):
+        ready="REG_READY,version=2a,joint=2,node=2"
+        for bad in ("rst:0x1 (POWERON_RESET)",ready):
+            b=self.mock(["REG_RESTART",bad,ready])
+            b.ready=ready
+            with self.assertRaises(RuntimeError):
+                b.restart()
+        b=self.mock(["REG_RESTART","rst:0xc (SW_CPU_RESET)",ready])
+        b.ready=ready
+        b.restart()
+        self.assertEqual(b.sent,["NEXT"])
     def mock(self, lines):
         b=Bench.__new__(Bench)
         b.ready="REG_READY,version=1,joint=3,node=9"
