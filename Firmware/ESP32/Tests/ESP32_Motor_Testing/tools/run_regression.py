@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = Path(__file__).with_name("regression_inventory.json")
 CASES = json.loads(INVENTORY.read_text(encoding="utf-8"))["cases"]
 CHAIN_2A = ("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H")
+OBSERVE_2A = ("D04E","D04F")
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 
 def assess(case, lines):
@@ -325,7 +326,7 @@ def main():
     if args.batch==1 and args.phase:
         p.error("--phase 2A belongs to Batch 2")
     if phase2a and (args.start or args.only or args.continue_known_od_timeouts):
-        p.error("2A must run in the original complete chain; no stateful resume or known OD timeout exception")
+        p.error("2A phases have fixed ordered cases; no arbitrary resume or known OD timeout exception")
     if args.joint is None:
         p.error("--joint is required")
     if args.node is None:
@@ -410,7 +411,7 @@ def main():
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else ("D04E","D04F"))] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else OBSERVE_2A)] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
