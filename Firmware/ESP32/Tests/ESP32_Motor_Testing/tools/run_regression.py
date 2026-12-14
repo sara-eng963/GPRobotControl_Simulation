@@ -28,6 +28,8 @@ TAIL_2B = ("D03-abort","D03-modes","D03-recover","D04L","D04M","D04N")
 CHAIN_2B_FULL = CHAIN_2B + TAIL_2B
 CONFIRM_2B = frozenset(CHAIN_2B[1:] + ("D04L","D04M","D04N"))
 CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
+CHAIN_2C = ("2C-entry","D05-p","D05-r")
+CONFIRM_2C = frozenset(CHAIN_2C[1:])
 
 def assess(case, lines):
     """Scope-specific outcome. Never translate acquisition into calibration,
@@ -47,6 +49,30 @@ def assess(case, lines):
     if not diag or any(int(a)!=int(b) or failure!='NONE' or any(int(v)!=0 for v in (d,e,f)) for a,b,failure,d,e,f in diag):
         return "FAIL", "Missing/unclean transport diagnostics"
     image = case["image"]
+    if case["id"]=="2C-entry":
+        return ("PASS","Cold J2 mode1 entry baseline") if entry_2b_expected(lines) else ("FAIL","Cold mode1 entry not established")
+    if case["id"] in CONFIRM_2C:
+        if "D05_STARTUP,PASS" not in lines or has("D05_REG_CANCELLED"):
+            return "FAIL","Original D05 startup/confirmation incomplete"
+        rows=re.findall(r"(?m)^PROFILE,([A-Z_]+),\d+,(\d+),(\d+),(\d+),([0-9A-Fa-f]{4}),([0-9A-Fa-f]{4}),([0-9A-Fa-f]{4}),[0-9A-Fa-f]{8}$",log)
+        if any((int(accel),int(vel),cw.upper(),sw.upper())!=(100,0,"0002","0414") for phase,speed,accel,vel,cw,sw,alarm in rows):
+            return "FAIL","D05 sampled baseline mismatch"
+        if case["id"]=="D05-p":
+            expected=["COLD_HEALTHY_BASELINE"]+["COLD_HEALTHY_PROFILE"]*5+["ALARM_RETURN","ALARM_BASELINE"]+["ALARM_PROFILE"]*5+["RECOVERED_BEFORE_WRITE"]+["HEALTHY_PROFILE"]*5+["ALARM_RETURN"]
+            if (not has("D05_PROFILE_END,alarm_write=1,recovery=1,healthy_write=1,alarm_return=1,samples=20,reason=COMPLETE")
+                or [r[0] for r in rows]!=expected):
+                return "FAIL","Original 20-sample cold profile retention incomplete"
+            for phase,speed,accel,vel,cw,sw,alarm in rows:
+                expected_alarm=0x20 if phase.startswith("ALARM") else 0
+                expected_speed=10 if phase in ("COLD_HEALTHY_PROFILE","ALARM_PROFILE","HEALTHY_PROFILE") else 0
+                if int(alarm,16)!=expected_alarm or (phase!="COLD_HEALTHY_BASELINE" and int(speed)!=expected_speed):
+                    return "FAIL","Profile retention/recovery differs from reviewed J2 behavior"
+            return "PASS","20 original profile samples; observed retention and watchdog-associated speed reset reproduced"
+        if (not re.search(r"(?m)^D05_RECOVERY_READINESS,PASS_REGISTER_ONLY,alarm_return=1,target_raw=[0-9A-Fa-f]{8},actual_raw=[0-9A-Fa-f]{8},velocity_raw=(?:0000|0001|FFFF),reason=NONE$",log)
+            or not has("D05_PROFILE_END,alarm_write=0,recovery=0,healthy_write=0,alarm_return=1,samples=1,reason=COMPLETE")
+            or len(rows)!=1 or rows[0][0]!="ALARM_RETURN" or int(rows[0][1])!=0 or int(rows[0][6],16)!=0x20):
+            return "FAIL","Original D05 register readiness or final alarm return incomplete"
+        return "PASS","Register readiness and final watchdog alarm; no target neutrality or enable authorization"
     if case["id"] in ("D04L","D04M","D04N"):
         cid=case["id"]
         if re.search(r"(?m)^(?:D04[L-N] STOPPED|D04[L-N] CANCELLED|CANCELLED|HOST_SCHEDULE_OVERRUN|FRAME,[^\n]*ORPHAN_SDO)",log):
@@ -289,6 +315,20 @@ def reviewed_2b_resume(folder):
             raise ValueError("Prior configuration evidence rejected: "+cid)
     return {"folder":str(folder),"revision":meta["revision"]}
 
+def reviewed_2c_resume(folder):
+    folder=folder.resolve()
+    if folder.parent!=(ROOT/"regression-results").resolve() or not re.fullmatch(r"J2_node2_\d{8}T\d{6}Z",folder.name):
+        raise ValueError("Select the original J2 completed 2B tail evidence")
+    meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
+    if (meta.get("joint"),meta.get("node"),str(meta.get("model","")).upper(),meta.get("batch"),meta.get("phase"))!=(2,2,"M8025B",2,"2B-tail") or meta.get("tracked_changes") or meta.get("power_state")!="warm":
+        raise ValueError("Prior watchdog run provenance mismatch")
+    for cid in TAIL_2B:
+        case=next(c for c in CASES if c["id"]==cid)
+        lines=(folder/(cid+".log")).read_text(encoding="utf-8").splitlines()
+        if assess(case,lines)[0]!="PASS" and not (cid in ("D03-abort","D03-modes") and known_od_timeout(case,lines,2,2)):
+            raise ValueError("Prior watchdog evidence rejected: "+cid)
+    return {"folder":str(folder),"revision":meta["revision"]}
+
 def fast_heartbeat_expected(lines):
     """Only the known J2 idle TPDO4 absence is eligible for an explicit
     local review checkpoint. No automatic advancement from a REVIEW."""
@@ -371,7 +411,7 @@ class Bench:
                 break
             if l.startswith(("REG_READY,","rst:","Guru Meditation","assert failed:","REG_REJECTED")):
                 raise RuntimeError("Uncommanded reset before requested restart")
-        self.wait_ready(require_sw_reset=self.ready.startswith(("REG_READY,version=2a,","REG_READY,version=2b,")))
+        self.wait_ready(require_sw_reset=self.ready.startswith(("REG_READY,version=2a,","REG_READY,version=2b,","REG_READY,version=2c,")))
 
     def run(self, case, args):
         image=case["image"]
@@ -414,7 +454,7 @@ class Bench:
                     once("node",args.node)
                 if l.startswith(f"Node {args.node}. Enter r for production PDO4"):
                     once("selector",case["selector"])
-            elif case["id"] in (CONFIRM_2A | CONFIRM_2B) and ("Type r then Enter to confirm." in l or "Type r then Enter only" in l):
+            elif case["id"] in (CONFIRM_2A | CONFIRM_2B | CONFIRM_2C) and ("Type r then Enter to confirm." in l or "Type r then Enter only" in l):
                 answer=input(f"{case['id']}: verify independent inhibition, unchanged motor power and original prerequisites. Enter r to authorize this test: ").strip()
                 once("run","r" if answer=="r" else "x")
                 end=time.monotonic()+180
@@ -436,8 +476,8 @@ def main():
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
     p.add_argument("--check",action="store_true",help="Run offline runner tests only; no build or serial access")
     p.add_argument("--phase-result",type=Path,help=argparse.SUPPRESS)
-    p.add_argument("--resume-from",type=Path,help="Continue Batch 2 after a reviewed 2B-config run, retaining current motor power")
-    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail"),help="J2 reviewed state-dependent regression phase")
+    p.add_argument("--resume-from",type=Path,help="Continue Batch 2 from a reviewed configuration or watchdog run; follow the required power checkpoint")
+    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail","2C-profile"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
     p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
     p.add_argument("--joint",type=int,choices=range(1,7))
@@ -474,11 +514,11 @@ def main():
         if (args.joint,args.node)!=(2,2):
             p.error("Full Batch 2 is currently limited to reviewed J2/node2")
         from batch_orchestrator import run_batch2
-        return run_batch2(args,ROOT,cases,{"2A":CHAIN_2A,"2B-full":CHAIN_2B_FULL,"2B-tail":TAIL_2B})
+        return run_batch2(args,ROOT,cases,{"2A":CHAIN_2A,"2B-full":CHAIN_2B_FULL,"2B-tail":TAIL_2B,"2C-profile":CHAIN_2C})
     if args.phase_result is not None:
         args.phase_result=args.phase_result.resolve()
         evidence_root=(ROOT/"regression-results").resolve()
-        if (args.batch!=2 or args.phase not in ("2A","2B-full","2B-tail") or args.phase_result.exists()
+        if (args.batch!=2 or args.phase not in ("2A","2B-full","2B-tail","2C-profile") or args.phase_result.exists()
             or args.phase_result.parent.parent!=evidence_root or not args.phase_result.parent.name.startswith("campaign_J2_batch2_")
             or args.phase_result.name!=args.phase+".json"):
             p.error("Invalid internal phase result path")
@@ -488,8 +528,14 @@ def main():
     chain2b=args.batch==2 and args.phase in ("2B-config","2B-full","2B-tail")
     tail2b=chain2b and args.phase=="2B-tail"
     full2b=chain2b and args.phase in ("2B-full","2B-tail")
+    chain2c=args.batch==2 and args.phase=="2C-profile"
     resume_evidence=None
-    if tail2b:
+    if chain2c and args.resume_from is not None:
+        try:
+            resume_evidence=reviewed_2c_resume(args.resume_from)
+        except (OSError,ValueError,KeyError) as exc:
+            p.error("Prior watchdog evidence rejected: "+str(exc))
+    elif tail2b:
         if args.resume_from is None or args.power_state!="warm":
             p.error("2B-tail requires original configuration evidence and unchanged warm motor power")
         try:
@@ -499,7 +545,7 @@ def main():
     elif args.resume_from is not None:
         p.error("--resume-from is for Batch 2 continuation only")
     phase2a=chain2a or observe2a or recover2a
-    stateful=phase2a or chain2b
+    stateful=phase2a or chain2b or chain2c
     stop_evidence=None
     if recover2a:
         if args.stop_command_evidence is None or args.stop_observation_evidence is None:
@@ -531,6 +577,8 @@ def main():
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
     if chain2b and not tail2b and args.power_state!="cold":
         p.error("2B requires actual operator-confirmed motor cold start")
+    if chain2c and args.power_state!="cold":
+        p.error("2C profile tests require actual cold mode1 entry after watchdog phase")
     selected=args.only or args.start
     if selected is not None and selected not in [c["id"] for c in cases if c["mode"]=="AUTO"]:
         p.error("--start/--only must identify an automated Batch 1 case")
@@ -562,6 +610,10 @@ def main():
             p.error("2A candidate requires confirmed M8025B nameplate")
         print("Batch 2A: original configuration writes and NMT PRE-OP/STOP only. No enable, target, SYNC, NMT Start, reset or save.")
         print("Entry: known healthy disabled operational mode1, original 1000ms producer; preserve motor power throughout D04B-H. Verify current baseline and independent inhibition locally.")
+    elif chain2c:
+        if model.upper()!="M8025B":
+            p.error("2C profile candidate requires confirmed M8025B nameplate")
+        print("2C: cold discovery, original D05 profile retention and register readiness; no enable, target, SYNC or motion.")
     elif chain2b:
         if model.upper()!="M8025B":
             p.error("2B candidate requires confirmed M8025B nameplate")
@@ -599,6 +651,9 @@ def main():
     if chain2b and input(("Confirm same motor, unchanged power/state since D04K, no intervening commands and continuous independent torque inhibition. " if tail2b else "Confirm reviewed cold configuration chain and continuous independent torque inhibition. Keep motor power unchanged after cold entry. ")+"Type CHAIN2B: ").strip()!="CHAIN2B":
         print("Cancelled; no hardware access.")
         return 2
+    if chain2c and input("Confirm cold mode1 entry and continuous independent physical inhibition. Retain motor power through p/r. Type CHAIN2C: ").strip()!="CHAIN2C":
+        print("Cancelled; no hardware access.")
+        return 2
     checkout_key=hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:10]
     build_dir=(args.build_dir or (Path(tempfile.gettempdir())/("gp-dreg-"+checkout_key))).resolve()
     if build_dir==ROOT or build_dir in ROOT.parents:
@@ -610,14 +665,14 @@ def main():
     folder.mkdir(parents=True,exist_ok=False)
     sha=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,text=True).strip()
-    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"resume_evidence":resume_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a or chain2b else "operator-confirmed read-only bench"}
+    metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"resume_evidence":resume_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a or chain2b or chain2c else "operator-confirmed read-only bench"}
     (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     results={c["id"]:("NOT RUN","Not reached") for c in cases}
     start_index=next((i for i,c in enumerate(cases) if c["id"]==args.start),0)
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in ((TAIL_2B if tail2b else CHAIN_2B_FULL if full2b else CHAIN_2B) if chain2b else CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if stateful else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2C if chain2c else (TAIL_2B if tail2b else CHAIN_2B_FULL if full2b else CHAIN_2B) if chain2b else CHAIN_2A if chain2a else RECOVER_2A if recover2a else OBSERVE_2A)] if stateful else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
@@ -642,7 +697,7 @@ def main():
     except ImportError:
         print("PySerial unavailable; activate the ESP-IDF Python environment.")
         return 2
-    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2B" if chain2b else "-DTEST=DREG2A" if phase2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
+    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2C" if chain2c else "-DTEST=DREG2B" if chain2b else "-DTEST=DREG2A" if phase2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
     print("Building/flashing once:",subprocess.list2cmdline(cmd))
     try:
         subprocess.run(cmd,cwd=ROOT,check=True)
@@ -655,7 +710,7 @@ def main():
     loop_complete=False
     try:
         with (folder/"session.log").open("w",encoding="utf-8",buffering=1) as session:
-            bench=Bench(args.port,session,args.joint,args.node,version="2b" if chain2b else "2a" if phase2a else "1")
+            bench=Bench(args.port,session,args.joint,args.node,version="2c" if chain2c else "2b" if chain2b else "2a" if phase2a else "1")
             bench.wait_ready()
             need_restart=False
             if tail2b:
@@ -666,7 +721,7 @@ def main():
                     raise RuntimeError("Warm configuration does not match original J2 mode7 baseline; no OD/watchdog continuation")
                 need_restart=True
             for c in active:
-                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A) and not (chain2b and c["id"] in CHAIN_2B_FULL):
+                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A) and not (chain2b and c["id"] in CHAIN_2B_FULL) and not (chain2c and c["id"] in CHAIN_2C):
                     results[c["id"]]=("BLOCKED",c["reason"] or "Manual evidence required; not automated")
                     save()
                     continue
