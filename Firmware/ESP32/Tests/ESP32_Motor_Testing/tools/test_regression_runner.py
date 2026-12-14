@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, CHAIN_2B, CHAIN_2B_FULL, CHAIN_2C, TAIL_2B, entry_2b_expected, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, CHAIN_2B, CHAIN_2B_FULL, CHAIN_2C, CHAIN_2T, TAIL_2B, entry_2b_expected, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
 
 from batch_orchestrator import eligible_for_next
 
@@ -176,6 +176,20 @@ class RegressionTests(unittest.TestCase):
             "D05_PROFILE_END,alarm_write=0,recovery=0,healthy_write=0,alarm_return=1,samples=1,reason=COMPLETE",rows[-1]]+suffix
         self.assertEqual(assess(case("D05-r"),r)[0],"PASS")
         self.assertEqual(assess(case("D05-r"),r[:-1])[0],"FAIL")
+    def test_d05_control_original_sequence(self):
+        self.assertEqual(CHAIN_2T,("D05-t",))
+        rows=[f"CONTROL,{word:04X},{word:04X},{sw:04X},0000,087A1E40,087A1E40,0000,0000,1"
+              for word,sw in ((0,0x0414),(6,0x0434),(7,0x0437),(15,0x0437),(2,0x0434),(0,0x0434))]
+        lines=["CAN_STATUS_BEFORE_TRACE_DUMP"]+CLEAN+["BUFFERED_TRACE,count=837,overflow=0",
+            "FRAME,999,TERMINAL_HEARTBEAT,0x702,1,04","D05_STARTUP,PASS"]+rows+[
+            "D05_CONTROL_END,COMPLETE_REGISTER_ONLY,steps=6,cache_ack=1,cache_raw=087A1E40,alarm_return=1,reason=NONE",
+            "PROFILE,ALARM_RETURN,123,0,100,0,0000,0434,0020,087A1E40",
+            "D05_PROFILE_END,alarm_write=0,recovery=0,healthy_write=0,alarm_return=1,samples=1,reason=COMPLETE",
+            "D05_TERMINAL_RX,result=PASS,heartbeats=1","CAN_STATUS_AFTER_TRACE_DUMP"]+CLEAN
+        self.assertEqual(assess(case("D05-t"),lines)[0],"PASS")
+        self.assertEqual(assess(case("D05-t"),[l for l in lines if l!=rows[3]])[0],"FAIL")
+        self.assertEqual(assess(case("D05-t"),[l.replace("0007,0007,0437","0007,0007,0414") for l in lines])[0],"FAIL")
+        self.assertEqual(assess(case("D05-t"),lines+["RX drops: 1"])[0],"FAIL")
     def test_batch_phase_contract(self):
         self.assertEqual(TAIL_2B,("D03-abort","D03-modes","D03-recover","D04L","D04M","D04N"))
         rows={cid:{"status":"PASS"} for cid in CHAIN_2A}
@@ -209,7 +223,7 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(assess(case("D04N"),CLEAN+n+["TEC: 1"])[0],"FAIL")
     def test_2a_chain_exact_order(self):
         self.assertEqual(CHAIN_2A,("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H"))
-        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A+CHAIN_2B_FULL+CHAIN_2C)
+        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A+CHAIN_2B_FULL+CHAIN_2C+CHAIN_2T)
     def test_2a_fast_review(self):
         lines=["PRODUCER_MS,100","MONITOR_START,heartbeat_ms=300,feedback_ms=3000,duration_s=10",
             "SUMMARY,hb=100,intervals=99,fb=0,malformed=0,hb_loss=0,hb_return=0,fb_loss=1,fb_return=0,latch=0x02",
