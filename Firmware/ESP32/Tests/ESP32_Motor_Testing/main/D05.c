@@ -1053,7 +1053,7 @@ done:
         printf("CAN_STATUS_BEFORE_TRACE_DUMP\n");
         can_twai_print_status();
     }
-    const bool terminal_check=(choice=='p'||choice=='r')&&startup_ok&&alarm_return&&
+    const bool terminal_check=(choice=='p'||choice=='r'||(choice=='t'&&control_ok))&&startup_ok&&alarm_return&&
         !prep_failure&&!prep_log_overflow&&can_backend_valid(&prep_bus);
     unsigned terminal_heartbeats=0;
     bool terminal_ok=terminal_check;
@@ -1074,6 +1074,7 @@ done:
             ControlObservation *o=&control_obs[i];
             printf("CONTROL,%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%08" PRIX32 ",%08" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%u\n",
                 o->command,o->cw,o->sw,o->alarm,o->position,o->target,o->velocity,o->current,(unsigned)o->complete);
+            if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
         }
         printf("D05_CONTROL_END,%s,steps=%u,cache_ack=%u,cache_raw=%08" PRIX32 ",alarm_return=%u,reason=%s\n",
             control_ok&&alarm_return?"COMPLETE_REGISTER_ONLY":"STOPPED",control_n,(unsigned)cache_ok,staged_cache,(unsigned)alarm_return,
@@ -1099,7 +1100,7 @@ done:
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
     if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
-    if(choice=='p'||choice=='r'){
+    if(choice=='p'||choice=='r'||choice=='t'){
         printf("D05_TERMINAL_RX,result=%s,heartbeats=%u\n",
             terminal_ok?"PASS":terminal_check?"FAIL":"NOT_RUN",terminal_heartbeats);
     }
@@ -1126,4 +1127,23 @@ static void reg_d05_pr(int choice){
 }
 void reg_d05_profile(void){reg_d05_pr('p');}
 void reg_d05_readiness(void){reg_d05_pr('r');}
+/* Deliberate logical enable characterization. Physical inhibition is
+ * external, must remain effective with power applied, and cannot be
+ * established by a CAN status or by a software stop. Separate local consent. */
+void reg_d05_control(void){
+    printf("D05-t: original six-step controlword/cache test; 0007/000F can logically enable torque. No NMT START, setpoint trigger or SYNC. Emergency cutoff alone is NOT continuous torque inhibition. Run only with independently verified continuous physical torque inhibition across every transition, rated supply, secured unloaded fixture and independent stop. Type T then Enter only to authorize this test.\n");
+    fflush(stdout);
+    int first=0;unsigned count=0;
+    for(;;){
+        int ch=getchar();
+        if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(count)break;continue;}
+        if(!count)first=ch;
+        if(count<2U)++count;
+    }
+    if(TEST_JOINT!=2U||NODE!=2U||count!=1U||first!='T'){
+        printf("D05_REG_CANCELLED\n");return;
+    }
+    run_selected('t');
+}
 #endif
