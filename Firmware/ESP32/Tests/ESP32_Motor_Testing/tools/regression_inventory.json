@@ -21,6 +21,15 @@
     },
     {
       "batch": 1,
+      "id": "D05-d",
+      "image": "D05D",
+      "selector": "d",
+      "mode": "AUTO",
+      "scope": "Original 23-register read-only D05 discovery",
+      "reason": "Before terminal D04 observation; original strict receive and read guards retained"
+    },
+    {
+      "batch": 1,
       "id": "D02",
       "image": "D02",
       "selector": "r,c",
@@ -192,15 +201,6 @@
     },
     {
       "batch": 1,
-      "id": "D05-d",
-      "image": "D05D",
-      "selector": "d",
-      "mode": "AUTO",
-      "scope": "Original 23-register read-only D05 discovery",
-      "reason": "Before terminal D04 observation; original strict receive and read guards retained"
-    },
-    {
-      "batch": 1,
       "id": "D04",
       "image": "D04",
       "selector": "r",
@@ -215,7 +215,8 @@
       "selector": "",
       "mode": "MANUAL",
       "scope": "Original UI/nameplate/supply/node/firmware/identity/map/heartbeat/electronic gear/acceleration/current/limits checks and recorded physical observations",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "EXTERNAL_VENDOR"
     },
     {
       "batch": 2,
@@ -697,7 +698,8 @@
       "selector": "",
       "mode": "MANUAL",
       "scope": "Node/consumer/acceleration persistence, RPDO4/producer cold-start volatility; explicit save and power-cycle evidence",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "EXTERNAL_VENDOR"
     },
     {
       "batch": 3,
@@ -706,7 +708,7 @@
       "selector": "R",
       "mode": "CAMPAIGN",
       "scope": "Mode1 alarm-state entry and snapshot",
-      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
     },
     {
       "batch": 3,
@@ -715,7 +717,7 @@
       "selector": "R",
       "mode": "CAMPAIGN",
       "scope": "5000 paired 2ms feedback cycles in guarded bursts",
-      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
     },
     {
       "batch": 3,
@@ -724,7 +726,7 @@
       "selector": "R",
       "mode": "CAMPAIGN",
       "scope": "4000 mixed-register reads in guarded bursts",
-      "reason": "Reviewed J2/node2 read-only firmware; no continuous streaming or motion qualification"
+      "reason": "Selected-node read-only firmware with live disabled-state snapshot; J2 candidate validation pending"
     },
     {
       "batch": 3,
@@ -956,7 +958,8 @@
       "selector": "x",
       "mode": "SYSTEM",
       "scope": "Isolated no-ACK",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -965,7 +968,8 @@
       "selector": "y",
       "mode": "SYSTEM",
       "scope": "Isolated real-driver self-reception",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -974,7 +978,8 @@
       "selector": "o",
       "mode": "SYSTEM",
       "scope": "Two-board contention",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -983,7 +988,8 @@
       "selector": "e",
       "mode": "SYSTEM",
       "scope": "Synthetic peer",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -992,7 +998,8 @@
       "selector": "l",
       "mode": "SYSTEM",
       "scope": "Nominal synthetic controller",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -1001,79 +1008,80 @@
       "selector": "f",
       "mode": "SYSTEM",
       "scope": "Missing feedback synthetic controller",
-      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer"
+      "reason": "Separate isolated setup; no actuator on isolated bus; two-board cases require peer",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
       "id": "D08-offline-s",
       "image": "D08",
       "selector": "s",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Virtual six-node scheduler",
-      "reason": "System-level regression; do not transfer physical PASS"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D08-offline-h",
       "image": "D08",
       "selector": "h",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Virtual heartbeat",
-      "reason": "System-level regression; do not transfer physical PASS"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D08-offline-q",
       "image": "D08",
       "selector": "q",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Virtual trajectory",
-      "reason": "System-level regression; do not transfer physical PASS"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D08-offline-j",
       "image": "D08",
       "selector": "j",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Real-clock synthetic scheduler",
-      "reason": "System-level regression; do not transfer physical PASS"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D08-offline-r",
       "image": "D08",
       "selector": "r",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Offline recovery gate",
-      "reason": "System-level regression; do not transfer physical PASS"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D05-offline-x",
       "image": "D05",
       "selector": "x",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "PDO/SYNC codec",
-      "reason": "Host/offline shared protocol coverage"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D05-offline-y",
       "image": "D05",
       "selector": "y",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "Addressing",
-      "reason": "Host/offline shared protocol coverage"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
       "id": "D05-offline-w",
       "image": "D05",
       "selector": "w",
-      "mode": "SYSTEM",
+      "mode": "CAMPAIGN",
       "scope": "SDO codec",
-      "reason": "Host/offline shared protocol coverage"
+      "reason": "Original offline firmware test executed automatically in DREG3O; no physical CAN TX"
     },
     {
       "batch": 3,
@@ -1082,7 +1090,8 @@
       "selector": "",
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -1091,7 +1100,8 @@
       "selector": "",
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -1100,7 +1110,8 @@
       "selector": "",
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -1109,7 +1120,8 @@
       "selector": "",
       "mode": "SYSTEM",
       "scope": "Original host regression retained",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "SYSTEM_OR_HOST"
     },
     {
       "batch": 3,
@@ -1118,7 +1130,8 @@
       "selector": "",
       "mode": "MANUAL",
       "scope": "Independent power-disconnection confirmation; not a safety-rated or moving stop",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "SYSTEM_FIXTURE"
     },
     {
       "batch": 4,
@@ -1262,7 +1275,8 @@
       "selector": "",
       "mode": "MANUAL",
       "scope": "Independent angle, direction, zero, physical scale, multi-turn repeatability and rated mechanical travel",
-      "reason": ""
+      "reason": "",
+      "requirement_scope": "PHYSICAL"
     },
     {
       "batch": 4,
