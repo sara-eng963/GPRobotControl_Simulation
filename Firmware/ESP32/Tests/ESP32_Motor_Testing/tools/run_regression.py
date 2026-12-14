@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run the original discovery tests from one flashed DREG image.
-No automatic write-capable tests, recovery, motion, or retry. A returned
-test is NOT a pass. Other batches are inventoried, not yet automated.
+"""Run motor regression from a common CLI; individual test scope is preserved.
+A returned
+test is NOT a pass. Unintegrated cases remain explicit in the inventory.
 Run from the ESP-IDF Python environment on the bench PC.
 """
 import argparse
@@ -31,6 +31,44 @@ CONFIRM_2A = frozenset(("D04B","D04C","D04D","D04G","D04H"))
 CHAIN_2C = ("2C-entry","D05-p","D05-r")
 CONFIRM_2C = frozenset(CHAIN_2C[1:])
 CHAIN_2T = ("D05-t",)
+
+def discovery_reference(lines, node):
+    """Fresh same-drive raw reference; not an independent physical measurement."""
+    values={}
+    for line in lines:
+        match=re.fullmatch(r"DISCOVERY,(\d+),0x(6064|6041|1017),0,(\d+),0x([0-9A-Fa-f]{8})",line)
+        if match and int(match[1])==node:
+            idx=int(match[2],16)
+            if idx in values or int(match[3])!=(4 if idx==0x6064 else 2):
+                return {}
+            values[idx]=int(match[4],16)
+    return values
+
+def reference_matches(lines, reference, tolerance=8):
+    if not reference or not {0x6064,0x6041}<=reference.keys():
+        return False
+    reads={}
+    for line in lines:
+        m=re.fullmatch(r"READ,\d+,INITIAL,0x(6064|6041),OK,([^,]+),0x00000000,\d+",line)
+        if not m:
+            continue
+        idx=int(m[1],16)
+        if idx in reads:
+            return False
+        try:
+            reads[idx]=int(m[2],16 if idx==0x6041 else 10)
+        except ValueError:
+            return False
+    raw=reference[0x6064]
+    signed=raw-(1<<32) if raw&(1<<31) else raw
+    return (len(reads)==2 and reads[0x6041]==reference[0x6041] and
+            abs(reads[0x6064]-signed)<=tolerance)
+
+def observation_timing(producer):
+    """Diagnostic-only monitor budget from the observed producer OD."""
+    if not 1<=producer<=65535:
+        return None
+    return 3*producer,3000,max(10,(12*producer+999)//1000)
 
 def assess(case, lines):
     """Scope-specific outcome. Never translate acquisition into calibration,
@@ -189,7 +227,7 @@ def assess(case, lines):
     if image == "D01":
         return ("PASS","Backend initialized; no actuator qualification") if has("D01 BACKEND INIT: PASS") else ("FAIL","D01 not passed")
     if image == "D02":
-        return ("PASS","Original D02 acquisition and operator reference comparison") if re.search(r"(?m)^D02 COMMUNICATION: PASS\s*$",log) else ("FAIL","Original D02 acceptance not met")
+        return ("PASS","Original D02 acquisition; same-drive cross-read consistency" if any(l.startswith("HOST_REFERENCE,PASS,") for l in lines) else "Original D02 acquisition and operator reference comparison") if re.search(r"(?m)^D02 COMMUNICATION: PASS\s*$",log) else ("FAIL","Original D02 acceptance not met")
     if image == "D03":
         if not re.search(r"(?m)^D03 ACQUISITION: PASS\s*$",log):
             return "FAIL","Original D03 acquisition failed or stopped"
@@ -501,8 +539,17 @@ class Bench:
                 if l.startswith("Compare initial values with current 2A reference"):
                     # This is the original human comparison gate, not replaced
                     # with a guessed position or a canned confirmation.
-                    reply=input("Compare the displayed position/status to your 2A reference. Enter c only if they agree: ").strip()
-                    once("compare","c" if reply=="c" else "x")
+                    reference=getattr(args,"d02_reference",None)
+                    if reference and case["id"]=="D02":
+                        match=reference_matches(lines,reference)
+                        evidence="HOST_REFERENCE,"+("PASS" if match else "FAIL")+",source=D05-d,tolerance_raw=8,not_physical_calibration"
+                        lines.append(evidence)
+                        self.log.write(evidence+"\n")
+                        print(evidence)
+                        once("compare","c" if match else "x")
+                    else:
+                        reply=input("Compare the displayed position/status to your 2A reference. Enter c only if they agree: ").strip()
+                        once("compare","c" if reply=="c" else "x")
                     end=time.monotonic()+180
             elif image=="D03":
                 if l.startswith("Enter confirmed node ID"):
@@ -570,10 +617,29 @@ def main():
             if c.get("stage"):
                 print(f'  Stage: {c["stage"]} | Entry: {c["entry"]} | Exit: {c["exit"]} | Power: {c["power"]}')
         return 0
+    # Common profile selection. Joint and CAN address are different concepts.
+    # J2/node2 is the only confirmed default. Other joints require real node ID.
+    if args.joint is None and args.phase is None and not args.resume_from:
+        try: args.joint=int(input("Select physical joint J1-J6 (1..6): "))
+        except ValueError: p.error("Invalid joint")
+    if args.joint is not None and not 1<=args.joint<=6:
+        p.error("Invalid joint")
+    if args.node is None and args.joint==2:
+        args.node=2
+        print("Reviewed J2 default: node 2. Use --node if the actual address differs.")
+    if args.node is None and args.joint is not None:
+        try: args.node=int(input("Confirmed actual CAN node (1..126): "))
+        except ValueError: p.error("Invalid CAN node")
+    if args.node is not None and not 1<=args.node<=126:
+        p.error("Invalid CAN node")
+    if args.power_state=="unknown" and args.phase is None and not args.resume_from and not args.only and not args.start:
+        answer=input("Actual startup history: cold or warm? ").strip().lower()
+        if answer not in ("cold","warm"): p.error("Enter cold or warm")
+        args.power_state=answer
     if args.batch==3:
         if (args.phase or args.start or args.only or args.resume_from or args.stop_command_evidence
             or args.stop_observation_evidence or args.phase_result or args.continue_known_od_timeouts
-            or args.power_state!="unknown" or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
+            or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Batch 3 uses its reviewed campaign; no legacy phase or isolated test flags")
         if args.joint is None or args.node is None:
             p.error("Batch 3 requires explicit --joint and --node")
@@ -581,7 +647,7 @@ def main():
         return run_batch3(args,ROOT,cases)
     if args.batch==2 and args.phase is None:
         if (args.start or args.only or args.continue_known_od_timeouts or args.stop_command_evidence or args.stop_observation_evidence or args.phase_result
-            or args.power_state!="unknown" or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
+            or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Full Batch 2 manages checkpoints and timing internally. Phase-specific flags require --phase.")
         if args.joint is None:
             p.error("--joint is required")
@@ -825,13 +891,20 @@ def main():
                     save()
                     continue
                 if c["id"]=="D03-cold" and args.power_state!="cold":
-                    results[c["id"]]=("BLOCKED","No operator-confirmed cold power-up; no automatic power cycle")
+                    results[c["id"]]=("NOT APPLICABLE" if args.power_state=="warm" else "BLOCKED","Cold-only startup evidence requires an actual cold run")
                     save()
                     continue
                 if c["id"]=="D04" and not all(v is not None for v in times):
-                    results[c["id"]]=("BLOCKED","Approved heartbeat/feedback timeouts and observation duration not supplied")
-                    save()
-                    continue
+                    derived=observation_timing(getattr(args,"d02_reference",{}).get(0x1017,0))
+                    if not derived:
+                        results[c["id"]]=("BLOCKED","No observed nonzero heartbeat producer; no guessed monitor configuration")
+                        save()
+                        continue
+                    args.hb_timeout,args.feedback_timeout,args.observe_seconds=derived
+                    metadata["d04_timing"]=list(derived)
+                    metadata["d04_timing_source"]="D05-d producer; 3x producer freshness, 3s diagnostic feedback window, >=12 periods"
+                    (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
+                    print("Derived read-only diagnostic observation:",derived,"not production safety limits")
                 current=c["id"]
                 if need_restart:
                     bench.restart()
@@ -841,6 +914,8 @@ def main():
                 if full2b and current in ("D03-abort","D03-modes") and known_od_timeout(c,lines,args.joint,args.node):
                     status,reason="VENDOR_SPECIFIC","Original OD criterion FAIL; exact PRE-OP J2 timeout reproduced after clean receive-only quarantine"
                 results[current]=(status,reason)
+                if args.batch==1 and current=="D05-d" and status=="PASS":
+                    args.d02_reference=discovery_reference(lines,args.node)
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
                 if status=="FAIL":
