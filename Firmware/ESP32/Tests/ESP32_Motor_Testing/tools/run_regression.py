@@ -561,6 +561,15 @@ def main():
             if c.get("stage"):
                 print(f'  Stage: {c["stage"]} | Entry: {c["entry"]} | Exit: {c["exit"]} | Power: {c["power"]}')
         return 0
+    if args.batch==3:
+        if (args.phase or args.start or args.only or args.resume_from or args.stop_command_evidence
+            or args.stop_observation_evidence or args.phase_result or args.continue_known_od_timeouts
+            or args.power_state!="unknown" or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
+            p.error("Batch 3 uses its reviewed campaign; no legacy phase or isolated test flags")
+        if args.joint is None or args.node is None:
+            p.error("Batch 3 requires explicit --joint and --node")
+        from batch3_campaign import run_batch3
+        return run_batch3(args,ROOT,cases)
     if args.batch==2 and args.phase is None:
         if (args.start or args.only or args.continue_known_od_timeouts or args.stop_command_evidence or args.stop_observation_evidence or args.phase_result
             or args.power_state!="unknown" or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
