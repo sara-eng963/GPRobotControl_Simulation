@@ -295,7 +295,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
-    p.add_argument("--phase",choices=("2A",),help="Execute only the reviewed Batch 2A chain on J2")
+    p.add_argument("--phase",choices=("2A","2A-observe"),help="J2 full 2A chain or separate post-STOP diagnostic observation")
     p.add_argument("--joint",type=int,choices=range(1,7))
     p.add_argument("--node",type=int,choices=range(1,127))
     p.add_argument("--port",default="COM3")
@@ -317,12 +317,14 @@ def main():
                 print(f'  Stage: {c["stage"]} | Entry: {c["entry"]} | Exit: {c["exit"]} | Power: {c["power"]}')
         return 0
     chain2a=args.batch==2 and args.phase=="2A"
-    if args.batch!=1 and not chain2a:
+    observe2a=args.batch==2 and args.phase=="2A-observe"
+    phase2a=chain2a or observe2a
+    if args.batch!=1 and not phase2a:
         print("This batch/phase is not automated or authorized. Use --plan; original tests remain available.")
         return 2
     if args.batch==1 and args.phase:
         p.error("--phase 2A belongs to Batch 2")
-    if chain2a and (args.start or args.only or args.continue_known_od_timeouts):
+    if phase2a and (args.start or args.only or args.continue_known_od_timeouts):
         p.error("2A must run in the original complete chain; no stateful resume or known OD timeout exception")
     if args.joint is None:
         p.error("--joint is required")
@@ -330,8 +332,10 @@ def main():
         try: args.node=int(input("Confirmed actual actuator CAN node (1..126): "))
         except ValueError: p.error("Invalid node")
         if not 1<=args.node<=126: p.error("Invalid node")
-    if chain2a and (args.joint,args.node)!=(2,2):
+    if phase2a and (args.joint,args.node)!=(2,2):
         p.error("2A candidate currently reviewed only for J2/node2")
+    if observe2a and args.power_state!="warm":
+        p.error("Post-STOP observation requires unchanged motor power since reviewed D04D STOP; no repower or recovery")
     if chain2a and args.power_state not in ("warm","cold"):
         p.error("2A requires known actual power history and verified healthy operational mode1 configuration")
     selected=args.only or args.start
@@ -365,6 +369,10 @@ def main():
             p.error("2A candidate requires confirmed M8025B nameplate")
         print("Batch 2A: original configuration writes and NMT PRE-OP/STOP only. No enable, target, SYNC, NMT Start, reset or save.")
         print("Entry: known healthy disabled operational mode1, original 1000ms producer; preserve motor power throughout D04B-H. Verify current baseline and independent inhibition locally.")
+    elif observe2a:
+        if model.upper()!="M8025B":
+            p.error("2A observation requires confirmed M8025B nameplate")
+        print("Post-STOP diagnostic only: D04E ten seconds passive RX, then D04F one read if silence confirmed. No NMT, configuration, heartbeat or target commands.")
     else:
         print("Batch 1: read-only SDO and observation only; D01 no application TX.")
     print("Motor power history:",args.power_state,"(no automatic motor power cycle)")
@@ -380,6 +388,9 @@ def main():
         return 2
     if chain2a and input("Confirm this exact configuration chain, verified entry and no motor repower between cases. Type CHAIN2A: ").strip()!="CHAIN2A":
         print("Cancelled; no build or CAN test executed.")
+        return 2
+    if observe2a and input("Confirm previous D04D STOP TX completed, motor power/state unchanged, no intervening commands, and continuous independent inhibition. Type OBSERVESTOP: ").strip()!="OBSERVESTOP":
+        print("Cancelled; no hardware access.")
         return 2
     checkout_key=hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:10]
     build_dir=(args.build_dir or (Path(tempfile.gettempdir())/("gp-dreg-"+checkout_key))).resolve()
@@ -399,7 +410,7 @@ def main():
     if args.start:
         for c in cases[:start_index]:
             results[c["id"]]=("NOT RUN","Explicit resume; no inherited evidence")
-    active=([next(c for c in cases if c["id"]==i) for i in CHAIN_2A] if chain2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
+    active=([next(c for c in cases if c["id"]==i) for i in (CHAIN_2A if chain2a else ("D04E","D04F"))] if phase2a else [c for c in cases[start_index:] if not args.only or c["id"]==args.only])
     if args.only:
         for c in cases:
             if c["id"]!=args.only:
@@ -424,7 +435,7 @@ def main():
     except ImportError:
         print("PySerial unavailable; activate the ESP-IDF Python environment.")
         return 2
-    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2A" if chain2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
+    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build_dir),"-DTEST=DREG2A" if phase2a else "-DTEST=DREG",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
     print("Building/flashing once:",subprocess.list2cmdline(cmd))
     try:
         subprocess.run(cmd,cwd=ROOT,check=True)
@@ -436,11 +447,11 @@ def main():
     current=None
     try:
         with (folder/"session.log").open("w",encoding="utf-8",buffering=1) as session:
-            bench=Bench(args.port,session,args.joint,args.node,version="2a" if chain2a else "1")
+            bench=Bench(args.port,session,args.joint,args.node,version="2a" if phase2a else "1")
             bench.wait_ready()
             need_restart=False
             for c in active:
-                if c["mode"]!="AUTO" and not (chain2a and c["id"] in CHAIN_2A):
+                if c["mode"]!="AUTO" and not (phase2a and c["id"] in CHAIN_2A):
                     results[c["id"]]=("BLOCKED",c["reason"] or "Manual evidence required; not automated")
                     save()
                     continue
@@ -500,6 +511,8 @@ def main():
     print("Evidence directory:",folder)
     for c in cases:
         print(f'{c["id"]:24} {results[c["id"]][0]}')
+    if observe2a:
+        print("Post-STOP observation ended. No recovery sent; state 04 remains unconfirmed. Maintain independent inhibition.")
     return 1 if any(results[c["id"]][0] != "PASS" for c in active) else 0
 
 if __name__=="__main__":
