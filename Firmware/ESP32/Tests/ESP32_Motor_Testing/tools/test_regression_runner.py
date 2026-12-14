@@ -1,7 +1,7 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, CHAIN_2B, entry_2b_expected, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -100,6 +100,11 @@ class RegressionTests(unittest.TestCase):
         rows=[f"DISCOVERY,2,0x{i:04X},{s},{w},0x{v:08X}" for i,s,w,v in od]
         summary="D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state=05,valid=23,total=23,reason=NONE"
         self.assertTrue(entry_2a_expected(rows+[summary]))
+        self.assertTrue(entry_2b_expected(rows+[summary]))
+        for i in (9,18,20):
+            modified=rows.copy()
+            modified[i]=modified[i].rsplit(',',1)[0]+',0x00000001'
+            self.assertFalse(entry_2b_expected(modified+[summary]))
         self.assertEqual(assess(case("2A-entry"),CLEAN+rows+[summary])[0],"PASS")
         for index,new in ((1,15),(2,0x0437),(3,32),(4,7),(5,100),(10,2),(12,9000)):
             altered=rows.copy()
@@ -133,9 +138,22 @@ class RegressionTests(unittest.TestCase):
     def test_post_stop_phase_scope(self):
         self.assertEqual(OBSERVE_2A,("D04E","D04F"))
         self.assertEqual([case(i)["selector"] for i in OBSERVE_2A],["",""])
+    def test_2b_order_and_outcomes(self):
+        self.assertEqual(CHAIN_2B,("2B-entry","D04I","D04J","D04K"))
+        i=["PREOP_BASELINE,PASS","PROBE,0x6061,TIMEOUT_250MS","PROBE,0x2620,TIMEOUT_250MS","D04I CHARACTERIZATION COMPLETE:"]
+        self.assertEqual(assess(case("D04I"),CLEAN+i)[0],"VENDOR_SPECIFIC")
+        self.assertEqual(assess(case("D04I"),CLEAN+i[:-1])[0],"FAIL")
+        self.assertEqual(assess(case("D04I"),CLEAN+i+["TEC: 1"])[0],"FAIL")
+        j=["MODE_WRITE_ACK,PASS","PROBE,0x6061,TIMEOUT_250MS","D04J REQUESTED_MODE_READBACK,PASS","D04J ACTUAL_MODE_READBACK,UNVERIFIED"]
+        self.assertEqual(assess(case("D04J"),CLEAN+j)[0],"VENDOR_SPECIFIC")
+        self.assertEqual(assess(case("D04J"),CLEAN+j[1:])[0],"FAIL")
+        self.assertEqual(assess(case("D04J"),CLEAN+j[:-1])[0],"REVIEW")
+        k=["HEARTBEAT_CONFIG_ACK_READBACK,PASS","RPDO4_CONFIG_ACK_READBACK,PASS","D04K CONFIGURATION_READBACK,PASS (11 fields)"]
+        self.assertEqual(assess(case("D04K"),CLEAN+k)[0],"PASS")
+        self.assertEqual(assess(case("D04K"),CLEAN+k[:-1])[0],"FAIL")
     def test_2a_chain_exact_order(self):
         self.assertEqual(CHAIN_2A,("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H"))
-        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A)
+        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A+CHAIN_2B)
     def test_2a_fast_review(self):
         lines=["PRODUCER_MS,100","MONITOR_START,heartbeat_ms=300,feedback_ms=3000,duration_s=10",
             "SUMMARY,hb=100,intervals=99,fb=0,malformed=0,hb_loss=0,hb_return=0,fb_loss=1,fb_return=0,latch=0x02",
