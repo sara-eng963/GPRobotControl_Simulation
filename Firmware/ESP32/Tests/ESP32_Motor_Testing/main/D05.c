@@ -1147,3 +1147,12 @@ void reg_d05_control(void){
     run_selected('t');
 }
 #endif
+
+#ifdef DREG3O_IMAGE
+/* Fixed offline-only entry: no backend initialization or physical CAN IO. */
+void reg_d05_offline_suite(void){
+    codec_probe();
+    all_node_codec_probe();
+    sdo_codec_probe();
+}
+#endif
