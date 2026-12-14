@@ -1095,6 +1095,15 @@
     },
     {
       "batch": 4,
+      "id": "DREG4P",
+      "image": "DREG4P",
+      "selector": "P",
+      "mode": "LEGACY",
+      "scope": "J2 motion-path timed transport preflight: 16000 W-order read-only uploads, one classified arbitration retry",
+      "reason": "Standalone read-only candidate; does not release motion lock"
+    },
+    {
+      "batch": 4,
       "id": "D08-W",
       "image": "D08",
       "selector": "w,W",
@@ -1218,6 +1227,33 @@
       "mode": "MANUAL",
       "scope": "Independent angle, direction, zero, physical scale, multi-turn repeatability and rated mechanical travel",
       "reason": ""
+    },
+    {
+      "batch": 4,
+      "id": "PHYSICAL-NORMAL-STOP",
+      "image": "D08",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Measured zero-demand deceleration, stationary dwell and disabled final state after motion",
+      "reason": "Requires qualified transport, locally reviewed fixture and stopping limits; no independent physical acceptance yet"
+    },
+    {
+      "batch": 4,
+      "id": "PHYSICAL-500HZ-POSITION",
+      "image": "D08",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Bounded single-axis moving position trajectory with 2ms RPDO4/SYNC and measured feedback/tracking",
+      "reason": "Requires calibrated travel, validated synchronous configuration, timing and motion release"
+    },
+    {
+      "batch": 4,
+      "id": "PHYSICAL-RESTART-INHIBIT",
+      "image": "hardware",
+      "selector": "",
+      "mode": "BLOCKED",
+      "scope": "Verify no automatic motion after fault or controller reset; deliberate rearm only",
+      "reason": "Requires reviewed independent stopping fixture and physical observations"
     },
     {
       "batch": 4,
