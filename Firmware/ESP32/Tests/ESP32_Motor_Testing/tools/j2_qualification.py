@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from batch4_evidence import normal_stop_trace, verify_observation
+from batch4_evidence import normal_stop_trace, verify_observation, verify_fault_observation, verify_motion_observation
 from j2_evidence import cold_diagnostics
 from motor_profiles import PROFILES
 from regression_report import atomic_text, evidence_digest, git_provenance, write_reports
@@ -54,7 +54,8 @@ def checked_file(root, folder, ref):
     return path
 
 
-def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, export=None):
+def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, export=None,
+                fault_observation=None, restart_observation=None, motion_observations=()):
     evidence_root = (root / "regression-results").resolve()
     if export and Path(export).exists():
         raise ValueError("ZIP destination already exists")
@@ -94,7 +95,7 @@ def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, e
                     raise ValueError("Invalid or repeated test "+cid)
                 status=row["verdict"]
                 selected[cid]=(status,row["reason"])
-                if row["evidence"] and status not in ("BLOCKED","NOT APPLICABLE"):
+                if row["evidence"] and status!="NOT APPLICABLE":
                     path=checked_file(evidence_root,folder,row["evidence"])
                     content=path.read_text(encoding="utf-8")
                     if "\x00" in content:
@@ -111,7 +112,7 @@ def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, e
         if meta["batch"]==1 and meta["power_state"]=="cold":
             cold_diagnostics(selected,logs)
         for cid in ("2B-entry","2C-entry"):
-            if selected.get(cid,("",))[0]=="FAIL" and cid in logs:
+            if selected.get(cid,("",))[0] in ("FAIL","BLOCKED") and cid in logs:
                 status,reason=assess_case({**by_id[cid],"live_power":meta["power_state"]},logs[cid])
                 if status=="BLOCKED":
                     selected[cid]=(status,reason)
@@ -151,6 +152,28 @@ def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, e
     elif observation:
         raise ValueError("No complete latest bounded motion trace matches an independent observation")
 
+    isolated={}
+    for cid,record,restart in (("PHYSICAL-FAULT-STOP",fault_observation,False),
+                               ("PHYSICAL-RESTART-INHIBIT",restart_observation,True)):
+        if record:
+            checked,attachments=verify_fault_observation(record,evidence_root,restart=restart)
+            isolated[cid]=checked
+            archive_files.update(attachments)
+            sources[cid]=(record.resolve().parent/checked["log"]).resolve()
+            scope="inhibited intentional reset" if restart else checked["fault_type"]
+            rows[cid]=("PASS",f"Independent evidence met the reviewed fixture criteria for {scope}. Credit applies only to this stimulus.")
+
+    motion_measurements={}
+    for record in motion_observations:
+        checked,accepted,attachments=verify_motion_observation(record,evidence_root)
+        log=(record.resolve().parent/checked["log"]).resolve()
+        for cid in accepted:
+            if sources.get(cid)!=log or rows.get(cid,("",))[0]!="REVIEW":
+                raise ValueError("Motion observation must match the latest clean capture and an open review: "+cid)
+            rows[cid]=("PASS","Reviewed motion sequence and independent tracking, travel and stopping criteria met. See the associated measurement.")
+            motion_measurements[cid]=checked
+        archive_files.update(attachments)
+
     gaps={
         "PHYSICAL-CALIBRATION":"Missing independently measured direction, scale, calibrated travel and reviewed stop limits",
         "PHYSICAL-500HZ-POSITION":"Needs released position profile, changed-target/SYNC qualification in motion, and transport fault containment",
@@ -178,7 +201,8 @@ def consolidate(root, cases, assess_case, *, since=BASELINE, observation=None, e
     output=evidence_root/f"qualification_J2_{stamp}_{uuid4().hex[:8]}"
     output.mkdir()
     metadata={**git_provenance(root),"joint":2,"node":2,"batch":"1–4","model":"M8025B",
-              "power_state":"consolidated","evidence_since":since,"physical_stop":physical,
+              "power_state":"consolidated","evidence_since":since,"physical_stop":physical,"isolated_observations":isolated,
+              "motion_measurements":motion_measurements,
               "qualification_scope":"Single J2 actuator, CAN and joint-drive behavior through ESP32 TWAI",
               "out_of_scope":["STM32 FDCAN","Six-axis integration","Robot-level coordination"],
               "motion_release":"BLOCKED: WL-PANIC-01 and intermittent ACK remain unresolved for expanded motion",

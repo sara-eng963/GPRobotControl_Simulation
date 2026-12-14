@@ -20,6 +20,7 @@
 #include "esp_timer.h"
 #include "can_backend_twai.h"
 #include "canopen_sdo.h"
+#include "canopen_heartbeat.h"
 #include "canopen_ids.h"
 
 #define MAX_STEPS 4U
@@ -56,6 +57,8 @@ typedef struct {
     int32_t command_lower_raw, command_upper_raw;
     uint32_t raw_tolerance;
     uint32_t move_ms, heartbeat_ms, heartbeat_timeout_ms;
+    uint32_t profile_velocity,profile_accel;
+    bool controller_heartbeat_verified;
     unsigned trigger_n;
     Step trigger[MAX_STEPS];
 } Profile;
@@ -88,6 +91,30 @@ static int32_t tolerance_raw;
 static bool movement_active;
 static bool hold_neutral=true;
 static int32_t move_start, move_expected;
+#ifdef DREG4J_IMAGE
+#include "j2_motion_profile.h"
+static int64_t relative_delta;
+static bool consumer_required;
+static int64_t controller_due,controller_last;
+static bool service_controller(void)
+{
+    if(!consumer_required||!controller_due)return true;
+    const int64_t t=esp_timer_get_time();
+    if(t<controller_due)return true;
+    CanFrame frame={0};
+    if(t-controller_due>100000||
+       !canopen_heartbeat_build(127,CANOPEN_HEARTBEAT_OPERATIONAL,&frame)||
+       can_backend_send(&bus,&frame)!=CAN_BACKEND_OK||!can_twai_diag_clean()||
+       (controller_last&&esp_timer_get_time()-controller_last>250000)){
+        communication_ok=false;fault_latched=true;
+        printf("D06 CONTROLLER HEARTBEAT FAULT: use independent stop NOW.\n");
+        return false;
+    }
+    controller_last=esp_timer_get_time();
+    controller_due=controller_last+100000;
+    return true;
+}
+#endif
 static unsigned trace_n;
 static bool trace_overflow;
 static struct { int64_t t; CanFrame f; const char *event; } trace[TRACE_CAP];
@@ -168,6 +195,9 @@ static bool exchange(CanFrame *tx, uint16_t index, bool write, uint8_t width, ui
         if (rc!=CAN_BACKEND_OK || rx.id==canopen_sdo_tx_id(p.node) || esp_timer_get_time()>=deadline) goto fail;
         if (!heartbeat_frame(&rx)) goto fail;
     }
+#ifdef DREG4J_IMAGE
+    if(!service_controller())return false;
+#endif
     record("TX_REQUEST",tx);
     if (can_backend_send(&bus,tx)!=CAN_BACKEND_OK) goto fail;
     record("TX_DONE_OBSERVED",tx);
@@ -179,7 +209,7 @@ static bool exchange(CanFrame *tx, uint16_t index, bool write, uint8_t width, ui
         if (!heartbeat_frame(&rx)) goto fail;
         if (rx.id!=canopen_sdo_tx_id(p.node)) continue;
         record("RX_OBSERVED",&rx);
-        if (esp_timer_get_time()>=deadline || !canopen_sdo_parse_response(p.node,&rx,&r) || r.index!=index || r.subindex!=0) goto fail;
+        if (esp_timer_get_time()>=deadline || !canopen_sdo_parse_response(p.node,&rx,&r) || r.index!=index || r.subindex!=tx->data[3]) goto fail;
         if (r.type==CANOPEN_SDO_RESPONSE_ABORT) goto fail; /* raw abort retained */
         if (write) { if (r.type!=CANOPEN_SDO_RESPONSE_WRITE_OK) goto fail; }
         else { if (r.type!=CANOPEN_SDO_RESPONSE_READ || r.data_size!=width) goto fail; *value=r.value; }
@@ -234,6 +264,9 @@ static bool calculate_targets(void) {
         return true;
     }
     if (!round_raw(fabs(p.feedback_gain)*p.tolerance_deg,&tolerance_raw) || tolerance_raw<1) return false;
+#ifdef DREG4J_IMAGE
+    if(neutral<p.command_lower_raw||neutral>p.command_upper_raw)return false;
+#endif
     for (unsigned i=1;i<=2;i++) {
         double angle=i==1?p.move_deg:-p.move_deg;
         if (!round_raw((double)neutral+p.command_gain*angle,&command_target[i]) ||
@@ -241,6 +274,10 @@ static bool calculate_targets(void) {
             !position_ok(feedback_target[i],p.reference_raw) || command_target[i]==neutral ||
             llabs((long long)feedback_target[i]-p.reference_raw)<=tolerance_raw) return false;
     }
+#ifdef DREG4J_IMAGE
+    for(unsigned i=1;i<=2;++i)
+        if(command_target[i]<p.command_lower_raw||command_target[i]>p.command_upper_raw)return false;
+#endif
     return command_target[1]!=command_target[2];
 }
 static bool await_heartbeat(void) {
@@ -258,6 +295,18 @@ static bool precheck(int32_t *position) {
     if (!read_object(0x6040,2,&cw) || !read_object(0x6060,1,&mode) ||
         !read_object(p.neutral_index,4,&neutral) || !read_object(0x1017,2,&hb) || !sample(&st,position)) return false;
     printf("PRECHECK,cw=%04" PRIX32 ",mode=%" PRIu32 ",target=%08" PRIX32 ",status=%04X,pos=%" PRId32 "\n",cw,mode,neutral,(unsigned)st,*position);
+#ifdef DREG4J_IMAGE
+    uint32_t velocity,acceleration,consumers,consumer=0;
+    CanFrame request;
+    if(!p.profile_velocity||!p.profile_accel||!read_object(0x6081,4,&velocity)||
+       !read_object(0x6083,4,&acceleration)||velocity!=p.profile_velocity||acceleration!=p.profile_accel||
+       !read_object(0x1016,1,&consumers)||consumers>1U||
+        (consumers&&(!canopen_sdo_build_read(p.node,0x1016,1,&request)||
+                    !exchange(&request,0x1016,false,4,&consumer)))||
+        (consumer&&(!p.controller_heartbeat_verified||consumer!=0x007F07D0U)))
+        return false;
+    consumer_required=consumer!=0U;
+#endif
     return hb==p.heartbeat_ms && cw==p.initial_control && mode==p.mode && neutral==p.neutral_raw &&
         (st&p.initial_mask)==p.initial_status && !(st&ALARM_BIT) && position_ok(*position,p.reference_raw) && llabs((long long)*position-p.reference_raw)<=tolerance_raw;
 }
@@ -312,12 +361,26 @@ static bool move(unsigned i) {
     if ((st&start->status_mask)!=start->status_expected ||
         llabs((long long)pos-(move_n?moves[move_n-1].expected:p.reference_raw))>tolerance_raw) return false;
     move_start=pos; move_expected=feedback_target[i];
-    moves[move_n].target=command_target[i]; moves[move_n].expected=move_expected;
+    int32_t command=command_target[i];
+#ifdef DREG4J_IMAGE
+    if(move_n>=4U){
+        /* Application-relative, using the fresh feedback sample and the
+         * verified absolute trigger. Never guess vendor relative-bit semantics. */
+        relative_delta=i?(int64_t)feedback_target[i]-p.reference_raw:-relative_delta;
+        int64_t expected=(int64_t)pos+relative_delta;
+        if(expected<INT32_MIN||expected>INT32_MAX||
+           !position_ok((int32_t)expected,p.reference_raw))return false;
+        if(!round_raw((double)command_target[0]+(expected-p.reference_raw)*p.command_gain/p.feedback_gain,&command)||
+           command<p.command_lower_raw||command>p.command_upper_raw)return false;
+        move_expected=(int32_t)expected;
+    }
+#endif
+    moves[move_n].target=command; moves[move_n].expected=move_expected;
     moves[move_n].start=pos; moves[move_n].actual=pos;
     movement_active=true;
     uint32_t target_readback=0;
-    bool ok=write_target(command_target[i]) && read_object(0x607A,4,&target_readback) &&
-        target_readback==(uint32_t)command_target[i] && execute(p.trigger,p.trigger_n,false) &&
+    bool ok=write_target(command) && read_object(0x607A,4,&target_readback) &&
+        target_readback==(uint32_t)command && execute(p.trigger,p.trigger_n,false) &&
         supervise(p.move_ms,trigger_end->status_mask,trigger_end->status_expected,false) &&
         moves[move_n].settled>=3;
     moves[move_n++].ok=ok; movement_active=false;
@@ -411,12 +474,20 @@ void app_main(void) {
     unsigned joint=TEST_JOINT;
     printf("Physical joint J%u, selected node %u\n",joint,(unsigned)TEST_NODE);
     if(joint<1U||joint>6U){printf("D06 BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
+#ifdef DREG4J_IMAGE
+    const Profile configured=J2_POSITION_PROFILE;
+    p=configured;
+    if(TEST_JOINT!=2U||TEST_NODE!=2U||p.raw_only||!p.profile_velocity||!p.profile_accel){
+        printf("DREG4J_BLOCKED,calibrated_J2_profile_required\n");return;
+    }
+#else
     printf("c = stationary read-only reference capture; m = reviewed physical motion profile.\n");
     printf("For c: correct rated supply, independently verified physical torque inhibition, secured unloaded fixture, no other controller. No repositioning or brake release authorized.\n");
     int choice=d06_choice();
     if(choice=='c'){calibration_capture();return;}
     if(choice!='m'){printf("D06 CANCELLED\n");return;}
     p=lab_profiles[joint-1U];
+#endif
     if (!valid_profile() || !calculate_targets()) {
         printf("D06 BLOCKED: review 2A profile and selected TEST_NODE; no CAN initialized or commands sent.\n"); return;
     }
@@ -424,18 +495,35 @@ void app_main(void) {
     printf("Confirm independent stop, safe travel, brake, neutralized cached targets,\n");
     printf("approved speed/acceleration, static neutral hold and heartbeat configuration.\n");
     printf("Stop/disable sequence must be approved for normal and fault conditions.\n");
+#ifdef DREG4J_IMAGE
+    printf("Position demands use absolute SDO writes. A reviewed active 127 consumer is serviced only after healthy entry. No NMT, mode writes or SYNC.\n");
+#else
     printf("Absolute SDO position demands only. No controller heartbeat, NMT, mode writes or SYNC.\n");
     printf("If the drive requires those for safe enable/hold/stop, do NOT arm.\n");
+#endif
     printf("Confirm verified absolute trigger sequence, command/feedback mapping and physical travel limits.\n");
     printf("%s\n",p.raw_only?"Raw-count qualification only; no calibrated angular accuracy claim.":"Calibrated angle reference required.");
     printf("Type r then Enter to start eight bounded moves; anything else cancels.\n");
+#ifdef DREG4J_IMAGE
+    if (!test_confirm_motion()) { printf("DREG4J_END,CANCELLED\n"); return; }
+#else
     if (!test_confirm_run()) { printf("D06 CANCELLED\n"); return; }
+#endif
     can_twai_init(&bus);
     if (!can_backend_valid(&bus) || !precheck(&baseline) || !await_heartbeat()) {
-        printf("D06 BLOCKED: precheck failed; no control writes.\n"); dump(); return;
+        printf("D06 BLOCKED: precheck failed; no control writes.\n"); dump();
+#ifdef DREG4J_IMAGE
+        printf("DREG4J_END,BLOCKED\n");fflush(stdout);
+#endif
+        return;
     }
     /* No serial waits while energized. Stop/disable follows automatically. */
+#ifdef DREG4J_IMAGE
+    controller_due=esp_timer_get_time();
+    bool enabled=service_controller()&&execute(p.enable,p.enable_n,false);
+#else
     bool enabled=execute(p.enable,p.enable_n,false);
+#endif
     const Step *last=&p.enable[p.enable_n-1];
     bool held=enabled && supervise(p.hold_ms,last->status_mask,last->status_expected,false);
     if (!held) fault_latched=true;
@@ -449,6 +537,13 @@ void app_main(void) {
      * use independent stop. No blind retries or stale-command replay. */
     bool stopped=communication_ok && execute(p.stop,p.stop_n,true);
     bool disabled=communication_ok && execute(p.disable,p.disable_n,true);
+#ifdef DREG4J_IMAGE
+    uint32_t speed=0;
+    if(disabled&&(!read_object(0x606C,2,&speed)||(speed!=0&&speed!=1&&speed!=65535U)))
+        disabled=false;
+    controller_due=0;
+    if(!can_twai_diag_clean())fault_latched=true;
+#endif
     if (!stopped || !disabled || trace_overflow) fault_latched=true;
     if (fault_latched) printf("D06 FAULT: apply independent stop; verify physical safe state. No automatic re-arm.\n");
     printf("ENABLE,%s\nHOLD,%s\nSTOP,%s\nDISABLE,%s\n",enabled?"PASS":"FAIL",held?"PASS":"FAIL",stopped?"PASS":"UNVERIFIED",disabled?"PASS":"UNVERIFIED");
@@ -465,6 +560,11 @@ void app_main(void) {
     printf("Independent physical direction, repeatability, stop and brake evidence required for lab acceptance.\n");
     printf("%s\n",p.raw_only?"Angular calibration remains deferred.":"Independent physical angle evidence required.");
     printf("No restart or re-arm within this run. Reset only after verified safe state.\n");
+#ifdef DREG4J_IMAGE
+    printf("DREG4J_END,%s,absolute=%u,relative=%u\n",
+           fault_latched?"FAIL":"COMPLETE",move_n<4?move_n:4,move_n<4?0:move_n-4);
+    fflush(stdout);
+#endif
 }
 
 #ifdef MOTOR_REGRESSION_IMAGE

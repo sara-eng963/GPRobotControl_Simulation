@@ -103,7 +103,8 @@ static int twai_node_transmit(twai_node_handle_t h,twai_frame_t *f,unsigned tick
     (void)ticks;++sends;clock_us+=50;
     if(scenario==7)return -1; /* submit reject */
     if(scenario==6)return 0;  /* absent completion */
-    bool success=scenario==0||(sends==2&&scenario!=2);
+    bool success=scenario==0||scenario==15||(sends==2&&scenario!=2);
+    if(scenario==15)mock_error(h,16); /* success callback with an ACK event */
     if(!success){
         if(scenario==4)mock_error(h,1|16);
         else if(scenario==3)mock_error(h,16);
@@ -129,9 +130,10 @@ int main(int argc,char **argv){
     CanFrame f={.id=0x602,.dlc=8,.data={0x40,0x6c,0x60,0,0,0,0,0}};
     if(scenario==13)f.data[0]=0x2b; /* download must not transmit */
     if(scenario==14)f.id=0x402;    /* PDO must not transmit */
+    if(scenario==16)mock_error(node,16); /* delayed ACK event before next single-shot command */
     int64_t done=0;
-    bool ok=d2d_send_read_retry(&f,clock_us+8000,&done);
-    unsigned want_sends=scenario==13||scenario==14?0:scenario==1||scenario==2?2:1;
+    bool ok=scenario==16?d2d_send(&f,clock_us+8000,&done):d2d_send_read_retry(&f,clock_us+8000,&done);
+    unsigned want_sends=scenario==13||scenario==14||scenario==16?0:scenario==1||scenario==2?2:1;
     bool want_ok=scenario==0||scenario==1;
     unsigned want_classified=scenario==1||scenario==2?1:0;
     if(ok!=want_ok||sends!=want_sends||d2d_arbitration_recovered()!=want_classified||
@@ -151,6 +153,7 @@ CASES = [
     "missing TX callback", "submit reject", "failure without error event",
     "TEC changed", "bus state changed", "insufficient deadline margin",
     "unmatched TX callback", "reject SDO download", "reject PDO",
+    "ACK with nominal callback", "late ACK blocks next command",
 ]
 
 def main():

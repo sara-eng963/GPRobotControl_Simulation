@@ -19,6 +19,9 @@
 #include <math.h>
 #include <inttypes.h>
 #include <limits.h>
+#ifdef DREG4S_IMAGE
+#include "j2_motion_profile.h"
+#endif
 #define FAULT 0x0008U
 #define PI 3.14159265358979323846
 #define SDO_US 50000
@@ -208,7 +211,12 @@ static void record(uint8_t kind,const CanFrame *f,int64_t t){frames++;if(!trace)
 static bool in_range(int32_t v,int32_t low,int32_t high){return v>=low&&v<=high;}
 static bool steps_ok(const D2dStep *s,unsigned n){if(!n||n>D2D_MAX_STEPS)return false;for(unsigned i=0;i<n;i++)if(!s[i].mask||!(s[i].mask&FAULT)||(s[i].expected&FAULT)||(s[i].expected&~s[i].mask)||(s[i].word&0x80)||s[i].settle_ms>500)return false;return true;}
 static bool profile_ok(void){
-    if(!p.approved||!p.pre_sync_feedback_verified||!p.static_hold_verified||!p.stop_without_sync_verified||!p.cache_recovery_verified||!p.no_controller_heartbeat_required)return false;
+    if(!p.approved||!p.pre_sync_feedback_verified||!p.static_hold_verified||!p.stop_without_sync_verified||!p.cache_recovery_verified)return false;
+#ifdef DREG4S_IMAGE
+    if(p.no_controller_heartbeat_required==p.controller_heartbeat_verified)return false;
+#else
+    if(!p.no_controller_heartbeat_required)return false;
+#endif
     if((test_no==9&&p.count!=2)||(test_no==10&&p.count!=3&&p.count!=6)||(test_no!=9&&test_no!=10&&p.count!=1))return false;
     if(p.count==1&&p.motor[0].id!=TEST_NODE)return false;
     if(p.count>1&&!p.group_fixture_approved)return false;
@@ -234,7 +242,11 @@ static bool profile_ok(void){
 static void park(void){for(;;)vTaskDelay(pdMS_TO_TICKS(1000));}
 static bool arm(void){
     printf("Type r then Enter only after independent stop and approved fixture/limits are verified.\n");
+#ifdef DREG4S_IMAGE
+    return test_confirm_motion();
+#else
     return test_confirm_run();
+#endif
 }
 static bool transport(void){return scheduler_ok()||error("transport_failure");}
 static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!scheduler_send(f,deadline,t))return error("tx_failure_or_deadline");record(KIND_TX,f,*t);return !trace_overflow||cleanup;}
@@ -243,7 +255,11 @@ static bool send(const CanFrame *f,int64_t deadline,int64_t *t){if(!scheduler_se
  * heartbeat delivery is overdue or its completion is uncertain. */
 static bool controller_heartbeat_service(int64_t cycle_end){
     if(!controller_hb_active)return true;
-    if(!sim_active&&!hil_active)return error("heartbeat_hardware_not_reviewed");
+    if(!sim_active&&!hil_active
+#ifdef DREG4S_IMAGE
+       &&!p.controller_heartbeat_verified
+#endif
+    )return error("heartbeat_hardware_not_reviewed");
     int64_t t=now();
     if(t<controller_hb_due)return true;
     int64_t deadline=controller_hb_due+CONTROLLER_HB_BUDGET_US;
@@ -279,6 +295,11 @@ static bool expect(unsigned i,uint16_t idx,uint8_t sub,uint8_t width,uint32_t ex
 static bool precheck(unsigned i){D2dMotor *m=&p.motor[i];int64_t end=now()+2000000;uint32_t v=0;int32_t pos;
     if(!EX(0x6060,0,1,7)||!EX(0x6040,0,2,m->initial_cw)||!expect(i,0x6041,0,2,m->initial_status,m->initial_mask,end)||!EX(0x607A,0,4,m->neutral_cmd)||!EX(0x1017,0,2,m->heartbeat_ms)||!EX(0x261C,0,2,m->sync_setting)||!EX(0x1403,1,4,canopen_rpdo4_id(m->id))||!EX(0x1403,2,1,m->rpdo_type)||!EX(0x1603,0,1,1)||!EX(0x1603,1,4,0x607A0020)||!EX(0x1803,1,4,canopen_tpdo4_id(m->id))||!EX(0x1803,2,1,m->tpdo_type)||!EX(0x1A03,0,1,2)||!EX(0x1A03,1,4,0x60640020)||!EX(0x1A03,2,4,0x60410010))return false;
     if(m->serial&&!EX(0x1018,4,4,m->serial))return false;
+#ifdef DREG4S_IMAGE
+    if(!EX(0x260E,0,2,0)||!sdo(i,0x1016,0,1,&v,false,end)||v>1U||
+       (p.controller_heartbeat_verified?(v!=1U||!EX(0x1016,1,4,0x007F07D0)): (v&&!EX(0x1016,1,4,0U))))
+        return error("heartbeat_consumer_profile");
+#endif
     if(!sdo(i,0x6064,0,4,&v,false,end))return false;
     memcpy(&pos,&v,4);
     if(!in_range(pos,m->lower_feedback,m->upper_feedback)||absdiff(pos,m->reference_feedback)>m->neutral_tolerance_raw)return error("neutral_mismatch");
@@ -288,7 +309,27 @@ static bool precheck(unsigned i){D2dMotor *m=&p.motor[i];int64_t end=now()+20000
 #undef EX
 static bool await_hb(void){int64_t end=now()+5000000;do{if(!drain())return false;bool all=true;for(unsigned i=0;i<p.count;i++)if(!hb[i]||now()-hb[i]>p.motor[i].heartbeat_timeout_us)all=false;if(all)return true;}while(scheduler_wait(end));return error("initial_heartbeat_timeout");}
 static bool sample_neutral(unsigned i,int64_t end){uint32_t v=0;int32_t pos;if(!sdo(i,0x6064,0,4,&v,false,end))return false;memcpy(&pos,&v,4);return (absdiff(pos,p.motor[i].reference_feedback)<=p.motor[i].neutral_tolerance_raw&&in_range(pos,p.motor[i].lower_feedback,p.motor[i].upper_feedback))||error("enable_displacement");}
-static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,bool enabling){for(unsigned k=0;k<n;k++){uint32_t word=s[k].word;if(now()>=end||(!cleanup&&!fresh(now(),false)))return false;control_written=true;if(!sdo(i,0x6040,0,2,&word,true,end))return false;int64_t settle=now()+(int64_t)s[k].settle_ms*1000;if(settle>end)return false;while(now()<settle){if(!drain()&&!cleanup)return false;if(enabling&&!sample_neutral(i,end))return false;if(now()<settle)(void)scheduler_wait(settle);if(!transport())return false;}if(!expect(i,0x6041,0,2,s[k].expected,s[k].mask,end))return false;if(enabling&&!sample_neutral(i,end))return false;}return true;}
+static bool execute_steps(unsigned i,const D2dStep *s,unsigned n,int64_t end,bool enabling){
+    for(unsigned k=0;k<n;k++){
+        uint32_t word=s[k].word;
+        if(now()>=end||(!cleanup&&!fresh(now(),false))||!controller_heartbeat_service(end))return false;
+        control_written=true;
+        if(!sdo(i,0x6040,0,2,&word,true,end))return false;
+        int64_t settle=now()+(int64_t)s[k].settle_ms*1000;
+        if(settle>end)return false;
+        while(now()<settle){
+            if(!controller_heartbeat_service(end)||(!drain()&&!cleanup))return false;
+            if(enabling&&!sample_neutral(i,end))return false;
+            int64_t next=settle;
+            if(controller_hb_active&&controller_hb_due<next)next=controller_hb_due;
+            if(now()<next)(void)scheduler_wait(next);
+            if(!transport())return false;
+        }
+        if(!expect(i,0x6041,0,2,s[k].expected,s[k].mask,end))return false;
+        if(enabling&&!sample_neutral(i,end))return false;
+    }
+    return true;
+}
 static bool target(unsigned i,unsigned k,int32_t *cmd,int32_t *expected){D2dMotor *m=&p.motor[i];double a=0;if(p.motion&&k>=p.hold_cycles&&k<=p.hold_cycles+p.move_cycles){double x=(double)(k-p.hold_cycles)/p.move_cycles;a=m->amplitude_rad*0.5*(1-cos(2*PI*x));}double c=m->neutral_cmd+m->command_counts_per_rad*a,e=m->reference_feedback+m->feedback_counts_per_rad*a;if(!isfinite(c)||!isfinite(e)||c<INT32_MIN||c>INT32_MAX||e<INT32_MIN||e>INT32_MAX)return false;*cmd=(int32_t)llround(c);*expected=(int32_t)llround(e);return in_range(*cmd,m->lower_cmd,m->upper_cmd)&&in_range(*expected,m->lower_feedback,m->upper_feedback);}
 static bool bus_clean(void){D2dBusInfo b;if(!scheduler_info(&b)||b.drops||b.tec||b.rec||b.errors!=before.errors||b.state!=before.state)return error("can_error_counters");return true;}
 static bool run_cycles(void){int64_t release=now()+p.period_us;streaming=true;for(cycle=1;cycle<=p.cycles;cycle++,release+=p.period_us){while(now()<release){if(!drain()||!fresh(now(),cycle>1))return false;if(now()<release)(void)scheduler_wait(release);if(!transport())return false;}int64_t actual=now(),end=release+p.period_us;CanFrame marker={0};record(3,&marker,release);record(4,&marker,actual);if(trace_overflow)return false;stat(&release_stat,actual-release);if(last_release)stat(&period_stat,actual-last_release);last_release=actual;if(actual-release>p.release_jitter_us||actual>=end||!fresh(actual,cycle>1)||!bus_clean())return error("release_or_bus_deadline");
@@ -317,10 +358,19 @@ static void dump(void){
     printf("RESULT,D%02u,%s,%s\n",test_no,failed?"FAIL": "SOFTWARE_PASS",reason);
     if(!p.full_trace)printf("TRACE,SUMMARY_ONLY - full run trace not captured; do not claim full trace qualification\n");
     printf("LAB_ACCEPTANCE,PENDING physical observations, independent stop, cache recovery and plan-specific evidence\n");
+#ifdef DREG4S_IMAGE
+    printf("DREG4S_END,%s,cycles=%u\n",failed?"FAIL":"COMPLETE",complete);
+    fflush(stdout);
+#endif
 }
 void d2d_run(unsigned test){
     hil_active=false;controller_hb_active=false;test_no=test;setvbuf(stdin,NULL,_IONBF,0);
     printf("\n===== D%02u: POSITION INTERPOLATION =====\n",test);
+#ifdef DREG4S_IMAGE
+    const D2dProfile configured=J2_STREAM_PROFILE;
+    if(test!=12||TEST_JOINT!=2U||TEST_NODE!=2U)return;
+    p=configured;
+#else
     if(test==9U||test==10U){
         p=lab_group_profiles[test-9U];
         printf("Reviewed multi-actuator profile required.\n");
@@ -333,10 +383,11 @@ void d2d_run(unsigned test){
         if(joint<1U||joint>6U){printf("BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
         p=lab_single_profiles[joint-1U][slot];
     }
+#endif
     if(!profile_ok()){printf("BLOCKED: complete reviewed lab profile and match selected TEST_NODE for single-axis tests. No CAN initialized or motion commands sent.\n");return;}
     bin_width=(p.period_us+HIST-2)/(HIST-1);if(!bin_width)bin_width=1;
     if(p.full_trace){trace_cap=TRACE_BUDGET/sizeof(Trace);uint64_t need=(uint64_t)p.cycles*(2*p.count+3)+512U;if(need>trace_cap){printf("BLOCKED: full trace exceeds RAM budget (estimate=%llu records, capacity=%u). Use shorter capture or summary-only D08/D10.\n",(unsigned long long)need,(unsigned)trace_cap);return;}trace=calloc(trace_cap,sizeof *trace);if(!trace){printf("BLOCKED: trace allocation failed.\n");return;}}
-    printf("Only verified mode 7, RPDO4/TPDO4 pre-SYNC feedback, default IDs, no controller heartbeat required.\n");
+    printf("Only verified mode 7, RPDO4/TPDO4 pre-SYNC feedback, default IDs and the reviewed heartbeat profile.\n");
     printf("Confirm D01-D06 per motor, D07/D08 before group runs, D09 before D10; prior timing/logging before D12.\n");
     printf("Verify 2A neutralization, NMT operational, 1 Mbit/s, no other controller/SYNC, safe stop without SYNC and cached target recovery.\n");
     printf("Count=%u period=%u us cycles=%u motion=%u. No serial output during active cycles.\n",p.count,(unsigned)p.period_us,p.cycles,p.motion);
@@ -347,6 +398,10 @@ void d2d_run(unsigned test){
     for(unsigned i=0;i<p.count&&ok;i++)ok=precheck(i);
     if(ok)ok=await_hb()&&bus_clean();
     if(!ok){error("precheck_failed");(void)scheduler_info(&after);(void)d2d_bus_quiet();dump();free(trace);park();return;}
+#ifdef DREG4S_IMAGE
+    controller_hb_active=p.controller_heartbeat_verified;
+    controller_hb_due=now();
+#endif
     /* Enable individually at an externally verified neutral cache. No new
      * motion demands until every motor has passed the enable/status gate. */
     for(unsigned i=0;i<p.count&&ok;i++){D2dMotor *m=&p.motor[i];ok=execute_steps(i,m->enable,m->enable_n,now()+2000000,true);}
@@ -364,6 +419,13 @@ void d2d_run(unsigned test){
         stop_sent=st;disable_verified=dis;
     }
     if(!stop_sent||!disable_verified)error("stop_unverified");
+#ifdef DREG4S_IMAGE
+    if(disable_verified){
+        uint32_t speed=0;
+        if(!sdo(0,0x606C,0,2,&speed,false,now()+SDO_US)||
+           (speed!=0&&speed!=1&&speed!=65535U))error("disabled_speed_unverified");
+    }
+#endif
     if(!scheduler_info(&after)||after.errors!=before.errors||after.tec||after.rec||after.drops||after.state!=before.state||trace_overflow)error("final_bus_or_trace_error");
     if(!d2d_bus_quiet())error("twai_disable_failed");
     if(failed)printf("FAULT: USE INDEPENDENT STOP. Confirm safe state and clear staged targets using approved recovery. No restart.\n");

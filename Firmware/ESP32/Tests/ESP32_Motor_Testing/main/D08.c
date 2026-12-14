@@ -877,7 +877,25 @@ static unsigned w_stationary_n,w_stationary_sets;
 static int32_t w_stationary_peak;
 static unsigned w_stage,w_commands,w_samples,w_pdo3;
 static bool w_abort_attempt,w_abort_tx;
-static int64_t w_cmd_time[8];
+#ifdef DREG4V_IMAGE
+#include "j2_motion_profile.h"
+static const struct {int32_t lower_raw,upper_raw;uint32_t stopping_reserve_raw;}
+    velocity_travel=J2_VELOCITY_PROFILE;
+static bool w_suite_complete,w_suite_pass;
+static bool w_suite_active;
+static bool velocity_in_travel(uint32_t raw,bool demand){
+    int32_t position;
+    memcpy(&position,&raw,sizeof position);
+    int64_t reserve=demand?velocity_travel.stopping_reserve_raw:0;
+    return position>=(int64_t)velocity_travel.lower_raw+reserve&&position<=(int64_t)velocity_travel.upper_raw-reserve;
+}
+#define W_STAGE_CAP 12U
+#define W_TRACE_CAP 640U
+#else
+#define W_STAGE_CAP 8U
+#define W_TRACE_CAP 512U
+#endif
+static int64_t w_cmd_time[W_STAGE_CAP];
 static int64_t w_end;
 static int32_t w_target;
 static uint16_t w_cw;
@@ -887,7 +905,7 @@ static int32_t w_peak_pos,w_peak_neg;
 static struct {
     int64_t t,pdo_t;unsigned stage;int32_t target,speed;
     uint32_t position,pdo_position,pdo_speed,cw,sw,current,voltage,target_read,alarm;
-} w_log[512];
+} w_log[W_TRACE_CAP];
 static int32_t w_signed16(uint32_t v){
     int32_t n=(int32_t)(v&0xFFFFU);return n>=32768?n-65536:n;
 }
@@ -1297,9 +1315,13 @@ static bool w_entry(void){
     w_entry_alarm=u_cold_state==4U?0x20U:0U;
     if(!w_entry_snapshot(w_entry_alarm))return false;
     w_warm=w_entry_period==100U||w_entry_mode!=1U||w_entry_alarm!=0U;
-#ifdef DREG4W_IMAGE
+#if defined(DREG4W_IMAGE) || defined(DREG4V_IMAGE)
     if(w_warm||u_cold_state!=5U||w_entry_type!=255U||w_entry_cache!=0U)
         return fail("REG4W_COLD_BASELINE_REQUIRED");
+#endif
+#ifdef DREG4V_IMAGE
+    uint32_t pos;
+    if(!u_read(0x6064,0,4,&pos)||!velocity_in_travel(pos,true))return fail("VELOCITY_ENTRY_TRAVEL");
 #endif
     if(w_entry_period==100U)u_fresh_limit=350000LL;
     if(w_entry_alarm){
@@ -1484,7 +1506,7 @@ static bool w_command(uint16_t cw,int32_t target){
     w_cw=cw;w_target=target;
     if(!u_service(now()+2000LL)||!d2d_send(&f,now()+5000LL,&t))
         return fail("W_COMMAND_TX");
-    if(w_stage<8U)w_cmd_time[w_stage]=t;
+    if(w_stage<W_STAGE_CAP)w_cmd_time[w_stage]=t;
     ++w_commands;return true;
 }
 static bool w_sample(bool *zero,bool *reached){
@@ -1514,6 +1536,10 @@ static bool w_sample(bool *zero,bool *reached){
     if((w_target>0&&rpm10< -10)||(w_target<0&&rpm10>10))
         return fail("W_DIRECTION");
     if(w_cw!=2U)w_enabled=true;
+#ifdef DREG4V_IMAGE
+    if(!velocity_in_travel(position,w_target!=0)||w_samples>W_TRACE_CAP)
+        return fail("VELOCITY_TRAVEL_OR_TRACE_LIMIT");
+#endif
     *zero=rpm10>= -10&&rpm10<=10;
     *reached=w_target>0?(rpm10>=w_target*9&&rpm10<=w_target*11):
         w_target<0?(rpm10>=w_target*11&&rpm10<=w_target*9):*zero;
@@ -1657,12 +1683,34 @@ static bool w_live_segment(void){
     w_cont_stop_seen=now();w_manual_early_stop=w_stop();w_timeout_stop=!w_manual_early_stop&&!w_auto_complete;
     return true;
 }
+#ifdef DREG4V_IMAGE
+static bool w_velocity_suite(void){
+    static const struct {unsigned stage;int32_t rpm;unsigned ms;} segments[]={
+        {2,100,1800},{3,0,1800},{4,-100,1800},{5,0,1800},
+        {8,50,1300},{9,100,1800},{10,50,3200}
+    };
+    if(!w_segment(1,0x000F,0,500))return false;
+    for(unsigned i=0;i<sizeof segments/sizeof segments[0];++i){
+        if(w_stop())break;
+        if(!w_segment(segments[i].stage,0x000F,segments[i].rpm,segments[i].ms))return false;
+        if(segments[i].rpm&&!w_stop()&&!w_manual_reached)return fail("VELOCITY_NOT_REACHED");
+    }
+    w_suite_complete=!w_stop();
+    return w_segment(11,0x000F,0,1800)&&w_segment(7,2,0,600);
+}
+#endif
+
 static bool w_run(void){
     if(!u_prepare())return false;
     if(w_manual&&w_stop())return fail("W_STOP_BEFORE_ENABLE");
     w_live=true;w_end=now()+1000000LL;
     /* Enable at zero first. Positive/reverse demand allowed only after
      * verified CW, SW, alarm, measured zero speed and target readback. */
+#ifdef DREG4V_IMAGE
+    if(w_suite_active){
+        if(!w_velocity_suite())return false;
+    }else
+#endif
     if(w_manual){
         if(!w_segment(1U,0x000FU,0,500U))return false;
         if(!w_stop()){
@@ -2693,7 +2741,7 @@ static void w_test(void){
     d2d_print_errors();
     d2d_print_arbitration();
     printf("D08_W_ABORT,attempt=%u,tx_done=%u,stop_unverified=1\n",(unsigned)w_abort_attempt,(unsigned)w_abort_tx);
-    for(unsigned i=1U;i<8U;++i){
+    for(unsigned i=1U;i<W_STAGE_CAP;++i){
         if(w_cmd_time[i])printf("W_COMMAND,%u,%" PRId64 "\n",i,w_cmd_time[i]);
     }
     printf("W_SAMPLE,t_us,stage,target_rpm,sdo_velocity_raw,position_raw,cw,sw,current_raw,voltage_raw,tpdo3_t_us,tpdo3_position_raw,tpdo3_speed_hex,target_read_hex,alarm\n");
@@ -2706,6 +2754,9 @@ static void w_test(void){
             w_log[i].t,w_log[i].stage,w_log[i].target,w_log[i].speed,w_log[i].position,w_log[i].cw,w_log[i].sw,
             w_log[i].current,w_log[i].voltage,w_log[i].pdo_t,w_log[i].pdo_position,w_log[i].pdo_speed,w_log[i].target_read,w_log[i].alarm);
     }
+#ifdef DREG4V_IMAGE
+    w_suite_pass=ok;
+#endif
     if(w_auto)printf("D08_WA_END,%s,sequence_complete=%u,steps=%u,settled=%u,manual_abort=%u,timeout=%u\n",ok?"PASS":"FAIL",(unsigned)w_auto_complete,w_live_steps,w_live_settled,(unsigned)w_stop(),(unsigned)w_timeout_stop);
     if(w_live_changes){
         unsigned retained_steps=w_live_steps>16U?16U:w_live_steps;
@@ -3258,6 +3309,23 @@ static void reg_diagnostic(void){
 #endif
 
 void app_main(void){
+#ifdef DREG4S_IMAGE
+    d2d_run(12);return;
+#endif
+#ifdef DREG4V_IMAGE
+    setvbuf(stdin,NULL,_IONBF,0);
+    if(TEST_JOINT!=2U||NODE!=2U||!velocity_travel.stopping_reserve_raw||
+       (int64_t)velocity_travel.upper_raw-velocity_travel.lower_raw<=2LL*velocity_travel.stopping_reserve_raw){
+        printf("DREG4V_BLOCKED,reviewed_J2_travel_required\n");return;
+    }
+    if(!test_confirm_motion()){printf("DREG4V_END,CANCELLED\n");return;}
+    w_manual=true;
+    w_suite_active=true;
+    w_test();
+    printf("DREG4V_END,%s,sequence_complete=%u\n",w_suite_pass?"COMPLETE":"FAIL",(unsigned)w_suite_complete);
+    fflush(stdout);
+    return;
+#endif
 #ifdef DREG3A_IMAGE
     if(TEST_JOINT!=2U||NODE!=2U){printf("DREG3A_END,BLOCKED\n");return;}
     if(ar_retained.magic==AR_MAGIC){

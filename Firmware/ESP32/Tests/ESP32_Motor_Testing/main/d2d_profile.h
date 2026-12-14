@@ -24,7 +24,7 @@ typedef struct {
 typedef struct {
     bool approved; /* Set last, after actual 2A and earlier D-series gates. */
     bool pre_sync_feedback_verified,static_hold_verified,stop_without_sync_verified;
-    bool cache_recovery_verified,no_controller_heartbeat_required;
+    bool cache_recovery_verified,no_controller_heartbeat_required,controller_heartbeat_verified;
     bool group_fixture_approved; /* D09/D10 only: independent guarded actuators */
     unsigned count,cycles,hold_cycles,move_cycles;
     uint32_t period_us,release_jitter_us,feedback_timeout_us,stop_budget_us;

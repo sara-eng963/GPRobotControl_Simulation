@@ -1437,6 +1437,39 @@
     },
     {
       "batch": 4,
+      "id": "DREG4V-reversal",
+      "image": "DREG4V",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Bounded J2 velocity reversal",
+      "reason": "Reviewed transport and calibrated travel required",
+      "acceptance": "Reach both signed targets with verified zero feedback before reverse and before disable",
+      "expected": "+100 RPM, zero, -100 RPM, zero"
+    },
+    {
+      "batch": 4,
+      "id": "DREG4V-continuous",
+      "image": "DREG4V",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Continuous guarded velocity demand without target replay",
+      "reason": "Reviewed transport and calibrated travel required",
+      "acceptance": "Sustained final live target with fresh in-band feedback, then verified zero and disable",
+      "expected": "50 RPM single demand for a bounded 3.2 s segment"
+    },
+    {
+      "batch": 4,
+      "id": "DREG4V-live",
+      "image": "DREG4V",
+      "selector": "r",
+      "mode": "CAMPAIGN",
+      "scope": "Live velocity changes",
+      "reason": "Reviewed transport and calibrated travel required",
+      "acceptance": "Each nonzero live target reaches its evidence band without disable or zero-demand transition",
+      "expected": "50, 100, 50 RPM"
+    },
+    {
+      "batch": 4,
       "id": "D08-W",
       "image": "D08",
       "selector": "w,W",
@@ -1504,7 +1537,7 @@
     {
       "batch": 4,
       "id": "D06-m",
-      "image": "D06",
+      "image": "DREG4J",
       "selector": "m",
       "mode": "BLOCKED",
       "scope": "Eight bounded position moves and calibration",
@@ -1606,7 +1639,7 @@
     {
       "batch": 4,
       "id": "PHYSICAL-500HZ-POSITION",
-      "image": "D08",
+      "image": "DREG4S",
       "selector": "",
       "mode": "BLOCKED",
       "scope": "Bounded single-axis moving position trajectory with 2ms RPDO4/SYNC and measured feedback/tracking",

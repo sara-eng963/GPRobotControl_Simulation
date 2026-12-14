@@ -468,6 +468,15 @@ class Batch1EntryTests(unittest.TestCase):
         self.assertFalse(batch1_entry_state(rows,4)[0])
 
 class QualificationEvidenceTests(unittest.TestCase):
+    def test_evidence_for_application_relative_moves_requires_all_eight(self):
+        from batch4_evidence import assess_reviewed_motion
+        lines=CLEAN+["ENABLE,PASS","HOLD,PASS","STOP,PASS","DISABLE,PASS",
+                     "TRACE_OVERFLOW,0","DREG4J_END,COMPLETE,absolute=4,relative=4"]
+        lines += [f"MOVE,{i},100,100,0,100,1.0,0,4,PASS" for i in range(1,9)]
+        self.assertEqual(assess_reviewed_motion("position",lines)["D06-m"][0],"REVIEW")
+        self.assertEqual(assess_reviewed_motion("position",lines[:-1])["D06-m"][0],"FAIL")
+        self.assertEqual(assess_reviewed_motion("position",lines+["rst:0xc"])["D06-m"][0],"FAIL")
+
     def test_remaining_batch2_audits_before_commissioning_and_skips_2a(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -486,7 +495,7 @@ class QualificationEvidenceTests(unittest.TestCase):
                 with patch("batch_orchestrator.capture_position_audit",audit), \
                      patch("batch_orchestrator.git_provenance",return_value={"revision":"test"}), \
                      patch("batch_orchestrator.write_reports"), patch("builtins.print"), \
-                     patch("builtins.input",return_value="r"):
+                     patch("builtins.input",return_value="cold"):
                     run_batch2(args,Path(tmp),cases,phases,phase)
                 self.assertEqual(calls,["audit"] if status=="FAIL" else ["audit","2B-full"])
 

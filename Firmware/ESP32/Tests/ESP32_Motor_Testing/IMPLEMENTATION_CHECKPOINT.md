@@ -2,7 +2,13 @@
 
 Branch `hardware/motor-regression`. Implementation and offline verification only. Historical hardware evidence remains in place. No serial port was opened during implementation.
 
-Current qualification covers one ESP32-connected actuator. STM32 FDCAN, six-axis integration and robot-level coordination are out of scope. For J2 use the runbook's `--remaining-j2` Batch 2 sequence, which groups the outstanding cold map audit and commissioning without replaying 2A or the already captured nominal transport tests.
+Current qualification covers one ESP32-connected actuator. STM32 FDCAN, six-axis integration and robot-level coordination are out of scope. The current J2 continuation is `--phase 2C-remaining`. The older grouped `--remaining-j2` sequence is available for a fixture that still needs the cold map audit and 2B.
+
+## After J2_Qualification_Next.zip
+
+- Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
+- Three separate reviewed Batch 4 motion entry points implement calibrated absolute and controller-relative targets, bounded reversal and live/continuous velocity, and 500 Hz single-axis streaming. They require calibrated fixture data, exact transport review evidence, live entry checks and individual attended arming. The operator supplies independent motion, normal stop, physical fault and restart observations for consolidation. Begin with the runbook's calibration procedure.
+- The timed TWAI path now rejects ACK/error evidence even with nominal callback completion and latches before a follow-on command. SDK assertion root cause and the intermittent ACK source remain unresolved. No firmware was flashed during this work. Hardware motion remains pending approved calibration, transport disposition and attended testing.
 
 ## J2 follow-up
 

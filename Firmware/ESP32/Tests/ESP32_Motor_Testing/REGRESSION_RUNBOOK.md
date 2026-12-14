@@ -4,6 +4,44 @@
 
 The qualification scope is one J2 actuator through ESP32 TWAI, covering CAN transport and joint-drive behavior. STM32 FDCAN, six-axis integration and robot-level coordination are out of scope. Preserve their historical records outside the J2 acceptance decision.
 
+### Continue after J2_Qualification_Next.zip
+
+D08-a and 2B through D04N have accepted evidence. The last 2C run correctly found state `04`, requested mode 7, watchdog alarm `0020` and zero profile speed. Preserve that result. Start the existing inhibited mode-1 profile/readiness and separately authorized controlword phases with this command. The runner pauses before CAN access. Perform the safe motor power cycle then type `cold` when ready. It checks the actual disabled mode-1 entry before writes. Do not try to restore heartbeat from the retained mode-7 alarm.
+
+```powershell
+$j2 = @('--joint','2','--node','2','--model','M8025B','--port','COM3','--build-dir','D:\gp-dreg')
+python tools/run_regression.py --batch 2 --phase 2C-remaining --power-state cold --run @j2
+```
+
+**Calibrate before creating motion profiles.** Under the approved isolated fixture procedure, establish the independent physical zero, positive direction and approved limits. With the drive torque independently inhibited, capture `D06-c` at the neutral and two externally measured positions on opposite sides. Reposition only under the separate approved fixture procedure, never using the runner. Pair each raw position with the independently measured output angle and instrument uncertainty. Compute signed feedback counts per degree from the change in raw feedback divided by the measured angle change. Confirm the zero-point residual within the fixture tolerance. Establish command scaling separately from an independently verified command-to-position measurement. Record raw command and feedback bounds, the stopping reserve, the reviewed controlword/status sequence and stopping limits. Gear ratio and a stationary encoder trace alone cannot establish those values.
+
+```powershell
+python tools/run_regression.py --batch 1 --only D06-c --power-state warm @j2
+python tools/run_regression.py --motion-template position | Set-Content -Encoding utf8 J2-position.json
+python tools/run_regression.py --motion-template velocity | Set-Content -Encoding utf8 J2-velocity.json
+python tools/run_regression.py --motion-template stream | Set-Content -Encoding utf8 J2-stream.json
+```
+
+Templates are unapproved. Supply the measured calibration, reviewed control/stop sequences and supporting files relative to each profile. The transport SHA binds the assessment to the bench TX code, SDK driver and SDK configuration. The transport evidence must resolve or demonstrate containment of both open faults on the reviewed configuration before arming expanded motion. Position uses measured feedback-relative deltas converted to verified absolute SDO targets. It does not exercise a vendor-native relative trigger. Velocity uses a bounded sequence with zero before reversal, nonzero live steps and a continuous final demand. Streaming uses the existing verified-map scheduler at 2 ms with a reviewed bounded trajectory and zero-speed disabled exit. Position and streaming service a verified 127/2000 ms consumer only from a healthy, already prepared operational state. They never write consumer settings, request a mode or clear an alarm. Choose exactly the reviewed heartbeat policy in the profile.
+
+```powershell
+python tools/run_regression.py --batch 4 --motion-step position --motion-profile J2-position.json --run @j2
+python tools/run_regression.py --batch 4 --motion-step velocity --motion-profile J2-velocity.json --run @j2
+python tools/run_regression.py --batch 4 --motion-step stream --motion-profile J2-stream.json --run @j2
+```
+
+Execute one phase at a time in that order. For velocity, the CLI pauses for `cold` in the middle so the motor can be safely repowered. For position and streaming, verify the reviewed operational mode and neutral cache locally before typing `prepared`. Each test reads back the live profile before any enable. Separate local arming and a physically independent cutoff remain mandatory. A fault ends the phase. Use independent shutdown and verify safe state before any continuation. No successful nominal communication workload needs to be replayed to run these phases.
+
+**Record physical evidence.** For each accepted motion phase include `--motion-observation '<run>/motion-observation.json'` in the offline export. The record identifies `joint`, `node`, `motion_step`, `observer`, `instrument`, `time_reference`, `log`, `log_sha256`, independent `capture` filename, and the approved `fixture_review` JSON filename and SHA under `fixture_review_sha256`. Include `movement_seen: true`, `unexpected_motion: false`, `automatic_rearm: false`, `cutoff_used_to_stop: false`, `cutoff_after_test: true` and measured `stop_ms`, `stationary_ms`, `travel_deg` and `peak_error_deg` (position/stream) or `peak_error_rpm` (velocity). The fixture review contains the same numeric names under `limits`, using maxima except for minimum stationary dwell. A clean firmware trace remains REVIEW without the independent record.
+
+Perform any moving fault-stop trial only under an independently approved instrumented fault fixture. The runner does not inject a moving fault. `--fault-observation` correlates the stopped motion trace, the operator's exact `fault_type`, an independent `stationary_verified` observation and measured stopping time/travel against the hashed fixture limits. Use the same identity, log, measurement and review fields. `--restart-observation` attaches separate inhibited intentional-reset evidence after `--batch 3 --only D08-AR --power-state cold`. It requires the validated reset sequence, independent `inhibition_maintained: true`, `movement_seen: false` and `automatic_rearm: false`. Credit applies to the tested stimulus and fixture.
+
+```powershell
+python tools/run_regression.py --qualify-j2 --motion-observation '<run>\motion-observation.json' --fault-observation '<run>\fault-observation.json' --restart-observation '<run>\restart-observation.json' --export-zip 'J2_Qualification_ESP32_Final.zip'
+```
+
+Repeat `--motion-observation` for each measured phase. Omit any observation option for which independent evidence is unavailable. Existing ZIPs are never overwritten.
+
 ### Attended work available now
 
 1. Import any existing independent stop measurement using the offline observation command below. The previous bounded velocity trace verified zero demand and disabled feedback following a retained warm entry. Credit it within that scope. Repeat a bounded run only to acquire missing evidence for an approved entry and instrumented stop once the fault plan permits.
@@ -27,8 +65,8 @@ If the map audit already passed and only 2B needs a fresh cold retry, use `pytho
 | Gate | Shortest action and acceptance |
 | --- | --- |
 | Unresolved transport defects | Use the existing failing trace signatures to target a torque-inhibited investigation of the active heartbeat ACK loss and TX-slot ISR assertion. Establish a cause and verify the correction or demonstrate bounded fault containment for the released transport build. Nominal stress and isolated self-reception already have scoped evidence. Use the no-peer or self-reception procedures only if they differentiate a live hypothesis or validate a transport change. |
-| Missing implementation and calibration | Populate a reviewed J2 travel/command/feedback profile from independent measurements and connect it to the position and streaming guards. Complete gated absolute and relative moves, reversal, continuous and live-speed transitions, PDO/SYNC interpolation and moving 500 Hz dispatch. Integrate the physical fault-stop and restart observation gate before release. The dormant candidates are engineering input. |
-| Required attended validation | With the transport and profile gates closed, use one instrumented guarded motion session for bounded position and tracking, then staged velocity and reversal, then moving PDO/SYNC and 500 Hz. Retain the independent normal-stop measurement at each required endpoint. End with a separate isolated fault-stop and restart session. Stop on the first failed guard or motion fault and retain independent inhibition. The extended motion and physical fault-stop entries have no released hardware command today. |
+| Fixture and firmware validation | Populate the reviewed profiles above from independent measurements. The three Batch 4 paths and physical observation import are implemented. Their software checks and builds do not constitute hardware motion release. |
+| Required attended validation | Use the three gated phases above after the transport and profile gates close. Record independent stopping at every endpoint. End with the separate fault-stop and restart evidence. Stop on the first failed guard or motion fault and retain independent inhibition. |
 
 For persistence and vendor UI rows, collect the nameplate, UI/configuration and any required before/after power-cycle observations during the existing physical checkpoints. Use an intentional reset diagnostic only when it addresses a change or unresolved restart claim. The optional command `python tools/run_regression.py --batch 3 --only D08-AR --power-state cold @j2` needs independent continuous inhibition across reset. Shut down independently after the result and leave pending targets unresolved until reviewed. If a specific transport hypothesis needs the no-peer or self-reception fixture, use `python tools/run_regression.py --batch 3 --offline isolated @j2` with all actuators disconnected.
 

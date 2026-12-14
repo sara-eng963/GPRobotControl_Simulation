@@ -119,6 +119,9 @@ def assess(case, lines):
             return "PASS","Exact retained PRE-OP mode1 baseline; the existing inhibited D05 guard remains active"
         if entry_2b_expected(lines):
             return "PASS","J2 default mode1 entry baseline"
+        if "D05_DISCOVERY,COMPLETE_READ_ONLY,node=2,state=04,valid=23,total=23,reason=NONE" in lines and all(
+                row in lines for row in ("DISCOVERY,2,0x260E,0,2,0x00000020","DISCOVERY,2,0x6060,0,1,0x00000007")):
+            return "BLOCKED","D04N left the mode7 watchdog alarm as expected. Cold-restart the motor into disabled mode1; do not restore heartbeat to this entry."
         return "BLOCKED",entry_rejection(lines)
     if case["id"] in CONFIRM_2C or case["id"] in CHAIN_2T:
         if "D05_STARTUP,PASS" not in lines or has("D05_REG_CANCELLED"):
@@ -710,11 +713,17 @@ def main(argv=None, *, authorized_phase=False):
     p.add_argument("--qualify-j2",action="store_true",help="Consolidate J2 captures offline")
     p.add_argument("--since",help="UTC evidence cutoff for --qualify-j2 (YYYYMMDDTHHMMSSZ)")
     p.add_argument("--observation",type=Path,help="Independent normal-stop measurement record for --qualify-j2")
+    p.add_argument("--fault-observation",type=Path,help="Attended physical fault-stop evidence")
+    p.add_argument("--restart-observation",type=Path,help="Attended inhibited restart evidence")
+    p.add_argument("--motion-observation",type=Path,action="append",default=[],help="Independent position, velocity or streaming measurement record")
+    p.add_argument("--motion-step",choices=("position","velocity","stream"),help="One reviewed attended J2 Batch 4 phase")
+    p.add_argument("--motion-profile",type=Path,help="Reviewed fixture and transport record for --motion-step")
+    p.add_argument("--motion-template",choices=("position","velocity","stream"),help="Print an unapproved motion profile template offline")
     p.add_argument("--export-zip",type=Path,help="Create a new offline J2 evidence ZIP")
     p.add_argument("--phase-result",type=Path,help=argparse.SUPPRESS)
     p.add_argument("--remaining-j2",action="store_true",help="Batch 2 cold mapping audit and 2B/2C chain, skipping completed 2A")
     p.add_argument("--resume-from",type=Path,help="Continue Batch 2 from a reviewed configuration or watchdog run; follow the required power checkpoint")
-    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail","2C-profile","2C-control"),help="J2 reviewed state-dependent regression phase")
+    p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail","2C-profile","2C-control","2C-remaining"),help="J2 reviewed state-dependent regression phase")
     p.add_argument("--stop-command-evidence",type=Path,help="Original 2A run directory containing D04D.log")
     p.add_argument("--stop-observation-evidence",type=Path,help="Subsequent 2A-observe run directory containing D04E/F logs")
     p.add_argument("--joint",type=int,choices=range(1,7))
@@ -735,6 +744,15 @@ def main(argv=None, *, authorized_phase=False):
     p.add_argument("--observe-seconds",type=int)
     args=p.parse_args(argv)
     args.authorized_phase=authorized_phase
+    if args.motion_template:
+        from motion_profile import template
+        try:
+            print(json.dumps(template(ROOT,args.motion_template),indent=2))
+        except (OSError,ValueError) as exc:
+            p.error(str(exc))
+        return 0
+    if bool(args.motion_step)!=bool(args.motion_profile) or (args.motion_step and args.batch!=4):
+        p.error("Use --batch 4 with both --motion-step and --motion-profile")
     if args.remaining_j2 and (args.batch!=2 or args.power_state!="cold" or args.phase or
                               args.only or args.resume_from or args.start or args.offline):
         p.error("--remaining-j2 requires --batch 2 --power-state cold and a fresh, grouped campaign")
@@ -745,10 +763,12 @@ def main(argv=None, *, authorized_phase=False):
         since=args.since or BASELINE
         try:
             datetime.datetime.strptime(since,"%Y%m%dT%H%M%SZ")
-            return consolidate(ROOT,CASES,assess,since=since,observation=args.observation,export=args.export_zip)
+            return consolidate(ROOT,CASES,assess,since=since,observation=args.observation,export=args.export_zip,
+                               fault_observation=args.fault_observation,restart_observation=args.restart_observation,
+                               motion_observations=args.motion_observation)
         except (OSError,ValueError,KeyError) as exc:
             p.error(str(exc))
-    if args.observation or args.export_zip or args.since:
+    if args.observation or args.fault_observation or args.restart_observation or args.motion_observation or args.export_zip or args.since:
         p.error("Evidence grouping and export options require --qualify-j2")
     if args.offline:
         if args.batch not in (None,3) or args.only or args.start or args.resume_from or args.phase:
@@ -794,7 +814,7 @@ def main(argv=None, *, authorized_phase=False):
         return 0
     # Common profile selection. Joint and CAN address are different concepts.
     # J2/node2 is the only confirmed default. Other joints require real node ID.
-    if args.joint is None and args.phase is None:
+    if args.joint is None and args.phase in (None,"2C-remaining"):
         try: args.joint=int(input("Select physical joint J1-J6 (1..6): "))
         except ValueError: p.error("Invalid joint")
     if args.joint is not None and not 1<=args.joint<=6:
@@ -804,7 +824,7 @@ def main(argv=None, *, authorized_phase=False):
         except ValueError: p.error("Invalid CAN node")
     if args.node is not None and not 1<=args.node<=126:
         p.error("Invalid CAN node")
-    if args.power_state=="unknown" and args.phase is None and not args.only and not args.start and not args.offline:
+    if args.power_state=="unknown" and args.phase is None and not args.only and not args.start and not args.offline and not args.motion_step:
         answer=input("Actual startup history: cold or warm? ").strip().lower()
         if answer not in ("cold","warm"): p.error("Enter cold or warm")
         args.power_state=answer
@@ -815,7 +835,11 @@ def main(argv=None, *, authorized_phase=False):
             or args.stop_observation_evidence or args.phase_result or args.continue_known_od_timeouts
             or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Batch 4 uses its reviewed campaign; no isolated phase flags")
-        from batch4_campaign import run_batch4
+        from batch4_campaign import run_batch4,run_reviewed_motion
+        if args.motion_step:
+            if (args.joint,args.node)!=(2,2):
+                p.error("Reviewed motion currently supports J2/node 2 only")
+            return run_reviewed_motion(args,ROOT,cases)
         return run_batch4(args,ROOT,cases)
     if args.batch==3:
         if (args.phase or args.start or args.only not in (None,"DREG3R","D08-AR") or args.resume_from or args.stop_command_evidence
@@ -828,7 +852,9 @@ def main(argv=None, *, authorized_phase=False):
             p.error("D08-AR requires a separately verified cold J2/node 2 checkpoint")
         from batch3_campaign import run_batch3
         return run_batch3(args,ROOT,cases)
-    if args.batch==2 and args.phase is None:
+    if args.batch==2 and args.phase in (None,"2C-remaining"):
+        if args.phase=="2C-remaining" and (args.power_state not in ("cold","warm") or args.resume_from):
+            p.error("2C-remaining requires explicit power history and fresh mode1 verification")
         if args.only=="D08-a":
             if args.power_state!="cold" or args.resume_from or args.phase_result:
                 p.error("D08-a requires a verified cold entry and no continuation arguments")
@@ -964,8 +990,9 @@ def main(argv=None, *, authorized_phase=False):
         print("Original J2 optional OD criteria remain FAIL in raw logs; exact clean quarantined results receive VENDOR_SPECIFIC classification. No other joint inherits this behavior.")
     print("Verify sole CAN controller, actual node, 1 Mbit/s, correct supply, secured unloaded stationary fixture, continuous independent torque inhibition and independent stop. Keep these throughout. Do not run if unverified.")
     if args.power_state=="cold" and not authorized_phase:
-        print("Confirm actual cold power-up with no intervening configuration writes.")
-    if not authorized_phase and input("Type INHIBITED to authorize this bench session: ").strip()!="INHIBITED":
+        print("Perform the approved inhibited motor power cycle now. Leave configuration untouched.")
+    confirmation="cold" if args.power_state=="cold" else "inhibited"
+    if not authorized_phase and input(f"Type {confirmation} to authorize this bench session: ").strip().lower()!=confirmation:
         print("Cancelled; no build or CAN test executed.")
         return 2
     if chain2a and not authorized_phase and input("Confirm verified entry and no motor repower between cases. Type CHAIN2A: ").strip()!="CHAIN2A":

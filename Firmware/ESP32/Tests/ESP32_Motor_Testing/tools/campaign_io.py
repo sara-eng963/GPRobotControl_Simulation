@@ -85,8 +85,10 @@ def build_and_flash(args, root, folder, image, *, fence=False):
         import serial
     except ImportError as exc:
         raise RuntimeError("PySerial unavailable") from exc
+    profile=getattr(args,"motion_profile_dir",None)
     cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build),
          f"-DTEST={image}",f"-DTEST_JOINT={args.joint}",f"-DTEST_NODE={args.node}",
+         f"-DMOTION_PROFILE_DIR={profile or ''}",
          "-DTWAI_DIAG_SAMPLE_PERMILL=0","-DTWAI_DIAG_TX_FENCE=OFF",
          "-DD2D_TX_IDLE_FENCE="+("ON" if fence else "OFF"),"-p",args.port,"build","flash"]
     with (folder/(image+".build.log")).open("wb") as output:
@@ -117,6 +119,8 @@ def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=
                 line=bench.line(end)
                 if line==ready:
                     break
+                if line.startswith(image+"_BLOCKED,"):
+                    raise RuntimeError(line)
                 if line.startswith(("Guru Meditation","assert failed:","abort()")):
                     raise RuntimeError("Controller fault before dispatch")
                 if "_READY," in line and line.startswith(("REG","DREG","PROD_")):

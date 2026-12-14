@@ -29,4 +29,28 @@ static inline bool test_confirm_run(void)
         if (count < 2U) ++count;
     }
 }
+
+#ifdef REG_MOTION_IMAGE
+/* A newly flashed image can be ready before the host opens USB serial. */
+static inline bool test_confirm_motion(void)
+{
+    unsigned count=0,ticks=100U;
+    int first=0;
+    for(;;){
+        if(!count&&ticks>=100U){
+            printf("%s_READY,joint=%u,node=%u\n",REG_MOTION_IMAGE,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
+            fflush(stdout);
+            ticks=0;
+        }
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){
+            if(count)return count==1U&&first=='r';
+            continue;
+        }
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
+#endif
 #endif

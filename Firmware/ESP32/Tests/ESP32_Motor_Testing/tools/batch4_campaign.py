@@ -5,8 +5,9 @@ import re
 import subprocess
 import uuid
 from campaign_io import build_and_capture
-from batch4_evidence import assess_motion_log, normal_stop_trace
+from batch4_evidence import assess_motion_log, normal_stop_trace, assess_reviewed_motion, REVIEWED_PHASES
 from motor_profiles import PROFILES, bench_details
+from motion_profile import load_profile
 from production_probe import run_production
 from regression_report import atomic_text, git_provenance, write_reports
 
@@ -38,6 +39,59 @@ def assess_stationary(lines):
     if end and bus and 0<int(end[1])<8000 and int(end[3])>0 and 0<int(end[4])<=102000 and _clean_fence(lines) and _one(lines,"REG4K_END,")=="REG4K_END,RETURNED":
         return "PASS","Original K: active controller heartbeat and 4000 stationary feedback reads; disabled final state"
     return "FAIL","Active-mode transport or final disabled-state evidence not accepted"
+
+def run_reviewed_motion(args,root,cases):
+    """Exactly one prepared mode and one attended arming per invocation."""
+    kind=args.motion_step
+    image,ids=REVIEWED_PHASES[kind]
+    metadata={**git_provenance(root),"joint":args.joint,"node":args.node,"batch":4,
+              "power_state":args.power_state,"port":args.port,"motion_step":kind}
+    stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    folder=root/"regression-results"/(f"campaign_J2_batch4_{stamp}_{uuid.uuid4().hex[:8]}")
+    folder.mkdir(parents=True,exist_ok=False)
+    rows={cid:("BLOCKED","Reviewed motion has not been authorized") for cid in ids}
+    scheduled=[case for case in cases if case["id"] in ids]
+    dispatched=False
+    try:
+        metadata.update(bench_details(args))
+        if not PROFILES[args.joint].is_j2_reference(args.node,args.model):
+            raise ValueError("J2 nameplate and node must match the selected actuator")
+        header,review=load_profile(root,args.motion_profile,kind)
+        metadata["motion_review"]=review
+        (folder/"j2_motion_profile.h").write_text(header,encoding="utf-8")
+        args.motion_profile_dir=folder
+        if kind=="velocity":
+            prompt=("With independent inhibition active, perform the safe J2 motor power cycle now. "
+                    "Type cold when the secured fixture and cold disabled entry are ready: ")
+            required="cold"
+        else:
+            mode=1 if kind=="position" else 7
+            prompt=(f"Prepare the reviewed disabled operational mode {mode} and neutral cache under independent inhibition. "
+                    "This test does not change mode or heartbeat configuration. Type prepared when ready: ")
+            required="prepared"
+        if input(prompt).strip().lower()==required:
+            if kind=="velocity":
+                metadata["power_state"]="cold"
+            identity=run_production(args,root,folder)["PROD-identity"]
+            if identity[0]!="PASS":
+                raise ValueError("Live J2 identity rejected")
+            if input(f"Confirm an attended {kind} trial, approved travel and a verified independent cutoff at hand. Enter ARM: ").strip()=="ARM":
+                dispatched=True
+                lines=build_and_capture(args,root,folder,image,f"{image}_READY,joint=2,node=2",
+                    "r",f"{image}_END,",fence=True,allow_stop=kind=="velocity")
+                rows.update(assess_reviewed_motion(kind,lines))
+    except (OSError,RuntimeError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt,EOFError) as exc:
+        rows=dict.fromkeys(ids,("FAIL" if dispatched else "BLOCKED",str(exc) or "Interrupted"))
+        if dispatched:
+            print("Use independent shutdown and verify the actual safe state. No further steps will run.")
+    finally:
+        atomic_text(folder/"metadata.json",json.dumps(metadata,indent=2)+"\n")
+        write_reports(folder,scheduled,rows,metadata,{cid:folder/(image+".log") for cid in ids})
+    print("Motion evidence",folder)
+    for cid in ids:
+        print(cid,*rows[cid])
+    return int(any(status!="PASS" for status,_ in rows.values()))
+
 
 def run_batch4(args,root,cases):
     metadata={**git_provenance(root),"joint":args.joint,"node":args.node,"batch":4,
@@ -89,6 +143,9 @@ def run_batch4(args,root,cases):
             return finish()
         print("Stationary active-mode transport passed. DREG4W previously had an ACK failure with unverified stop; this does not prove the fault fixed.")
         print("Only an attended bounded 100 RPM trial is available. Safely switch motor power off as K requires. Re-establish a known cold disabled state using the approved bench procedure, with verified rated supply and independent cutoff.")
+        if input("After the actual safe motor power cycle, type cold, or leave blank to finish without moving: ").strip().lower()!="cold":
+            rows["DREG4W"]=("BLOCKED","Cold motion checkpoint declined")
+            return finish()
         if input("Confirm physical stop, guarded unloaded free rotation, travel clearance, verified cold disabled state and tested independent cutoff within reach; type ARM100 to authorize this one bounded motion trial, or anything else to finish: ").strip()!="ARM100":
             rows["DREG4W"]=("BLOCKED","Separate physical motion authorization not supplied")
             return finish()

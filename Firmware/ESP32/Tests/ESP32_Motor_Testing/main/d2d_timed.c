@@ -94,10 +94,14 @@ bool d2d_wait(int64_t deadline){
 }
 static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allow_arb){
     last_tx=(D2dTxDiagnostic){.start_us=esp_timer_get_time(),.deadline_us=deadline,.id=f->id,.submit_rc=-1};
-    if(!d2d_transport_ok()||esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return tx_result(1,false);
+    if(!d2d_transport_ok()||xTaskGetCurrentTaskHandle()!=owner||
+       esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return tx_result(1,false);
     TxDone d;if(xQueueReceive(txq,&d,0)==pdTRUE){failed=true;return tx_result(2,false);}
     D2dBusInfo before={0};
     const uint32_t event_before=error_events;
+    /* An unexplained error between requests can arrive after TX-done.
+     * In particular, never follow an ACK failure with a new demand or SYNC. */
+    if(event_before!=arbitration_recovered||error_trace_drops){failed=true;return tx_result(1,false);}
     if(allow_arb&&(!d2d_info(&before)||before.tec||before.rec||before.drops||before.errors!=arbitration_recovered||event_before!=arbitration_recovered||error_trace_drops)){failed=true;return tx_result(1,false);}
 #ifdef D2D_TX_IDLE_FENCE
     /* Candidate: driver TX callback alone does not certify idle.
@@ -121,7 +125,8 @@ static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allo
             }
             ++fence_after;
 #endif
-            if(d.matched&&d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok())return tx_result(7,true);
+            if(d.matched&&d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok()&&
+               error_events==event_before&&!error_trace_drops)return tx_result(7,true);
             /* Single-shot failed before a full frame was transmitted.
              * Accept only one positively correlated pure arbitration loss.
              * Never clear failed after an ambiguous timeout or bus error. */

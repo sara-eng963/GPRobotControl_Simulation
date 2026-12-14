@@ -121,7 +121,8 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
         print("Batch 2 state changes blocked. Evidence:",campaign)
         return 1
     remaining=args.remaining_j2
-    phases=REMAINING_PHASES if remaining else PHASES
+    only_2c=getattr(args,"phase",None)=="2C-remaining"
+    phases=("2C-profile","2C-control") if only_2c else REMAINING_PHASES if remaining else PHASES
     if args.resume_from:
         from run_regression import reviewed_2b_resume, reviewed_2c_resume, reviewed_control_resume
         try:
@@ -179,12 +180,14 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
                 reached_all=False
                 continue
             warm=phase in ("2B-tail","2C-control") or (phase=="2A" and args.power_state=="warm")
+            confirmed=False
             if phase=="2C-profile":
-                startup=input("2C entry check. Enter cold after verified motor repower, warm for retained inhibited mode1, or skip: ").strip().lower()
+                startup=input("2C: maintain independent physical inhibition. After actual motor repower and before any commands, type cold. For unchanged disabled mode1, type warm. Otherwise type skip: ").strip().lower()
                 if startup not in ("cold","warm"):
                     reached_all=False
                     break
                 warm=startup=="warm"
+                confirmed=True
             if warm:
                 if phase=="2A":
                     print("\nWarm start: the live read-only entry must match the original reviewed 2A mode1 baseline. No automatic recovery.")
@@ -196,8 +199,8 @@ def run_batch2(args, root, cases, phase_ids, run_phase):
             else:
                 print(f"\nCheckpoint: {phase}. Actual cold motor startup required.")
                 print("Use your approved safe power-cycle procedure; maintain independent torque inhibition. No automated power cycle.")
-                prompt="Confirm actual cold startup, stationary fixture, rated supply, sole controller, independent cutoff and continuous inhibition. Enter r: "
-            if input(prompt).strip()!="r":
+                prompt="Perform the safe motor power cycle now, with stationary fixture, rated supply, sole controller, independent cutoff and continuous inhibition. Type cold when ready: "
+            if not confirmed and input(prompt).strip().lower()!=("r" if warm else "cold"):
                 reached_all=False
                 break
             if remaining and phase=="2B-full":
