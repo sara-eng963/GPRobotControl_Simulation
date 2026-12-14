@@ -31,3 +31,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE TWAI_DIAG_SAMPLE_PERMILL=${T
 if(TWAI_DIAG_TX_FENCE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TWAI_DIAG_TX_FENCE=1)
 endif()
+
+# DACK alone enables ACK bypass. Not available to normal/real-time images.
+if("${TEST}" STREQUAL "DACK")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TWAI_DIAG_ACK_PROBE=1)
+endif()
