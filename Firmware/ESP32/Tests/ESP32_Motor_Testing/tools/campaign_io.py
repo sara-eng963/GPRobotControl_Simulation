@@ -8,7 +8,7 @@ import time
 
 FAULT_PREFIXES=("rst:","Guru Meditation","assert failed:","abort()")
 
-def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=False, timeout=180):
+def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=False, timeout=180, allow_stop=False):
     """One image, exact identity handshake, one authorized selector, raw evidence."""
     idf=os.environ.get("IDF_PATH")
     if not idf:
@@ -37,12 +37,26 @@ def build_and_capture(args, root, folder, image, ready, key, terminal, *, fence=
                     break
                 if line.startswith(("Guru Meditation","assert failed:","abort()")):
                     raise RuntimeError("Controller fault before dispatch")
-                if "_READY," in line and line.startswith(("REG3O_","REG3R_","REG4P_","REG_READY,")):
+                if "_READY," in line and line.startswith(("REG3O_","REG3R_","REG4P_","REG4K_","REG4W_","REG_READY,")):
                     raise RuntimeError("Unexpected image or identity: "+line)
+            poll=None
+            if allow_stop:
+                if os.name!="nt":
+                    raise RuntimeError("Motion console stop bridge currently reviewed for Windows only; no arming")
+                import msvcrt
+                requested=False
+                def poll():
+                    nonlocal requested
+                    while msvcrt.kbhit():
+                        ch=msvcrt.getwch()
+                        if ch=="0" and not requested:
+                            bench.send("0")
+                            requested=True
+                print("Press 0 for ordinary stop. Independent physical cutoff remains mandatory; use it immediately on fault.")
             bench.send(key)
             end=time.monotonic()+timeout
             while True:
-                line=bench.line(end)
+                line=bench.line(end,poll=poll)
                 lines.append(line)
                 if line.startswith(FAULT_PREFIXES):
                     raise RuntimeError("Unexpected controller reset/fault: "+line)
