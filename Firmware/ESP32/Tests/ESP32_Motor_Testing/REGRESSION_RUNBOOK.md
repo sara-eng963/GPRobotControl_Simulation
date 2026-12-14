@@ -5,12 +5,12 @@ No production sources changed. Existing D01–D12 and D04B–N standalone target
 
 ## Four batches
 
-The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (114 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 114 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
+The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (115 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 115 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
 
 | Batch | Inventory | Automated in this revision |
 |---|---:|---:|
 | 1 Discovery and communication | 24 | 23 candidate entries |
-| 2 Configuration and commissioning | 36 | 9 cases in candidate 2A chain (J2 only); remaining state-specific procedures retained |
+| 2 Configuration and commissioning | 37 | 9 cases in 2A; 4 in candidate 2B-config (J2 only); remaining procedures retained |
 | 3 Timing and fault containment | 38 | 0; profile/system qualification required |
 | 4 Physical motion and integration | 16 | 0; existing locks/physical prerequisites retained |
 
@@ -78,3 +78,13 @@ python tools/run_regression.py --batch 2 --phase 2A-observe --joint 2 --node 2 -
 ### Reproduced J2 vendor-specific STOP communication behavior — 14 Dec 2026
 Run J2_node2_20261214T002242Z: D04E PASS; D04F PASS, one completed TX and no response/abort, TEC/REC/bus errors/drops 0. D04D original expectation of observed 04 is not met; the combination of targeted STOP TX, prior healthy PRE-OP, subsequent passive silence and bounded read timeout reproduces the December 11 characterization on M8025B J2. This is an observed vendor-specific communication behavior, not proof of actual NMT state, formal vendor intent, normative CANopen compliance or physical torque removal. Do not inherit it on J3. 
 D04D adds a total-RX count to the original 1.5 s STOP observation, without changing commands, timing or original verdict. In a future full 2A run, exact J2 STOP candidate evidence with zero RX and 16/16 TX is REVIEW until both D04E/F pass; then D04D row is VENDOR_SPECIFIC, explicitly retaining the failed original 04 criterion. Other mismatches stop. D04G/H remain guarded, local-confirmation tests. The new 2A-recover phase requires both original local evidence directories; runner verifies identity, order, raw D04D/E/F outcomes, and operator verifies retained power/state and no intervening commands. D04G still checks fresh passive silence; D04H retains all three original cycles. No actuator reset, enable, target, SYNC or automatic state repair. Candidate host changes and added instrumentation pending verification.
+
+### J2 2A recovery completion — 14 Dec 2026
+Run J2_node2_20261214T002641Z: D04G PASS, D04H PASS with all three repeatability cycles, 57/57 TX, zero TEC/REC/bus errors/RX drops, TX unblocked. Final mapping readbacks 1603:00=1,1603:01=607A0020,1403:01=502; left PRE-OP. Across three separate runs all nine 2A entries exercised; D04-fast remains REVIEW and D04D original 04 criterion unconfirmed with vendor-specific silence characterized. Single uninterrupted revised 2A branch not yet exercised. No physical stop or torque qualification.
+
+### Candidate 2B-config — cold commissioning
+Separate DREG2B image with original D04I/J/K and D05 read-only discovery. Safe operator-controlled motor cold restart required before this phase; no automatic power cycling. Entry requires verified cold disabled operational profile (including cache0,261C0,RPDO4 FF and producer1000), independently verified continuous torque inhibition, rated supply, secured unloaded fixture, independent stop and sole controller. Original local confirmation and checks retained. I/J known 6061/2620 timeout pattern classified VENDOR_SPECIFIC only when original characterization completes with clean counters; review checkpoint CONTINUE2B required. No actual mode verification inferred from 6060. K checks eleven fields; no motion or target command. Keep motor powered through I/J/K. Original OD abort/modes/recover and watchdog L/M/N remain pending separate automation. Candidate not built or tested here.
+
+```powershell
+python tools/run_regression.py --batch 2 --phase 2B-config --joint 2 --node 2 --port COM3 --build-dir D:\gp-dreg --power-state cold
+```
