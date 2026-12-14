@@ -466,29 +466,42 @@
     },
     {
       "batch": 2,
+      "id": "2C-entry",
+      "image": "D05D",
+      "selector": "d",
+      "mode": "CHAIN",
+      "scope": "Cold mode1 read-only entry check",
+      "reason": "Verify original cold baseline before profile tests",
+      "stage": "2C_MODE1",
+      "entry": "Actual operator-controlled cold power-up; independently inhibited",
+      "exit": "Verified original cold mode1 baseline",
+      "power": "Keep power through p/r"
+    },
+    {
+      "batch": 2,
       "id": "D05-p",
-      "image": "D05",
+      "image": "D05P",
       "selector": "p",
-      "mode": "LEGACY",
+      "mode": "CHAIN",
       "scope": "Profile retention",
       "reason": "Original prerequisites and per-joint reviews retained",
       "stage": "2C_MODE1",
-      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "entry": "Verified cold operational mode1 baseline, independently inhibited",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Warm only if guards match; no forced state writes"
+      "power": "Cold checkpoint after watchdog tests"
     },
     {
       "batch": 2,
       "id": "D05-r",
-      "image": "D05",
+      "image": "D05R",
       "selector": "r",
-      "mode": "LEGACY",
+      "mode": "CHAIN",
       "scope": "Recovery readiness",
       "reason": "Original prerequisites and per-joint reviews retained",
       "stage": "2C_MODE1",
-      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "entry": "Retained D05-p 04/0020 mode1 baseline, independently inhibited",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Warm only if guards match; no forced state writes"
+      "power": "Retain motor power after D05-p"
     },
     {
       "batch": 2,
