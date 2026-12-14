@@ -1,7 +1,7 @@
 /* Regression image: original test entry points, isolated by explicit reboot.
  * No automatic dispatch after boot. No motor-power cycling by this firmware.
- * No write-capable test images are linked except the original D06 source;
- * D06 is exposed solely through its read-only capture entry point. */
+ * D05 and D06 are exposed solely through their read-only entry points;
+ * their original write-capable menu entry points are not dispatched. */
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
@@ -14,6 +14,7 @@ void reg_d02_main(void);
 void reg_d03_main(void);
 void reg_d04_main(void);
 void reg_d06_capture(void);
+void reg_d05_discovery(void);
 
 static void read_command(char *out, size_t cap, bool ready)
 {
@@ -60,6 +61,7 @@ void app_main(void)
         else if(!strcmp(command,"D02"))run=reg_d02_main;
         else if(!strcmp(command,"D03"))run=reg_d03_main;
         else if(!strcmp(command,"D04"))run=reg_d04_main;
+        else if(!strcmp(command,"D05D"))run=reg_d05_discovery;
         else if(!strcmp(command,"D06C"))run=reg_d06_capture;
         if(!run){
             printf("REG_REJECTED\n");
