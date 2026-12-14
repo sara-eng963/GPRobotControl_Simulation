@@ -1104,6 +1104,15 @@
     },
     {
       "batch": 4,
+      "id": "DREG4W",
+      "image": "DREG4W",
+      "selector": "W",
+      "mode": "LEGACY",
+      "scope": "Supervised bounded J2 +100 motor RPM, measured normal zero/disable, ordinary early stop option",
+      "reason": "Separate fenced bench candidate; requires cold disabled state, rated supply and locally verified independent cutoff; no production release"
+    },
+    {
+      "batch": 4,
       "id": "D08-W",
       "image": "D08",
       "selector": "w,W",
