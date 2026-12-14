@@ -1,4 +1,4 @@
-/* J2 cold-start mode/configuration regression only. Original I/J/K
+/* J2 cold-start mode/configuration regression only. Original I/J/K, OD diagnostics and L/M/N
  * entry guards and explicit confirmations retained. No motion commands. */
 #include <stdio.h>
 #include <stdbool.h>
@@ -11,6 +11,10 @@ void reg_d05_discovery(void);
 void reg_d04i_main(void);
 void reg_d04j_main(void);
 void reg_d04k_main(void);
+void reg_d03_main(void);
+void reg_d04l_main(void);
+void reg_d04m_main(void);
+void reg_d04n_main(void);
 
 static void read_command(char *out, size_t cap, bool ready)
 {
@@ -57,6 +61,10 @@ void app_main(void)
         else if(!strcmp(command,"D04I"))run=reg_d04i_main;
         else if(!strcmp(command,"D04J"))run=reg_d04j_main;
         else if(!strcmp(command,"D04K"))run=reg_d04k_main;
+        else if(!strcmp(command,"D03"))run=reg_d03_main;
+        else if(!strcmp(command,"D04L"))run=reg_d04l_main;
+        else if(!strcmp(command,"D04M"))run=reg_d04m_main;
+        else if(!strcmp(command,"D04N"))run=reg_d04n_main;
         if(!run){
             printf("REG_REJECTED\n");
             fflush(stdout);
