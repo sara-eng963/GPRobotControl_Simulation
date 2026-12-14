@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 
 void reg_d04_main(void);
+void reg_d05_discovery(void);
 void reg_d04b_main(void);
 void reg_d04c_main(void);
 void reg_d04d_main(void);
@@ -59,7 +60,8 @@ void app_main(void)
     for(;;){
         read_command(command,sizeof command,true);
         void (*run)(void)=NULL;
-        if(!strcmp(command,"D04"))run=reg_d04_main;
+        if(!strcmp(command,"D05D"))run=reg_d05_discovery;
+        else if(!strcmp(command,"D04"))run=reg_d04_main;
         else if(!strcmp(command,"D04B"))run=reg_d04b_main;
         else if(!strcmp(command,"D04C"))run=reg_d04c_main;
         else if(!strcmp(command,"D04D"))run=reg_d04d_main;
