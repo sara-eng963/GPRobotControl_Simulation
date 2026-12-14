@@ -88,6 +88,7 @@ def assess_readonly(lines, joint=None, node=None):
 def run_batch3(args,root,cases):
     if not (1<=args.joint<=6 and 1<=args.node<=126):
         return 2
+    read_only_retest=getattr(args,"only",None)=="DREG3R"
     revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
     if subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=root,text=True).strip():
         print("Tracked changes detected; no campaign executed.")
@@ -97,7 +98,7 @@ def run_batch3(args,root,cases):
     folder.mkdir(parents=True,exist_ok=False)
     rows={c["id"]:("BLOCKED","Not integrated: "+c["reason"]) for c in cases}
     for cid in READ_IDS+tuple(HOST_CASES)+tuple(OFFLINE_CASES):
-        rows[cid]=("NOT RUN","Not reached")
+        rows[cid]=("NOT RUN","Excluded from standalone read-only retest" if read_only_retest and cid not in READ_IDS else "Not reached")
     def save():
         with (folder/"results.csv").open("w",newline="",encoding="utf-8") as f:
             writer=csv.writer(f)
@@ -114,6 +115,10 @@ def run_batch3(args,root,cases):
             print(f"{cid:28} {status:12} {why}")
         full=all(status=="PASS" for status,_ in rows.values())
         print("Full Batch 3:", "PASS" if full else "NOT QUALIFIED")
+        if read_only_retest:
+            ok=all(rows[cid][0]=="PASS" for cid in READ_IDS)
+            print("Standalone DREG3R:", "PASS" if ok else "FAIL")
+            return 0 if ok else 1
         return 0 if full else 1
     (folder/"metadata.json").write_text(json.dumps({"joint":args.joint,"node":args.node,"batch":3,"revision":revision,"port":args.port,"power_state":args.power_state,"scope":"Selected-node disabled-state read-only and offline cases"},indent=2),encoding="utf-8")
     save()
@@ -121,7 +126,7 @@ def run_batch3(args,root,cases):
         print("Offline runner checks failed; no hardware access.")
         return finish()
     cc=os.environ.get("CC") or next((p for n in ("cc","gcc","clang") if (p:=shutil.which(n))),None)
-    for cid,marker in HOST_CASES.items():
+    for cid,marker in (() if read_only_retest else HOST_CASES.items()):
         if not cc:
             rows[cid]=("BLOCKED","Native host C compiler unavailable")
             continue
@@ -137,7 +142,7 @@ def run_batch3(args,root,cases):
     if any(rows[cid][0]=="FAIL" for cid in HOST_CASES):
         print("Host test failure; no hardware access.")
         return finish()
-    print("Batch 3 includes eight original offline firmware tests followed by selected-node read-only transport.")
+    print("Standalone selected-node read-only transport retest; prior results unchanged." if read_only_retest else "Batch 3 includes eight original offline firmware tests followed by selected-node read-only transport.")
     print("No state restoration, torque enable, configuration writes or motion.")
     model=input("Actual actuator nameplate/model: ").strip()
     supply=input("Measured model-rated supply (value and units): ").strip()
@@ -150,22 +155,24 @@ def run_batch3(args,root,cases):
         return finish()
     from campaign_io import build_and_capture
     try:
-        offline=build_and_capture(args,root,folder,"DREG3O",
-            f"REG3O_READY,joint={args.joint},node={args.node},physical_can_tx=0",
-            "O","REG3O_END,")
-        rows.update(assess_offline(offline))
-        save()
-        if any(rows[cid][0]!="PASS" for cid in OFFLINE_CASES):
-            print("Offline firmware checks failed; no motor CAN test executed.")
-            return finish()
+        if not read_only_retest:
+            offline=build_and_capture(args,root,folder,"DREG3O",
+                f"REG3O_READY,joint={args.joint},node={args.node},physical_can_tx=0",
+                "O","REG3O_END,")
+            rows.update(assess_offline(offline))
+            save()
+            if any(rows[cid][0]!="PASS" for cid in OFFLINE_CASES):
+                print("Offline firmware checks failed; no motor CAN test executed.")
+                return finish()
         live=build_and_capture(args,root,folder,"DREG3R",
             f"REG3R_READY,joint={args.joint},node={args.node}","R","REG3_END,")
         rows.update(assess_readonly(live,args.joint,args.node))
     except (OSError,RuntimeError,TimeoutError,subprocess.CalledProcessError,KeyboardInterrupt) as exc:
         print("Campaign stopped:",exc,"No retry or automatic continuation.")
-        for cid in OFFLINE_CASES:
-            if rows[cid][0]=="NOT RUN":
-                rows[cid]=("FAIL","Offline execution incomplete")
-        if all(rows[cid][0]=="PASS" for cid in OFFLINE_CASES):
+        if not read_only_retest:
+            for cid in OFFLINE_CASES:
+                if rows[cid][0]=="NOT RUN":
+                    rows[cid]=("FAIL","Offline execution incomplete")
+        if read_only_retest or all(rows[cid][0]=="PASS" for cid in OFFLINE_CASES):
             rows[READ_IDS[0]]=("FAIL",str(exc) or "Operator interrupted")
     return finish()
