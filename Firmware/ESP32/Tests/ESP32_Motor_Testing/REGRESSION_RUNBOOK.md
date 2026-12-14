@@ -5,12 +5,12 @@ No production sources changed. Existing D01–D12 and D04B–N standalone target
 
 ## Four batches
 
-The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (113 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 113 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
+The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (114 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 114 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
 
 | Batch | Inventory | Automated in this revision |
 |---|---:|---:|
 | 1 Discovery and communication | 24 | 23 candidate entries |
-| 2 Configuration and commissioning | 35 | 0; original state-specific procedures retained |
+| 2 Configuration and commissioning | 36 | 9 cases in candidate 2A chain (J2 only); remaining state-specific procedures retained |
 | 3 Timing and fault containment | 38 | 0; profile/system qualification required |
 | 4 Physical motion and integration | 16 | 0; existing locks/physical prerequisites retained |
 
@@ -26,7 +26,7 @@ The runner asks for confirmed node, actual nameplate, measured rated supply and 
 
 D04 requires all three operator-approved timing arguments `--hb-timeout`, `--feedback-timeout`, `--observe-seconds`; no fabricated defaults. If not supplied its row is BLOCKED. D06 captures 16 samples; no calibrated angle asserted. D03 retains original strict acquisition verdict. Default: failure stops the sequence. J2/node2 may opt into `--continue-known-od-timeouts` for the exact historical 2620/6061 terminal timeouts only, after unchanged read counts, clean counters and a 2.5 s same-driver receive-only quarantine (no orphan SDO or unexpected heartbeat/EMCY; at least two stable heartbeats). Original FAIL remains FAIL. This is a finite bench observation, not a proven bound or permission for writes/motion. Other joints have no inherited exception. After reviewing the raw log and establishing a safe new read-only baseline, explicit `--start <ID>` starts a separate evidence run, not an inherited PASS or automatic retry. `--only <ID>` executes exactly one automated Batch 1 case. Power history defaults to unknown; a cold snapshot needs operator-confirmed actual cold power-up, not just an ESP32 reset. No automatic motor power cycle. D04 is last because missing idle TPDO4 can deliberately latch feedback loss.
 
-Use `python tools/run_regression.py --batch 2 --plan` (or 3/4) to inspect the other batches. Those batches are not executable by the runner yet. J2 hard-coded tests remain blocked on J3 until raw M8010 evidence and reviewed per-joint guards are available. Existing J2 motion lock WL-PANIC-01 remains unchanged. No second-board tests with a motor connected.
+Use `python tools/run_regression.py --batch 2 --plan` (or 3/4) to inspect other batches. Batch 2 phase 2A has a separate J2-only candidate runner; remaining Batch 2 cases and Batches 3–4 are not automated. J2 hard-coded tests remain blocked on J3 until raw M8010 evidence and reviewed per-joint guards are available. Existing J2 motion lock WL-PANIC-01 remains unchanged. No second-board tests with a motor connected.
 
 Evidence: `regression-results/J<joint>_node<node>_<UTC>/metadata.json`, `session.log`, individual logs and `results.csv`. CSV is per-case evidence, not automatic tracker status mutation. Retain all FAIL/REVIEW/BLOCKED/NOT RUN rows; don't promote a capture to full physical PASS. Compare raw configuration with 2A and manufacturer manual.
 
@@ -48,8 +48,22 @@ External short build directory resolved Windows build failure. User-provided ter
 - Separate cold D08-I → C (mode7 PRE-OP, cache still zero before C); no motor repower between them. D08 lowercase a requires cold disabled mode1, uppercase A/AP requires verified disabled operational mode1; AS/AT/AF can use reviewed warm states. AR deliberately stages an unsynchronized marker then resets ESP32; terminal experiment, no further SYNC or automatic restart. The original shutdown instruction remains. GP and other fault tests are independent terminal experiments.
 - D08 N/V/B contain historical fixed raw encoder-cache values (087A1E34 / 087A1E26); not reproducible simply by re-powering. Preserve original tests and evidence; a reusable regression variant needs reviewed per-run anchors and unchanged tolerances. Do not remove these cases or loosen guards to force acceptance.
 - Original D04 cold observation used 1500 ms heartbeat timeout, 3000 ms feedback timeout, 15 s observation with verified 1000 ms producer; retest after D04C used 300/3000/10 s with 100 ms producer. These are two separate cases, not a universal parameter set.
-Batch 2–4 remain state-planned but not automated. No motor power cycle is initiated by runner or ESP32.
+Remaining Batch 2 and Batches 3–4 remain state-planned but not automated. No motor power cycle is initiated by runner or ESP32.
 
 ### J2 resumed Batch 1 run — 14 Dec 2026
 User-provided log folder J2_node2_20261213T235833Z: D03-mode (6061) and D03-limit (2620) each returned two successful baseline uploads (6041=0414, 260E=0), one timeout, 3/3 physical TX confirmations, zero TEC/REC/bus errors/RX drops, no TX block; observed stable 05 heartbeat across receive-only quarantine, three and two heartbeats respectively. Both original acquisition verdicts remain FAIL; runner printed REG_EXPECTED_FAILURE_RETAINED for each, with explicit REG_RESTART and normal SW_CPU_RESET between cases. No evidence of transport failure or automatic motor repower. No D04 run because timing arguments absent. Prior snapshot run and resumed run are separate evidence records; NOT RUN in resumed CSV does not erase prior results. Firmware boot warning 4 MB physical flash versus 2 MB image header is retained as an unrelated configuration issue, not a proven cause of OD timeout.
 D05-d (original 23-register read-only path) added to DREG before final D04. Candidate not yet built or physically executed. Original D04 timing values on J2 at 1000 ms producer were 1500 ms heartbeat timeout, 3000 ms feedback timeout, 15 s duration. Use those only for verified matching entry; do not assume cold power cycle from heartbeat cadence. D04 result is REVIEW pending independent assessment. 2A-UI remains manual. No write-capable test newly exposed.
+
+### J2 Batch 1 final resumed run — 14 Dec 2026
+User-reported run J2_node2_20261214T000240Z: D05-d PASS; D04 REVIEW, terminal latch required review, 15 displayed heartbeat samples, last three state05 with 1000000us intervals. Complete D04 counters, feedback latch and timing summary not supplied in this excerpt; no heartbeat/fault qualification beyond observed evidence inferred. Across three J2 runs all 23 Batch 1 automated paths were exercised, not all passed; the manual 2A-UI case remains separate. New cold-provenance and isolated execution options still require verification. No prior hardware results erased.
+
+### Candidate Batch 2A — J2 first
+Separate DREG2A image; original D04B–H and D04 bodies unchanged. Fresh D05 discovery is used as an additional read-only entry guard: 23 exact object/subindex/width rows, node2, state05, CW0002/SW0414/alarm0, requested mode1, producer1000ms, consumer node127/2000ms, known electronic gear and PDO4 settings, stationary raw velocity and model-rated supply (32.4–39.6 V). These checks are not independent physical torque inhibition. No state preparation or power cycle is automatically commanded.
+
+Run only with independently verified continuous physical torque inhibition across all transitions, secured unloaded fixture, correct supply, sole controller and independent stop. Keep the motor powered throughout the chain. Choose actual power history; the warm command below assumes the same retained configuration from Batch 1:
+
+```powershell
+python tools/run_regression.py --batch 2 --phase 2A --joint 2 --node 2 --port COM3 --build-dir D:\gp-dreg --power-state warm --hb-timeout 300 --feedback-timeout 3000 --observe-seconds 10
+```
+
+Sequence: 2A-entry → D04B → D04C → D04-fast → D04D → D04E → D04F → D04G → D04H. Original state-changing tests retain their local r confirmation. D04-fast remains REVIEW; only the reviewed historical healthy idle-feedback-only pattern (100 ms producer, no heartbeat loss, no invalid frames, expected missing idle TPDO4 latch, clean counters, 80–120 ms observed heartbeat intervals) permits a separate local CONTINUE2A checkpoint. This extra conservative interval check is a runner decision, not a new manufacturer guarantee. D04D STOP must precede E/F and G; D04H retains all three cycles. Expect PRE-OP at completion; no NMT START, reset of actuator, enable, target, SYNC, save or automatic recovery added. Verify independent inhibition throughout. ESP32 software resets between tests require normal SW_CPU_RESET evidence. Unexpected outcome, cancellation or altered state stops the chain. Do not resume a stateful chain midstream or repeat blindly after partial writes; retain logs and review current baseline. Candidate source and host tests are committed but not compiled or executed on the bench yet. Batch 2B/3/4 are not authorized by this runner.
