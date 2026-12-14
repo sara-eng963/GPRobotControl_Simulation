@@ -1138,18 +1138,27 @@
       "id": "DREG4P",
       "image": "DREG4P",
       "selector": "P",
-      "mode": "LEGACY",
+      "mode": "CAMPAIGN",
       "scope": "J2 motion-path timed transport preflight: 16000 W-order read-only uploads, one classified arbitration retry",
-      "reason": "Standalone read-only candidate; does not release motion lock"
+      "reason": "Selected-node read-only disabled snapshot; fence mandatory in runner"
+    },
+    {
+      "batch": 4,
+      "id": "DREG4K",
+      "image": "DREG4K",
+      "selector": "K",
+      "mode": "CAMPAIGN",
+      "scope": "Original D08-K active-mode stationary heartbeat and 4000 feedback reads",
+      "reason": "J2 M8025B only, independent continuous inhibition; no enable or nonzero demand"
     },
     {
       "batch": 4,
       "id": "DREG4W",
       "image": "DREG4W",
       "selector": "W",
-      "mode": "LEGACY",
+      "mode": "CAMPAIGN",
       "scope": "Supervised bounded J2 +100 motor RPM, measured normal zero/disable, ordinary early stop option",
-      "reason": "Separate fenced bench candidate; requires cold disabled state, rated supply and locally verified independent cutoff; no production release"
+      "reason": "J2-only bounded motion after clean preflight and active-mode stress, separate physical authorization; previous fault remains open"
     },
     {
       "batch": 4,
