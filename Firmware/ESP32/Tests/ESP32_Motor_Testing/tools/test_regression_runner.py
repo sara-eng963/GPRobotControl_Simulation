@@ -1,7 +1,9 @@
 """No-hardware checks for the regression runner. No serial or build invoked."""
 import unittest
 from types import SimpleNamespace
-from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, CHAIN_2B, entry_2b_expected, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
+from run_regression import assess, Bench, CASES, known_od_timeout, CHAIN_2A, CHAIN_2B, CHAIN_2B_FULL, TAIL_2B, entry_2b_expected, OBSERVE_2A, RECOVER_2A, stop_silence_candidate, entry_2a_expected, fast_heartbeat_expected
+
+from batch_orchestrator import eligible_for_next
 
 CLEAN = [
     "TEC: 0", "REC: 0", "Bus errors: 0", "RX drops: 0",
@@ -151,9 +153,40 @@ class RegressionTests(unittest.TestCase):
         k=["HEARTBEAT_CONFIG_ACK_READBACK,PASS","RPDO4_CONFIG_ACK_READBACK,PASS","D04K CONFIGURATION_READBACK,PASS (11 fields)"]
         self.assertEqual(assess(case("D04K"),CLEAN+k)[0],"PASS")
         self.assertEqual(assess(case("D04K"),CLEAN+k[:-1])[0],"FAIL")
+    def test_batch_phase_contract(self):
+        self.assertEqual(TAIL_2B,("D03-abort","D03-modes","D03-recover","D04L","D04M","D04N"))
+        rows={cid:{"status":"PASS"} for cid in CHAIN_2A}
+        rows["D04D"]["status"]="VENDOR_SPECIFIC"
+        rows["D04-fast"]["status"]="REVIEW"
+        self.assertTrue(eligible_for_next("2A",CHAIN_2A,rows,True,1))
+        self.assertFalse(eligible_for_next("2A",CHAIN_2A,rows,False,1))
+        self.assertFalse(eligible_for_next("2A",CHAIN_2A,rows,True,2))
+        rows["D04H"]["status"]="NOT RUN"
+        self.assertFalse(eligible_for_next("2A",CHAIN_2A,rows,True,1))
+        rows["D04H"]["status"]="VENDOR_SPECIFIC"
+        self.assertFalse(eligible_for_next("2A",CHAIN_2A,rows,True,1))
+    def test_watchdog_outcomes(self):
+        l=["HEARTBEAT_TRAIN,tx=30,drive_rx=29",
+           "OBSERVED_04,elapsed_since_last_tx_us=2010000",
+           "SILENCE_OBSERVATION,drive_rx=20,observed_04=1",
+           "D04L WATCHDOG_CANDIDATE: observed 04",
+           "D04L CHARACTERIZATION COMPLETE;"]
+        self.assertEqual(assess(case("D04L"),CLEAN+l)[0],"PASS")
+        self.assertEqual(assess(case("D04L"),CLEAN+l[:-1])[0],"FAIL")
+        m=["ALARM_SNAPSHOT,alarm=0x0020,status=0x0414,control=0x0002,requested_mode=7",
+           "D04M POST_READ_STATE,04_OBSERVED","D04M CHARACTERIZATION COMPLETE."]
+        self.assertEqual(assess(case("D04M"),CLEAN+m)[0],"PASS")
+        self.assertEqual(assess(case("D04M"),CLEAN+m[:-1])[0],"FAIL")
+        n=["HEARTBEAT_TRAIN,tx=30,drive_rx=30,mean_us=100100,min_us=99000,max_us=102000",
+           "RECOVERY_SNAPSHOT,preop_seen=1,alarm=0x0000","D05_PLANNING_SNAPSHOT,actual_raw=0x00000001",
+           "AFTER_SILENCE,drive_rx=20,relatched=1,alarm=0x0020",
+           "D04N RECOVERY_OBSERVATION,ALARM_CLEARED_AND_PREOP_OBSERVED","D04N WATCHDOG_RETURN,OBSERVED"]
+        self.assertEqual(assess(case("D04N"),CLEAN+n)[0],"PASS")
+        self.assertEqual(assess(case("D04N"),CLEAN+n[:-1])[0],"FAIL")
+        self.assertEqual(assess(case("D04N"),CLEAN+n+["TEC: 1"])[0],"FAIL")
     def test_2a_chain_exact_order(self):
         self.assertEqual(CHAIN_2A,("2A-entry","D04B","D04C","D04-fast","D04D","D04E","D04F","D04G","D04H"))
-        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A+CHAIN_2B)
+        self.assertEqual(tuple(c["id"] for c in CASES if c["mode"]=="CHAIN"),CHAIN_2A+CHAIN_2B_FULL)
     def test_2a_fast_review(self):
         lines=["PRODUCER_MS,100","MONITOR_START,heartbeat_ms=300,feedback_ms=3000,duration_s=10",
             "SUMMARY,hb=100,intervals=99,fb=0,malformed=0,hb_loss=0,hb_return=0,fb_loss=1,fb_return=0,latch=0x02",
