@@ -534,6 +534,7 @@ def main():
     p.add_argument("--batch",type=int,choices=range(1,5),default=1)
     p.add_argument("--plan",action="store_true",help="List complete inventory, no build or serial access")
     p.add_argument("--check",action="store_true",help="Run offline runner tests only; no build or serial access")
+    p.add_argument("--review-log",type=Path,help="Offline Batch 4 motion log assessment only; no hardware access")
     p.add_argument("--phase-result",type=Path,help=argparse.SUPPRESS)
     p.add_argument("--resume-from",type=Path,help="Continue Batch 2 from a reviewed configuration or watchdog run; follow the required power checkpoint")
     p.add_argument("--phase",choices=("2A","2A-observe","2A-recover","2B-config","2B-full","2B-tail","2C-profile","2C-control"),help="J2 reviewed state-dependent regression phase")
@@ -553,6 +554,14 @@ def main():
     p.add_argument("--observe-seconds",type=int)
     args=p.parse_args()
     cases=[c for c in CASES if c["batch"]==args.batch]
+    if args.review_log is not None:
+        if args.batch!=4 or args.check or args.plan or args.phase or args.start or args.only or args.resume_from or args.phase_result:
+            p.error("--review-log is an exclusive offline Batch 4 operation")
+        from batch4_evidence import review_file
+        try:
+            return review_file(args.review_log)
+        except OSError as exc:
+            p.error(str(exc))
     if args.check:
         return subprocess.run([sys.executable,str(Path(__file__).with_name("test_regression_runner.py"))],cwd=ROOT).returncode
     if args.plan:
