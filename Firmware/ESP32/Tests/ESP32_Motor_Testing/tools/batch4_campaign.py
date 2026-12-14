@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import uuid
 from campaign_io import build_and_capture
 from batch4_evidence import assess_motion_log
@@ -14,6 +15,8 @@ def _one(lines,prefix):
     return rows[0] if len(rows)==1 else ""
 
 def _clean_fence(lines):
+    if any(l.startswith(('rst:','Guru Meditation','assert failed:','abort()')) for l in lines):
+        return False
     m=re.fullmatch(r"D2D_TX_FENCE,enabled=1,before=([1-9]\d*),after=([1-9]\d*),fail=0",_one(lines,"D2D_TX_FENCE,"))
     return bool(m and m[1]==m[2] and
         _one(lines,"D2D_ERROR_SUMMARY,")=="D2D_ERROR_SUMMARY,events=0,trace_drops=0" and
@@ -64,6 +67,9 @@ def run_batch4(args,root,cases):
         print("Full Batch 4:", "PASS" if full else "NOT QUALIFIED")
         return 0 if full else 1
     if not model or not supply:
+        return finish()
+    if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
+        print("Offline runner checks failed; no hardware access.")
         return finish()
     if input("Verify actual physical stop, independent continuous torque inhibition, rated supply, secured unloaded fixture, sole controller and independent cutoff. Type INHIBITED4: ").strip()!="INHIBITED4":
         return finish()
