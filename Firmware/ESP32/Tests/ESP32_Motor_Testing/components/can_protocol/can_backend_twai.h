@@ -5,5 +5,7 @@
 
 void can_twai_init(CanBackend *backend);
 void can_twai_print_status(void);
+/* Read-only diagnostic snapshot; not a motion authorization. */
+bool can_twai_diag_clean(void);
 
 #endif
