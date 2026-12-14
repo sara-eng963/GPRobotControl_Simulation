@@ -1,15 +1,15 @@
 # Multi-actuator regression campaign
 
 Source branch: `hardware/motor-regression`, based on `hardware/esp32-bringup`.
-No production sources changed. Existing D01–D12 and D04B–N standalone targets, test bodies, repetition counts, hard guards and historical evidence retained. D06 adds only an entry point for its existing read-only capture; DREG dispatches D01, D02, D03, D04 and that capture. This first implementation is a **candidate**, not an executed build or hardware result.
+No production sources changed. Existing D01–D12 and D04B–N standalone targets, test bodies, repetition counts, hard guards and historical evidence retained. D06 adds only an entry point for its existing read-only capture; D05 adds only its read-only discovery entry point. DREG dispatches D01, D02, D03, D04 and those read-only entry points. This first implementation is a **candidate**, not an executed build or hardware result.
 
 ## Four batches
 
-The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (113 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 112 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
+The exhaustive path inventory for the inspected test menus is `tools/regression_inventory.json` (113 distinct entries, including system, legacy and blocked procedures). It is not a claim that all 113 checks passed or a one-to-one crosswalk to every historical tracker row. Existing tracker rows and audit findings remain authoritative.
 
 | Batch | Inventory | Automated in this revision |
 |---|---:|---:|
-| 1 Discovery and communication | 24 | 22 candidate entries |
+| 1 Discovery and communication | 24 | 23 candidate entries |
 | 2 Configuration and commissioning | 35 | 0; original state-specific procedures retained |
 | 3 Timing and fault containment | 38 | 0; profile/system qualification required |
 | 4 Physical motion and integration | 16 | 0; existing locks/physical prerequisites retained |
@@ -49,3 +49,7 @@ External short build directory resolved Windows build failure. User-provided ter
 - D08 N/V/B contain historical fixed raw encoder-cache values (087A1E34 / 087A1E26); not reproducible simply by re-powering. Preserve original tests and evidence; a reusable regression variant needs reviewed per-run anchors and unchanged tolerances. Do not remove these cases or loosen guards to force acceptance.
 - Original D04 cold observation used 1500 ms heartbeat timeout, 3000 ms feedback timeout, 15 s observation with verified 1000 ms producer; retest after D04C used 300/3000/10 s with 100 ms producer. These are two separate cases, not a universal parameter set.
 Batch 2–4 remain state-planned but not automated. No motor power cycle is initiated by runner or ESP32.
+
+### J2 resumed Batch 1 run — 14 Dec 2026
+User-provided log folder J2_node2_20261213T235833Z: D03-mode (6061) and D03-limit (2620) each returned two successful baseline uploads (6041=0414, 260E=0), one timeout, 3/3 physical TX confirmations, zero TEC/REC/bus errors/RX drops, no TX block; observed stable 05 heartbeat across receive-only quarantine, three and two heartbeats respectively. Both original acquisition verdicts remain FAIL; runner printed REG_EXPECTED_FAILURE_RETAINED for each, with explicit REG_RESTART and normal SW_CPU_RESET between cases. No evidence of transport failure or automatic motor repower. No D04 run because timing arguments absent. Prior snapshot run and resumed run are separate evidence records; NOT RUN in resumed CSV does not erase prior results. Firmware boot warning 4 MB physical flash versus 2 MB image header is retained as an unrelated configuration issue, not a proven cause of OD timeout.
+D05-d (original 23-register read-only path) added to DREG before final D04. Candidate not yet built or physically executed. Original D04 timing values on J2 at 1000 ms producer were 1500 ms heartbeat timeout, 3000 ms feedback timeout, 15 s duration. Use those only for verified matching entry; do not assume cold power cycle from heartbeat cadence. D04 result is REVIEW pending independent assessment. 2A-UI remains manual. No write-capable test newly exposed.
