@@ -2897,7 +2897,108 @@ static void o_peer(void){
         ok?"COMPLETE":"FAIL",reads,markers,(unsigned)b.tec,(unsigned)b.rec,(unsigned)b.errors,(unsigned)b.drops,(unsigned)quiet,reason);
 }
 
+#ifdef DREG3R_IMAGE
+/* Dedicated read-only campaign. Reuse the validated L baseline and upload
+ * path. No state transitions, writes, controller heartbeat, PDO or SYNC.
+ * Bursts deliberately yield to idle tasks; no uninterrupted claim. */
+static bool reg3_guard(void)
+{
+    return (can_twai_diag_clean() && fresh() && benchmark_baseline() &&
+            can_twai_diag_clean()) || fail("REG3_GUARD");
+}
+static bool reg3_read(uint16_t idx,uint8_t width,int64_t deadline,
+                      uint32_t *v,int64_t *lat)
+{
+    int64_t t=0,td=0,tr=0;
+    if(!read_od(idx,0,width,v,deadline,&t,&td,&tr))return false;
+    *lat=tr-t;
+    if((idx==0x6041U&&*v!=0x0434U)||
+       (idx==0x6060U&&*v!=1U)||
+       (idx==0x607AU&&*v!=mode1_cache))
+        return fail("REG3_REGISTER_CHANGED");
+    return true;
+}
+static bool reg3_paired(unsigned *cycles,unsigned *reads,int64_t *worst)
+{
+    for(unsigned burst=0;burst<100U;++burst){
+        int64_t release=now()+PERIOD_US;
+        for(unsigned j=0;j<50U;++j,release+=PERIOD_US){
+            while(now()<release){if(!drain())return false;}
+            uint32_t v=0;int64_t lat=0;
+            if(!reg3_read(0x6064U,4U,release+PERIOD_US,&v,&lat))return false;
+            ++*reads;
+            if(!reg3_read(0x6041U,2U,release+PERIOD_US,&v,&lat))return false;
+            ++*reads;
+            if(now()>=release+PERIOD_US)return fail("REG3_PAIR_DEADLINE");
+            int64_t duration=now()-release;
+            if(duration>*worst)*worst=duration;
+            ++*cycles;
+        }
+        if(!wait_idle(20)||!reg3_guard())return false;
+    }
+    return true;
+}
+static bool reg3_stress(unsigned *reads,int64_t *worst)
+{
+    static const uint16_t idx[]={0x6064U,0x6041U,0x607AU,0x6060U};
+    static const uint8_t width[]={4U,2U,4U,1U};
+    for(unsigned burst=0;burst<40U;++burst){
+        for(unsigned j=0;j<100U;++j){
+            unsigned k=j%4U;uint32_t v=0;int64_t lat=0;
+            if(!reg3_read(idx[k],width[k],now()+PERIOD_US,&v,&lat))return false;
+            ++*reads;
+            if(lat>*worst)*worst=lat;
+        }
+        if(!wait_idle(20)||!reg3_guard())return false;
+    }
+    return true;
+}
+static void reg3_readonly_campaign(void)
+{
+    if(TEST_JOINT!=2U||NODE!=2U){printf("REG3_BLOCKED,unreviewed_joint\n");return;}
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("DREG3R: J2 only, mode1 watchdog-alarm read-only batch.\n");
+    printf("Confirm rated supply, secured unloaded fixture, independent continuous torque inhibition, sole controller and independent stop. No writes, heartbeat recovery, NMT, PDO, SYNC or motion. Enter R to authorize.\n");
+    fflush(stdout);
+    unsigned count=0;int first=0;
+    for(;;){
+        int ch=getchar();
+        if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(count)break;continue;}
+        if(!count)first=ch;
+        if(count<2U)++count;
+    }
+    if(count!=1U||first!='R'){printf("REG3_CANCELLED\n");return;}
+    mode1_benchmark=true;
+    can_twai_init(&bus);
+    bool entry=can_backend_valid(&bus)&&wait_idle(1200)&&hb>=3U&&reg3_guard();
+    if(!entry){
+        printf("REG3_RESULT,ENTRY,BLOCKED,reason=%s,index=%04X,value=%08" PRIX32 "\n",reason,(unsigned)failed_index,bad_value);
+        printf("REG3_RESULT,PAIRED,NOT_RUN\nREG3_RESULT,STRESS,NOT_RUN\n");
+        can_twai_print_status();
+        printf("REG3_END,STOPPED\n");return;
+    }
+    printf("REG3_RESULT,ENTRY,PASS,mode=1,rpdo4_type=%" PRIu32 ",sync_control=%" PRIu32 ",cache=%08" PRIX32 "\n",mode1_rpdo_type,mode1_sync_control,mode1_cache);
+    unsigned cycles=0,reads=0,stress_reads=0;
+    int64_t pair_max=0,stress_max=0;
+    bool paired=reg3_paired(&cycles,&reads,&pair_max)&&cycles==5000U&&reads==10000U&&reg3_guard();
+    printf("REG3_RESULT,PAIRED,%s,cycles=%u,reads=%u,max_release_to_pair_us=%" PRId64 ",reason=%s\n",paired?"PASS":"FAIL",cycles,reads,pair_max,reason);
+    bool stress=false;
+    if(paired){
+        stress=reg3_stress(&stress_reads,&stress_max)&&stress_reads==4000U&&reg3_guard();
+        printf("REG3_RESULT,STRESS,%s,reads=%u,max_request_to_rx_us=%" PRId64 ",reason=%s\n",stress?"PASS":"FAIL",stress_reads,stress_max,reason);
+    }else printf("REG3_RESULT,STRESS,NOT_RUN\n");
+    can_twai_print_status();
+    bool clean=can_twai_diag_clean();
+    printf("REG3_END,%s,hb=%u,cache=%08" PRIX32 ",actual=%08" PRIX32 "\n",paired&&stress&&clean?"COMPLETE_READ_ONLY":"STOPPED",hb,cache,actual);
+    printf("Read-only burst qualification only. No continuous or six-axis streaming, physical motion or automatic restart.\n");
+}
+#endif
+
 void app_main(void){
+#ifdef DREG3R_IMAGE
+    reg3_readonly_campaign();return;
+#endif
     setvbuf(stdin,NULL,_IONBF,0);
     if(ar_retained.magic==AR_MAGIC){ar_after_reset();return;}
     printf("\n===== D08: TIMING CHARACTERIZATION =====\n");
