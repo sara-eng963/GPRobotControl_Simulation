@@ -506,15 +506,15 @@
     {
       "batch": 2,
       "id": "D05-t",
-      "image": "D05",
+      "image": "D05T",
       "selector": "t",
-      "mode": "BLOCKED",
+      "mode": "CHAIN",
       "scope": "Controlword/cache",
       "reason": "Original prerequisites and per-joint reviews retained",
       "stage": "2C_MODE1",
-      "entry": "Separate reviewed mode1 control/status/watchdog baseline; not inherited mode7 after D04N",
+      "entry": "Verified retained mode1 04/0020, CW0002/SW0414, original profile and continuous independent physical torque inhibition across logical enable",
       "exit": "Original bounded profile/controlword characterization; verify final state",
-      "power": "Warm only if guards match; no forced state writes"
+      "power": "Retain power from D05-r; independent local T confirmation; no automatic recovery"
     },
     {
       "batch": 2,
