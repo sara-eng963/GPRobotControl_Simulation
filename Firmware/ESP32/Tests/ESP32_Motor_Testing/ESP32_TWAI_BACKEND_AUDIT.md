@@ -42,7 +42,7 @@ TR01 user console excerpt, exact tested Git SHA, ELF, SDK version, supply measur
 
 | Test | Configuration | Acceptance / purpose | Status |
 |---|---|---|---|
-| TR00-RX | D04E existing no application TX, default timing, 10s | Report IDs, heartbeat states and counters; distinguish observable bus activity from silence. Controller normally acknowledges incoming frames (not true silent listen-only). | FAIL: no frames observed |
+| TR00-RX | D04E existing no application TX, default timing, 10s | Report IDs, heartbeat states and counters; distinguish observable bus activity from silence. Controller normally acknowledges incoming frames (not true silent listen-only). | Completed observation; zero frames, peer state unverified |
 | TR01 | D02 default timing, fence OFF | 222/222 valid, clean counters | FAIL preserved |
 | TR01R | Matched baseline D02 only after live traffic and entry verified, deliberate separate run | Same acceptance as TR01, no blind retry | Pending |
 | TR02 | Default timing, fence ON | Compare callback/idle behavior with matched baseline; no added retries | Pending |
@@ -94,3 +94,6 @@ User supplied independent source review (pre-latest pull). Evaluated against sha
 | TX mailbox and retries | Submission success != ACK/complete. Record matching callback, error flags and counters; keep single-shot for diagnostic A/B. Evaluate deadline-aware retry only after classifying errors and ensuring command semantics; do not conceal failures. |
 
 Reference: [ESP-IDF v6.1.1 TWAI guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html). Proposed future work: first a host-testable single-owner transport contract and fault-state policy, then ESP diagnostic implementation and separate timed-path qualification. No source changes authorized by this audit entry; no claims of fixes validated. Current immediate blocker is observed bus silence, not queue overflow or sustained timing.
+
+### Interpretation correction — TR00-RX repeat, 2026-12-14
+Second D04E 10s window reported total/hb/pdo/other/invalid/errors=0, all bus and diagnostic counters zero, application attempts0. Observation completed; traffic absent at the application receive interface, not a transport qualification FAIL by itself. Heartbeat producer100ms was read back in earlier D05-t and actual 04/7F heartbeats were observed then, but current NMT/controller state and retained producer configuration are unknown. TR01 active SDO missing ACK remains FAIL independently. No assumption that D04E issues requests or that a silent peer must be disconnected. Next discriminator: independently verify peer traffic with a suitable silent observer or vendor interface under inhibited conditions (only one active controller for active read-only queries); read 1017 and present status if communication available. Do not count D04E as proof of physical fault. No change to firmware or motion gates.
