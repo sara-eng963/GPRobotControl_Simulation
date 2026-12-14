@@ -3089,7 +3089,37 @@ static void reg4_bounded_velocity(void){
 }
 #endif
 
+#ifdef DREG3O_IMAGE
+extern void reg_d05_offline_suite(void);
+static void reg3_offline_suite(void){
+    setvbuf(stdin,NULL,_IONBF,0);
+    unsigned ticks=100U,n=0;int first=0;
+    for(;;){
+        if(!n&&ticks>=100U){
+            printf("REG3O_READY,joint=%u,node=%u,physical_can_tx=0\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+            fflush(stdout);ticks=0;
+        }
+        int ch=getchar();
+        if(ch==EOF){clearerr(stdin);++ticks;vTaskDelay(1);continue;}
+        if(ch=='\r'||ch=='\n'){if(n)break;continue;}
+        if(!n)first=ch;
+        if(n<2U)++n;
+    }
+    if(n!=1U||first!='O'){printf("REG3O_END,CANCELLED\n");return;}
+    printf("REG3O_BEGIN\n");
+    reg_d05_offline_suite();
+    d2d_simulate();
+    d2d_simulate_heartbeat();
+    d2d_simulate_trajectory();
+    d2d_realtime_dryrun();
+    r_offline_test();
+    printf("REG3O_END,COMPLETE_OFFLINE,physical_can_tx=0\n");
+}
+#endif
 void app_main(void){
+#ifdef DREG3O_IMAGE
+    reg3_offline_suite();return;
+#endif
 #ifdef DREG4W_IMAGE
     reg4_bounded_velocity();return;
 #endif
