@@ -70,6 +70,25 @@ def observation_timing(producer):
         return None
     return 3*producer,3000,max(10,(12*producer+999)//1000)
 
+def batch1_entry_state(lines,node):
+    """Separate successful register transport from acceptable disabled entry."""
+    values={}
+    for line in lines:
+        m=re.fullmatch(r"DISCOVERY,(\d+),0x(6040|6041|260E|60FF),0,(\d+),0x([0-9A-Fa-f]{8})",line)
+        if not m:
+            continue
+        idx=int(m[2],16)
+        if int(m[1])!=node or idx in values or int(m[3])!=(4 if idx==0x60FF else 2):
+            return False,"Invalid or duplicate entry snapshot"
+        values[idx]=int(m[4],16)
+    if len(values)!=4:
+        return False,"Missing entry control/status/alarm/velocity-demand evidence"
+    cw,sw,alarm,target=(values[i] for i in (0x6040,0x6041,0x260E,0x60FF))
+    detail=f"CW={cw:04X},SW={sw:04X},alarm={alarm:04X},velocity_target={target:08X}"
+    if cw not in (0,2) or sw not in (0x0414,0x0434) or alarm not in (0,0x20) or target!=0:
+        return False,"Register acquisition passed; disabled entry not established: "+detail
+    return True,detail
+
 def d03_selector(case,args):
     if (case["batch"]==1 and getattr(args,"power_state","unknown")=="warm" and case["selector"]!="cold"):
         return "warm-"+case["selector"]
@@ -941,6 +960,15 @@ def main():
                 results[current]=(status,reason)
                 if args.batch==1 and current=="D05-d" and status=="PASS":
                     args.d02_reference=discovery_reference(lines,args.node)
+                    if not args.only:
+                        entry_ok,entry_reason=batch1_entry_state(lines,args.node)
+                        if not entry_ok:
+                            results[current]=("BLOCKED",entry_reason)
+                            save()
+                            print("REG_ENTRY,BLOCKED,"+entry_reason,flush=True)
+                            print("No subsequent tests or recovery commands. Independently establish a stopped disabled motor state.")
+                            break
+                        print("REG_ENTRY,PASS,"+entry_reason,flush=True)
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
                 if status=="FAIL":
