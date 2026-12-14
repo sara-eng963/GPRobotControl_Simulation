@@ -54,6 +54,27 @@ def assess(case, lines):
     if case["id"] in CONFIRM_2C:
         if "D05_STARTUP,PASS" not in lines or has("D05_REG_CANCELLED"):
             return "FAIL","Original D05 startup/confirmation incomplete"
+        # Keep the active-test snapshot and reporting-window snapshot.
+        # RX draining must not mask drops, send frames or lose trace records.
+        if (lines.count("CAN_STATUS_BEFORE_TRACE_DUMP")!=1
+            or lines.count("CAN_STATUS_AFTER_TRACE_DUMP")!=1
+            or len(diag)!=2 or diag[0]!=diag[1]
+            or not re.search(r"(?m)^BUFFERED_TRACE,count=[1-9]\d*,overflow=0$",log)):
+            return "FAIL","D05 reporting snapshots or retained trace incomplete"
+        before=lines.index("CAN_STATUS_BEFORE_TRACE_DUMP")
+        after=lines.index("CAN_STATUS_AFTER_TRACE_DUMP")
+        if before>=after:
+            return "FAIL","D05 reporting snapshots out of order"
+        reporting=lines[before+1:after]
+        term=[l for l in reporting if l.startswith("D05_TERMINAL_RX,")]
+        if len(term)!=1 or not re.fullmatch(r"D05_TERMINAL_RX,result=PASS,heartbeats=[1-9]\d*",term[0]):
+            return "FAIL","D05 receive-only terminal reporting not verified"
+        seen=re.findall(r"(?m)^FRAME,\d+,TERMINAL_HEARTBEAT,0x702,1,04$", "\n".join(reporting))
+        if len(seen)!=int(term[0].rsplit("=",1)[1]) or has("TERMINAL_UNEXPECTED_RX"):
+            return "FAIL","D05 terminal heartbeat evidence mismatch"
+        for snapshot in (reporting,lines[after+1:]):
+            if any(snapshot.count(key)!=1 for key in ("TEC: 0","REC: 0","Bus errors: 0","RX drops: 0","TX blocked: NO")) or sum(l.startswith("TWAI_DIAG,") for l in snapshot)!=1:
+                return "FAIL","Missing or duplicated D05 snapshot counters"
         rows=re.findall(r"(?m)^PROFILE,([A-Z_]+),\d+,(\d+),(\d+),(\d+),([0-9A-Fa-f]{4}),([0-9A-Fa-f]{4}),([0-9A-Fa-f]{4}),[0-9A-Fa-f]{8}$",log)
         if any((int(accel),int(vel),cw.upper(),sw.upper())!=(100,0,"0002","0414") for phase,speed,accel,vel,cw,sw,alarm in rows):
             return "FAIL","D05 sampled baseline mismatch"
