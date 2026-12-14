@@ -325,6 +325,54 @@ def known_od_timeout(case, lines, joint, node):
     diag=re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),",log)
     return bool(diag) and all(int(a)==seq and int(b)==seq for a,b in diag)
 
+def independent_read_failure(case, lines, node):
+    """Allow only a completed, correlated OD rejection in an independent
+    read-only probe. Caller must already have verified the Batch 1 entry.
+    No unknown timeouts, backend faults, alarm changes or stateful writes.
+    The original FAIL remains a FAIL; no retry of the failed test.
+    """
+    if case.get("batch")!=1 or case.get("image")!="D03" or case.get("id") in ("D03-cold","D03-p"):
+        return False
+    if assess(case,lines)!=("FAIL","Original D03 acquisition failed or stopped"):
+        return False
+    if lines.count("State: 0")!=1 or lines.count("D03 ACQUISITION: FAIL/STOPPED")!=1:
+        return False
+    log="\n".join(lines)
+    if re.search(r"ORPHAN_SDO|REG_UNEXPECTED_|BLOCKED:|REG_STATUS_CHANGED|REG_ALARM_CHANGED|DRIVE_ALARM|ALARM_CODE_NONZERO",log):
+        return False
+    rows=[l.split(",") for l in lines if l.startswith("OBJECT,") and not l.startswith("OBJECT,seq,")]
+    if len(rows)<3 or any(len(r)!=14 or r[1]!=str(i+1) or r[2]!=str(node) for i,r in enumerate(rows)):
+        return False
+    if any(r[6]!="OK" for r in rows[:-1]) or rows[-1][6]!="ABORT":
+        return False
+    # Baseline must have been observed in this probe, not assumed from an
+    # earlier test. Accept only the previously reviewed disabled patterns.
+    def raw(index):
+        matches=[r[9].upper() for r in rows[:-1] if r[3].upper()=="0X"+index and r[4]=="0"]
+        return matches[0] if len(matches)==1 else ""
+    if raw("6041") not in ("0X00000414","0X00000434") or raw("260E") not in ("0X00000000","0X00000020"):
+        return False
+    last=rows[-1]
+    try:
+        index,sub,abort=int(last[3],16),int(last[4]),int(last[13],16)
+        payload=bytes.fromhex(last[8])
+    except ValueError:
+        return False
+    if index in (0x6040,0x6041,0x260E,0x2615,0x60FF) or not 0<=index<=65535 or not 0<=sub<=255:
+        return False
+    if abort not in (0x06020000,0x06090011):
+        return False
+    if payload!=bytes((0x80,index&255,index>>8,sub))+abort.to_bytes(4,"little"):
+        return False
+    if len(re.findall(r"(?m)^SUMMARY,valid="+str(len(rows)-1)+r",optional_unsupported=0,errors=1,",log))!=1:
+        return False
+    diag=re.findall(r"(?m)^TWAI_DIAG,attempts=(\d+),successes=(\d+),",log)
+    if diag!=[(str(len(rows)),str(len(rows)))]:
+        return False
+    # Require the matching observed response on this node, not merely a
+    # parsed status string. The normal between-test ESP reset is unchanged.
+    return len(re.findall(r"(?mi)^FRAME,"+str(len(rows))+r",\d+,RX_OBSERVED,0x"+format(0x580+node,"03x")+r",8,"+last[8]+r"$",log))==1
+
 def stop_silence_candidate(lines, historical=False):
     """Original D04D FAIL remains in the log. Only the exact observed J2
     STOP outcome is eligible for the original post-STOP diagnostics."""
@@ -869,7 +917,7 @@ def main():
     dirty=subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,text=True).strip()
     metadata={"joint":args.joint,"node":args.node,"model":model,"supply":supply,"revision":sha,"tracked_changes":dirty,"batch":args.batch,"phase":args.phase,"port":args.port,"d04_timing":times,"build_dir":str(build_dir),"power_state":args.power_state,"only":args.only,"start":args.start,"continue_known_od_timeouts":args.continue_known_od_timeouts,"stop_evidence":stop_evidence,"resume_evidence":resume_evidence,"scope":"operator-confirmed inhibited configuration bench" if chain2a or recover2a or chain2b or chain2c or control2c else "operator-confirmed read-only bench"}
     (folder/"metadata.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
-    results={c["id"]:("NOT RUN","Not reached") for c in cases}
+    results={c["id"]:("BLOCKED","External/manual evidence required; no automated dispatch") if args.batch==1 and c["mode"]=="MANUAL" else ("NOT RUN","Not reached") for c in cases}
     start_index=next((i for i,c in enumerate(cases) if c["id"]==args.start),0)
     if args.start:
         for c in cases[:start_index]:
@@ -915,6 +963,7 @@ def main():
             bench=Bench(args.port,session,args.joint,args.node,version="2c" if chain2c or control2c else "2b" if chain2b else "2a" if phase2a else "1")
             bench.wait_ready()
             need_restart=False
+            batch1_entry_verified=False
             if tail2b:
                 print("Fresh read-only warm mode7 PRE-OP checkpoint before remaining tests.")
                 preflight=bench.run({"id":"2B-warm-check","image":"D05D"},args)
@@ -968,6 +1017,7 @@ def main():
                             print("REG_ENTRY,BLOCKED,"+entry_reason,flush=True)
                             print("No subsequent tests or recovery commands. Independently establish a stopped disabled motor state.")
                             break
+                        batch1_entry_verified=True
                         print("REG_ENTRY,PASS,"+entry_reason,flush=True)
                 save()
                 print(f"REG_RESULT,{current},{status},{reason}",flush=True)
@@ -980,8 +1030,10 @@ def main():
                         results[current]=("VENDOR_SPECIFIC",reason+"; original acquisition criterion failed, known J2 timeout reproduced with clean receive-only quarantine")
                         save()
                         print("REG_VENDOR_SPECIFIC,"+current+"; original criterion retained; independent read-only continuation authorized")
+                    elif batch1_entry_verified and not args.only and independent_read_failure(c,lines,args.node):
+                        print("REG_CONTINUE,"+current+",FAIL_RETAINED,correlated_OD_rejection; independent read-only probes continue",flush=True)
                     else:
-                        print("Stopped on failed criterion. No automatic retry, reset or continuation. Review the complete log.")
+                        print("Stopped: failure not isolated or state/transport prerequisites unverified. No automatic retry or recovery.")
                         break
                 if chain2b and status!="PASS":
                     if status!="VENDOR_SPECIFIC":
@@ -1011,12 +1063,14 @@ def main():
                     session.write("HOST_REVIEW,D04-fast,CONTINUE2A\n")
                     session.flush()
                 if current=="D04":
-                    # D04 may deliberately detect lost periodic feedback;
-                    # preserve original review requirement and do not blindly
-                    # start another test after a latched fault.
+                    # End of Batch 1 hardware work. A latch cannot erase
+                    # acquired results or hide the external/manual row.
+                    # Never start another automated test after this monitor
+                    # if the inventory is reordered.
                     if not any(re.search(r"^SUMMARY,.*latch=0x00\s*$",x) for x in lines):
-                        print("D04 latch requires review; no automatic next test.")
-                        break
+                        print("D04 latch retained; no further hardware dispatch.")
+                        if any(x["mode"]=="AUTO" for x in active[active.index(c)+1:]):
+                            break
                 current=None
                 need_restart=True
             else:
