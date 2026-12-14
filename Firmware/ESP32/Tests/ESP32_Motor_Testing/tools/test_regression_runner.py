@@ -367,5 +367,66 @@ class Batch4EvidenceTests(unittest.TestCase):
         self.assertEqual(result["full_batch4"],"NOT QUALIFIED")
         self.assertEqual(assess_motion_log(lines+["rst:0xc"])["DREG4W"],"FAIL")
 
+class ModularCampaignTests(unittest.TestCase):
+    def test_fresh_reference_signed_and_identity(self):
+        from run_regression import discovery_reference,reference_matches
+        ref=discovery_reference([
+            "DISCOVERY,2,0x6064,0,4,0xFFFFFFFF",
+            "DISCOVERY,2,0x6041,0,2,0x00000414",
+            "DISCOVERY,2,0x1017,0,2,0x000003E8"],2)
+        reads=["READ,1,INITIAL,0x6064,OK,-2,0x00000000,300",
+               "READ,2,INITIAL,0x6041,OK,0x0414,0x00000000,300"]
+        self.assertTrue(reference_matches(reads,ref))
+        self.assertFalse(reference_matches(reads+reads[:1],ref))
+        self.assertFalse(reference_matches([reads[0].replace("-2","100"),reads[1]],ref))
+        self.assertFalse(reference_matches(reads,{}))
+    def test_observation_timing(self):
+        from run_regression import observation_timing
+        self.assertEqual(observation_timing(100),(300,3000,10))
+        self.assertEqual(observation_timing(1000),(3000,3000,12))
+        self.assertIsNone(observation_timing(0))
+        self.assertIsNone(observation_timing(65536))
+    def test_offline_firmware_evidence(self):
+        from batch3_campaign import OFFLINE_CASES,assess_offline
+        lines=["REG3O_BEGIN"]+[m+","+v+",physical_can_tx=0" for m,v in OFFLINE_CASES.values()]+["REG3O_END,COMPLETE_OFFLINE,physical_can_tx=0"]
+        self.assertEqual(len(OFFLINE_CASES),8)
+        self.assertTrue(all(v[0]=="PASS" for v in assess_offline(lines).values()))
+        self.assertFalse(any(v[0]=="PASS" for v in assess_offline(lines[:-1]).values()))
+        self.assertFalse(any(v[0]=="PASS" for v in assess_offline(lines+["rst:0xc"]).values()))
+        self.assertEqual(assess_offline(lines+lines[1:2])["D05-offline-x"][0],"FAIL")
+    def test_selected_node_timing_profile(self):
+        from batch3_campaign import assess_readonly
+        lines=Batch3EvidenceTests().fixture()
+        lines.insert(1,"REG3_PROFILE,joint=4,node=9,nmt=05,cw=0002,sw=0414,alarm=0000,producer_ms=1000")
+        self.assertTrue(all(v[0]=="PASS" for v in assess_readonly(lines,4,9).values()))
+        self.assertFalse(any(v[0]=="PASS" for v in assess_readonly(lines,4,4).values()))
+        self.assertFalse(any(v[0]=="PASS" for v in assess_readonly([l.replace("producer_ms=1000","producer_ms=0") for l in lines],4,9).values()))
+    def test_preflight_evidence(self):
+        from batch4_campaign import assess_preflight
+        lines=["REG4P_RESULT,ENTRY,PASS,reason=NONE",
+            "D2D_TX_FENCE,enabled=1,before=16546,after=16546,fail=0",
+            "D2D_ERROR_SUMMARY,events=0,trace_drops=0","D2D_ARB,recovered=0,last_us=0",
+            "REG4P_RESULT,W_FEEDBACK_ORDER,PASS,groups=2000,reads=16000,max_read_us=422,max_group_us=2934",
+            "REG4P_END,COMPLETE_READ_ONLY,tec=0,rec=0,errors=0,drops=0,arb=0,quiet=1,reason=NONE"]
+        self.assertEqual(assess_preflight(lines)[0],"PASS")
+        self.assertEqual(assess_preflight(lines[:-1])[0],"FAIL")
+        self.assertEqual(assess_preflight(lines+["rst:0xc"])[0],"FAIL")
+        self.assertEqual(assess_preflight([lines[0].replace("PASS","BLOCKED")])[0],"BLOCKED")
+    def test_active_stationary_requires_clean_exit(self):
+        from batch4_campaign import assess_stationary
+        lines=["D08_K_END,COMPLETE,groups=500,reads=4000,max_sdo_us=390,max_group_us=3100,hb=160,hb_max_gap_us=100500,rpdo=0,sync=0,reason=NONE",
+            "D08_K_BUS,tec=0,rec=0,errors=0,drops=0,quiet=1,phase=6,config=5,index=6064",
+            "D2D_TX_FENCE,enabled=1,before=5000,after=5000,fail=0",
+            "D2D_ERROR_SUMMARY,events=0,trace_drops=0","D2D_ARB,recovered=0,last_us=0","REG4K_END,RETURNED"]
+        self.assertEqual(assess_stationary(lines)[0],"PASS")
+        self.assertEqual(assess_stationary(lines[:-1])[0],"FAIL")
+        self.assertEqual(assess_stationary([l.replace("phase=6","phase=4") for l in lines])[0],"FAIL")
+        self.assertEqual(assess_stationary([l.replace("tec=0","tec=8") for l in lines])[0],"FAIL")
+    def test_inventory_contains_campaign_cases(self):
+        from batch3_campaign import OFFLINE_CASES,READ_IDS
+        inventory={c["id"]:c for c in CASES}
+        for cid in tuple(OFFLINE_CASES)+READ_IDS+("DREG4P","DREG4K","DREG4W"):
+            self.assertEqual(inventory[cid]["mode"],"CAMPAIGN")
+
 if __name__=="__main__":
     unittest.main()
