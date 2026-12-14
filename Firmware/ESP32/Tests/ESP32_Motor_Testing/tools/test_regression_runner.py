@@ -428,5 +428,22 @@ class ModularCampaignTests(unittest.TestCase):
         for cid in tuple(OFFLINE_CASES)+READ_IDS+("DREG4P","DREG4K","DREG4W"):
             self.assertEqual(inventory[cid]["mode"],"CAMPAIGN")
 
+class WarmBatch1Tests(unittest.TestCase):
+    def test_only_warm_batch1_uses_watchdog_policy(self):
+        from run_regression import d03_selector
+        self.assertEqual(d03_selector(case("D03-r"),SimpleNamespace(power_state="warm")),"warm-r")
+        self.assertEqual(d03_selector(case("D03-r"),SimpleNamespace(power_state="cold")),"r")
+        self.assertEqual(d03_selector(case("D03-cold"),SimpleNamespace(power_state="warm")),"cold")
+        self.assertEqual(d03_selector(case("D03-abort"),SimpleNamespace(power_state="warm")),"abort")
+    def test_warm_alarm_is_not_readiness_or_failure_of_can(self):
+        marker="REG_D03_WATCHDOG,READ_ONLY,sw=0434,alarm=0020"
+        good=CLEAN+[marker,"D03 ACQUISITION: PASS"]
+        self.assertEqual(assess(case("D03-r"),good)[0],"PASS")
+        self.assertIn("no drive readiness",assess(case("D03-r"),good)[1])
+        self.assertEqual(assess(case("D03-p"),good)[0],"REVIEW")
+        self.assertEqual(assess(case("D03-abort"),good)[0],"FAIL")
+        self.assertEqual(assess(case("D03-r"),CLEAN+[marker.replace("0020","0040"),"D03 ACQUISITION: PASS"])[0],"FAIL")
+        self.assertEqual(assess(case("D03-r"),CLEAN+[marker,"D03 ACQUISITION: FAIL/STOPPED"])[0],"FAIL")
+
 if __name__=="__main__":
     unittest.main()
