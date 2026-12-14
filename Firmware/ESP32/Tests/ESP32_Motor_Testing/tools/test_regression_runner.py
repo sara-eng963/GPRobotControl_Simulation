@@ -329,5 +329,43 @@ class Batch3EvidenceTests(unittest.TestCase):
         self.assertEqual(rows["DREG3R-entry"][0],"BLOCKED")
         self.assertEqual(rows["DREG3R-paired"][0],"NOT RUN")
 
+class Batch4EvidenceTests(unittest.TestCase):
+    def fixture(self):
+        return [
+            "D08_W_END,STOPPED,stage=2,commands=2,samples=357,reason=U_CONTROLLER_HB",
+            "D08_W_DETAIL,tec=8,rec=0,errors=1,drops=0,quiet=1",
+            "D08_W_MANUAL_PROFILE,requested_rpm=100,reached=0,stop_budget_ms=1800",
+            "D08_W_LAST_TX_BEFORE_CLEANUP,id=77F,callback_seen=1,callback_ok=0",
+            "D2D_TX_FENCE,enabled=1,before=3116,after=3116,fail=0",
+            "D2D_BUS_ERROR,flags=00000010,ack_err=1",
+            "D08_W_ABORT,attempt=0,tx_done=0,stop_unverified=1",
+            "W_SAMPLE,5793982,2,100,0,181947480,000F,0037,8,11233,5762030,181947479,00000000,00000064,0000",
+            "W_SAMPLE,11021971,2,100,1000,182204641,000F,0437,8,11233,10956093,182200974,00000062,00000064,0000",
+        ]
+    def test_actual_ack_fault(self):
+        from batch4_evidence import assess_motion_log
+        result=assess_motion_log(self.fixture())
+        self.assertEqual(result["DREG4W"],"FAIL")
+        self.assertTrue(result["ack_error_observed"])
+        self.assertEqual(result["last_tx_id"],"77F")
+        self.assertTrue(result["position_change_observed"])
+        self.assertEqual(result["peak_abs_motor_rpm"],100)
+        self.assertEqual(result["dependent_motion"],"BLOCKED")
+    def test_missing_or_duplicate_terminal(self):
+        from batch4_evidence import assess_motion_log
+        for lines in ([],self.fixture()[1:],self.fixture()+self.fixture()[:1]):
+            self.assertEqual(assess_motion_log(lines)["DREG4W"],"FAIL")
+    def test_complete_is_review_only(self):
+        from batch4_evidence import assess_motion_log
+        lines=["D08_W_END,COMPLETE,stage=7,reason=NONE",
+            "D08_W_DETAIL,tec=0,rec=0,errors=0,drops=0,quiet=1",
+            "D08_W_MANUAL_PROFILE,reached=1",
+            "D2D_TX_FENCE,enabled=1,before=3116,after=3116,fail=0"]
+        result=assess_motion_log(lines)
+        self.assertEqual(result["DREG4W"],"REVIEW")
+        self.assertEqual(result["physical_normal_stop"],"UNVERIFIED")
+        self.assertEqual(result["full_batch4"],"NOT QUALIFIED")
+        self.assertEqual(assess_motion_log(lines+["rst:0xc"])["DREG4W"],"FAIL")
+
 if __name__=="__main__":
     unittest.main()
