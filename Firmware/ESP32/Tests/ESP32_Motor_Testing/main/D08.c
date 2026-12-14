@@ -36,6 +36,9 @@ static uint16_t failed_index;
 static uint32_t bad_value;
 static bool neutral_only,neutral_attempted,neutral_ack;
 static bool verify_only;
+/* L is a separate, read-only mode1 transport experiment, not a motion profile. */
+static bool mode1_benchmark,mode1_snapshot;
+static uint32_t mode1_rpdo_type,mode1_sync_control,mode1_cache;
 static unsigned verify_velocity_excursions;
 static int32_t verify_vel_min,verify_vel_max;
 static uint32_t neutral_old,neutral_value;
@@ -697,8 +700,25 @@ static bool cold_cache_initialize(void){
     return (cache==neutral_value&&raw_diff(actual,neutral_value)<=8&&fresh())||
         fail("C_FINAL");
 }
+static bool benchmark_baseline(void){
+    if(!mode1_benchmark)return baseline();
+    uint32_t rpdo_type=0,sync_control=0;
+    if(!eq(0x2615,0,2,NODE)||!eq(0x6040,0,2,0U)||!eq(0x6041,0,2,0x0434U)||
+       !eq(0x260E,0,2,0x20U)||!eq(0x1017,0,2,100U)||
+       !eq(0x1016,1,4,0x007F07D0U)||!eq(0x6081,0,4,0U)||!eq(0x60FF,0,4,0U)||
+       !eq(0x6060,0,1,1U)||!read_slow(0x1403,2,1,&rpdo_type)||
+       !read_slow(0x261C,0,2,&sync_control)||
+       !read_slow(0x607A,0,4,&cache)||!read_slow(0x6064,0,4,&actual))return false;
+    if(!mode1_snapshot){
+        mode1_rpdo_type=rpdo_type;mode1_sync_control=sync_control;mode1_cache=cache;
+        mode1_snapshot=true;return true;
+    }
+    if(rpdo_type!=mode1_rpdo_type||sync_control!=mode1_sync_control||cache!=mode1_cache)
+        return fail("L_CONFIGURATION_OR_CACHE_CHANGED");
+    return true;
+}
 static bool benchmark(void){
-    if(!wait_idle(1200)||hb<3U||!fresh()||!baseline())return fail("ENTRY");
+    if(!wait_idle(1200)||hb<3U||!fresh()||!benchmark_baseline())return fail("ENTRY");
     for(unsigned base=0;base<N;base+=BURST){
         /* One 200 ms burst, then scheduler/guard interval. No claim of
          * uninterrupted 2 s qualification. No console output in bursts. */
@@ -716,7 +736,7 @@ static bool benchmark(void){
             release_late[i]=t-release;tx_latency[i]=td-t;latency[i]=tr-t;
             ++valid;
         }
-        if(!wait_idle(30)||!fresh()||!baseline())return false;
+        if(!wait_idle(30)||!fresh()||!benchmark_baseline())return false;
     }
     return true;
 }
@@ -2884,6 +2904,7 @@ void app_main(void){
     printf("J%u node%u. t = read-only 2ms SDO benchmark; s = virtual six-joint scheduler and fault tests (no CAN); h = virtual heartbeat integration (no CAN); q = virtual moving trajectory (no CAN); j = real-clock stationary scheduler dry run (no CAN); u = supervised powered J2 stationary CAN timing; w = supervised low-speed velocity motion; k = stationary CAN TX stress; x = isolated no-ACK diagnostic; y = isolated real-driver self-reception regression; o = isolated two-board contention regression; g = inhibited velocity watchdog; r = offline recovery gate; a = cold read-only position interface; A = inhibited position PDO register acceptance; S = inhibited changed-target RPDO4/SYNC cache test; T = inhibited 500Hz changed-cache stream; F = inhibited missing/duplicate SYNC cache regression; U = inhibited controller-reset containment; z = sustained 500Hz paired read-only feedback; e = isolated synthetic CAN peer; l = isolated nominal CAN scheduler; f = isolated missing-feedback fault; b = inhibited hardware heartbeat and timed read-only SDO; p = read-only motion-limit preflight; i = inhibited cold-start configuration; c = guarded cold PRE-OP neutral cache; n = inhibited one-shot cache initialization; v = read-only post-write verification; m = existing locked streaming path.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Verify independent torque inhibition, secured fixture, rated supply, stop/brake and isolated controller. No heartbeat, NMT, RPDO, SYNC or SDO writes in t.\n");
     printf("10 bursts of 100 alternating position/status uploads at 2ms; guard/idle interval between bursts. Abort on first missing/late response or unexpected state.\n");
+    printf("L = separate mode1 alarm-state read-only 2ms benchmark, same burst schedule; no configuration writes.\n");
     int c=0;unsigned n=0;
     for(;;){int ch=getchar();if(ch==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(ch=='\r'||ch=='\n'){if(n)break;continue;}if(!n)c=ch;if(n<2U)++n;}
     if(n!=1U)return;
@@ -3038,7 +3059,9 @@ void app_main(void){
         if(count!=1U||first!='U'){printf("D08_U_CANCELLED\n");return;}
         u_test();return;
     }
-    if(c!='t'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i'&&c!='c')return;
+    if(c!='t'&&c!='L'&&c!='n'&&c!='v'&&c!='b'&&c!='p'&&c!='i'&&c!='c')return;
+    if(c=='L'&&(TEST_JOINT!=2U||NODE!=2U)){printf("D08_L_BLOCKED_JOINT\n");return;}
+    mode1_benchmark=c=='L';
     if(TEST_JOINT!=2U||NODE!=2U){printf("D08_BLOCKED: reviewed J2/node2 baseline only.\n");return;}
     if(c=='c'){
         printf("D08-C: one neutral-cache SDO write from fresh actual position, exact PRE-OP D08-I state only. No movement intended; unexpected torque/motion possible. Only secured unloaded actuator, no attached arm/load, clear exclusion area and locally accessible independent motor power cutoff. Operator remains at cutoff; disconnect immediately on unexpected motion. No enable, heartbeat TX, NMT, RPDO, SYNC or save. Enter C only if these conditions are verified; otherwise cancel.\n");
@@ -3113,7 +3136,9 @@ void app_main(void){
     printf("D08_T_DETAIL,last_index=%04X,bad_value=%08" PRIX32 ",bad_id=%03X,bad_dlc=%u,data=",(unsigned)failed_index,bad_value,(unsigned)bad_id,(unsigned)bad_dlc);
     for(unsigned i=0;i<bad_dlc&&i<8U;i++)printf("%02X",(unsigned)bad_data[i]);
     putchar('\n');
-    printf("D08_T_END,%s,attempted=%u,valid=%u,deadline_or_read_fail=%u,hb=%u,tpdo1=%u,tpdo3=%u,reason=%s\n",
+    if(mode1_benchmark)printf("D08_L_CONFIG,snapshot=%u,mode=1,rpdo4_type=%" PRIu32 ",sync_control=%" PRIu32 ",entry_cache=%08" PRIX32 "\n",(unsigned)mode1_snapshot,mode1_rpdo_type,mode1_sync_control,mode1_cache);
+    printf("%s,%s,attempted=%u,valid=%u,deadline_or_read_fail=%u,hb=%u,tpdo1=%u,tpdo3=%u,reason=%s\n",
+           mode1_benchmark?"D08_L_END":"D08_T_END",
            ok?"COMPLETE_READ_ONLY":"STOPPED",attempted,valid,late,hb,pdo1,pdo3,reason);
     printf("SDO timing only; no PDO/SYNC streaming, physical motion, or six-node qualification inferred. No automatic advance.\n");
 }
