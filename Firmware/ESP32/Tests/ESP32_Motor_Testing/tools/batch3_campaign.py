@@ -1,4 +1,4 @@
-"""Host integration for the existing J2 DREG3R read-only campaign.
+"""Host integration for selected-node read-only and offline Batch 3.
 
 No motion, heartbeat restoration, mode writes, automatic recovery or inferred
 PASS. Every inventory case is reported; only evidence-backed cases can pass.
@@ -17,6 +17,27 @@ import time
 import uuid
 
 READ_IDS=("DREG3R-entry","DREG3R-paired","DREG3R-stress")
+OFFLINE_CASES={
+    "D05-offline-x":("D05_CODEC_END","pass=43,fail=0"),
+    "D05-offline-y":("D05_NODE_CODEC_END","pass=45,fail=0"),
+    "D05-offline-w":("D05_SDO_CODEC_END","pass=22,fail=0"),
+    "D08-offline-s":("D08_S_END","PASS,passed=9,total=9"),
+    "D08-offline-h":("D08_H_END","PASS,passed=5,total=5"),
+    "D08-offline-q":("D08_Q_END","PASS,passed=3,total=3"),
+    "D08-offline-j":("D08_J_END","PASS,passed=2,total=2"),
+    "D08-offline-r":("D08_R_END","PASS,pass=15,fail=0"),
+}
+
+def assess_offline(lines):
+    complete=lines.count("REG3O_END,COMPLETE_OFFLINE,physical_can_tx=0")==1 and lines.count("REG3O_BEGIN")==1
+    fault=any(l.startswith(("rst:","Guru Meditation","assert failed:","abort()","TWAI BACKEND READY")) for l in lines)
+    result={}
+    for cid,(marker,expected) in OFFLINE_CASES.items():
+        records=[l for l in lines if l.startswith(marker+",")]
+        ok=complete and not fault and records==[marker+","+expected+",physical_can_tx=0"]
+        result[cid]=("PASS","Original offline firmware cases; no physical CAN TX") if ok else ("FAIL","Missing, incorrect or incomplete offline evidence")
+    return result
+
 HOST_CASES={
     "HOST-test_d06_profile.py":"D06_PROFILE_HOST_END",
     "HOST-test_d06_move.py":"D06_MOVE_HOST_END",
@@ -24,7 +45,7 @@ HOST_CASES={
     "HOST-test_wl_integration.py":"D08_WL_HOST_END",
 }
 
-def assess_readonly(lines):
+def assess_readonly(lines, joint=None, node=None):
     """Strict terminal evidence, not just a firmware return or PASS substring."""
     def one(prefix):
         rows=[l for l in lines if l.startswith(prefix)]
@@ -34,7 +55,7 @@ def assess_readonly(lines):
     pair=one("REG3_RESULT,PAIRED,")
     stress=one("REG3_RESULT,STRESS,")
     end=one("REG3_END,")
-    if re.fullmatch(r"REG3_RESULT,ENTRY,PASS,mode=1,rpdo4_type=\d+,sync_control=\d+,cache=[0-9A-Fa-f]{8}",entry):
+    if re.fullmatch(r"REG3_RESULT,ENTRY,PASS,mode=\d+,rpdo4_type=\d+,sync_control=\d+,cache=[0-9A-Fa-f]{8}",entry):
         out[READ_IDS[0]]=("PASS","Read-only entry and snapshot verified")
     elif entry.startswith("REG3_RESULT,ENTRY,BLOCKED,"):
         out[READ_IDS[0]]=("BLOCKED",entry)
@@ -49,7 +70,12 @@ def assess_readonly(lines):
     terminal=re.fullmatch(r"REG3_END,COMPLETE_READ_ONLY,hb=(\d+),cache=([0-9A-Fa-f]{8}),actual=[0-9A-Fa-f]{8}",end)
     config=one("TWAI_DIAG_CONFIG,")=="TWAI_DIAG_CONFIG,sample_requested_permill=0,tx_fence=0,retry=0"
     fault=any(l.startswith(("rst:","Guru Meditation","assert failed:","abort()")) for l in lines)
-    complete=bool(clean and diag and int(diag[1])==int(diag[2])>=14000 and terminal and
+    profile=one("REG3_PROFILE,")
+    identity=True
+    if joint is not None or node is not None:
+        match=re.fullmatch(r"REG3_PROFILE,joint=(\d+),node=(\d+),nmt=(04|05|7F),cw=(0000|0002),sw=(0414|0434),alarm=(0000|0020),producer_ms=(\d+)",profile)
+        identity=bool(match and (int(match[1]),int(match[2]))==(joint,node) and 1<=int(match[7])<=2000)
+    complete=bool(identity and clean and diag and int(diag[1])==int(diag[2])>=14000 and terminal and
                   int(terminal[1])>=3 and entry.endswith("cache="+terminal[2]) and config and not fault)
     if out[READ_IDS[0]][0]=="PASS":
         out[READ_IDS[1]]=("PASS","5000 paired cycles within 2ms") if complete and pair_match and 0<int(pair_match[1])<2000 else ("FAIL","Pair or clean terminal evidence missing")
@@ -60,18 +86,17 @@ def assess_readonly(lines):
     return out
 
 def run_batch3(args,root,cases):
-    if (args.joint,args.node)!=(2,2):
-        print("Reviewed hardware profile is J2/node2 only; no hardware accessed.")
+    if not (1<=args.joint<=6 and 1<=args.node<=126):
         return 2
     revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
     if subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=root,text=True).strip():
         print("Tracked changes detected; no campaign executed.")
         return 2
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    folder=root/"regression-results"/("campaign_J2_batch3_"+stamp+"_"+uuid.uuid4().hex[:8])
+    folder=root/"regression-results"/(f"campaign_J{args.joint}_batch3_"+stamp+"_"+uuid.uuid4().hex[:8])
     folder.mkdir(parents=True,exist_ok=False)
     rows={c["id"]:("BLOCKED","Not integrated: "+c["reason"]) for c in cases}
-    for cid in READ_IDS+tuple(HOST_CASES):
+    for cid in READ_IDS+tuple(HOST_CASES)+tuple(OFFLINE_CASES):
         rows[cid]=("NOT RUN","Not reached")
     def save():
         with (folder/"results.csv").open("w",newline="",encoding="utf-8") as f:
@@ -80,8 +105,8 @@ def run_batch3(args,root,cases):
             for c in cases:
                 cid=c["id"]
                 status,why=rows[cid]
-                log="DREG3R.log" if cid in READ_IDS else cid+".log" if cid in HOST_CASES else ""
-                writer.writerow([2,2,revision,3,cid,status,why,log])
+                log="DREG3R.log" if cid in READ_IDS else "DREG3O.log" if cid in OFFLINE_CASES else cid+".log" if cid in HOST_CASES else ""
+                writer.writerow([args.joint,args.node,revision,3,cid,status,why,log])
     def finish():
         save()
         print("Campaign evidence:",folder)
@@ -90,7 +115,7 @@ def run_batch3(args,root,cases):
         full=all(status=="PASS" for status,_ in rows.values())
         print("Full Batch 3:", "PASS" if full else "NOT QUALIFIED")
         return 0 if full else 1
-    (folder/"metadata.json").write_text(json.dumps({"joint":2,"node":2,"batch":3,"revision":revision,"port":args.port,"scope":"J2 reviewed mode1 alarm read-only and offline cases"},indent=2),encoding="utf-8")
+    (folder/"metadata.json").write_text(json.dumps({"joint":args.joint,"node":args.node,"batch":3,"revision":revision,"port":args.port,"power_state":args.power_state,"scope":"Selected-node disabled-state read-only and offline cases"},indent=2),encoding="utf-8")
     save()
     if subprocess.run([sys.executable,str(root/"tools"/"run_regression.py"),"--check"],cwd=root).returncode:
         print("Offline runner checks failed; no hardware access.")
@@ -112,51 +137,28 @@ def run_batch3(args,root,cases):
     if any(rows[cid][0]=="FAIL" for cid in HOST_CASES):
         print("Host test failure; no hardware access.")
         return finish()
-    print("DREG3R requires independently verified stopped, continuously torque-inhibited J2, known mode1 watchdog-alarm baseline, rated measured supply, secure unloaded fixture and sole CAN controller. No state restoration is performed.")
-    if input("Confirm actual physical stop, unchanged reviewed alarm entry, independent inhibition and cutoff. Type INHIBITED3: ").strip()!="INHIBITED3":
+    print("Batch 3 includes eight original offline firmware tests followed by selected-node read-only transport.")
+    print("No state restoration, torque enable, configuration writes or motion.")
+    if input("Confirm physical stop, continuous independent inhibition, rated supply, sole controller and actual selected motor/node. Type INHIBITED3: ").strip()!="INHIBITED3":
         return finish()
-    idf=os.environ.get("IDF_PATH")
-    if not idf:
-        print("IDF_PATH missing; no hardware access.")
-        return finish()
-    build=(args.build_dir or Path(tempfile.gettempdir())/"gp-dreg3").resolve()
-    if build==root or build in root.parents or (os.name=="nt" and len(str(build))>90):
-        print("Invalid build directory; use a short external directory.")
-        return finish()
-    from run_regression import Bench
+    from campaign_io import build_and_capture
     try:
-        import serial
-    except ImportError:
-        print("PySerial unavailable; no hardware access.")
-        return finish()
-    cmd=[sys.executable,str(Path(idf)/"tools"/"idf.py"),"-B",str(build),"-DTEST=DREG3R","-DTEST_JOINT=2","-DTEST_NODE=2","-DTWAI_DIAG_SAMPLE_PERMILL=0","-DTWAI_DIAG_TX_FENCE=OFF","-DD2D_TX_IDLE_FENCE=OFF","-p",args.port,"build","flash"]
-    lines=[]
-    bench=None
-    try:
-        subprocess.run(cmd,cwd=root,check=True)
-        with (folder/"DREG3R.log").open("w",encoding="utf-8",buffering=1) as log:
-            bench=Bench(args.port,log,2,2)
-            print("Waiting for DREG3R authorization banner. If startup text was missed, reset only the ESP32 while keeping motor torque independently inhibited.")
-            end=time.monotonic()+60
-            while True:
-                line=bench.line(end)
-                if "Enter R to authorize." in line:
-                    break
-                if line.startswith(("Guru Meditation","assert failed:","abort()","REG3_RESULT,")):
-                    raise RuntimeError("Unexpected firmware state before authorization")
-            bench.send("R")
-            deadline=time.monotonic()+180
-            while True:
-                line=bench.line(deadline)
-                lines.append(line)
-                if line.startswith(("rst:","Guru Meditation","assert failed:","abort()")):
-                    raise RuntimeError("Unexpected controller reset/fault")
-                if line.startswith("REG3_END,"):
-                    break
-        rows.update(assess_readonly(lines))
+        offline=build_and_capture(args,root,folder,"DREG3O",
+            f"REG3O_READY,joint={args.joint},node={args.node},physical_can_tx=0",
+            "O","REG3O_END,")
+        rows.update(assess_offline(offline))
+        save()
+        if any(rows[cid][0]!="PASS" for cid in OFFLINE_CASES):
+            print("Offline firmware checks failed; no motor CAN test executed.")
+            return finish()
+        live=build_and_capture(args,root,folder,"DREG3R",
+            f"REG3R_READY,joint={args.joint},node={args.node}","R","REG3_END,")
+        rows.update(assess_readonly(live,args.joint,args.node))
     except (OSError,RuntimeError,TimeoutError,subprocess.CalledProcessError,KeyboardInterrupt) as exc:
-        rows[READ_IDS[0]]=("FAIL",str(exc) or "Operator interrupted")
-        print("Campaign stopped; no retry or automatic continuation.")
-    finally:
-        if bench is not None: bench.close()
+        print("Campaign stopped:",exc,"No retry or automatic continuation.")
+        for cid in OFFLINE_CASES:
+            if rows[cid][0]=="NOT RUN":
+                rows[cid]=("FAIL","Offline execution incomplete")
+        if all(rows[cid][0]=="PASS" for cid in OFFLINE_CASES):
+            rows[READ_IDS[0]]=("FAIL",str(exc) or "Operator interrupted")
     return finish()
