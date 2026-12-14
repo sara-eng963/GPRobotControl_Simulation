@@ -204,11 +204,21 @@ class Bench:
                 raise RuntimeError("Serial line overflow")
         raise TimeoutError("Expected firmware evidence did not arrive")
 
-    def wait_ready(self):
+    def wait_ready(self, require_sw_reset=False):
         end=time.monotonic()+20
+        saw_sw_reset=False
         while True:
             l=self.line(end)
+            if require_sw_reset:
+                if l.startswith(("Guru Meditation","assert failed:","abort()")):
+                    raise RuntimeError("Controller fault during 2A restart")
+                if l.startswith("rst:"):
+                    if saw_sw_reset or not re.match(r"^rst:0xc(?:\s|$|\()",l):
+                        raise RuntimeError("Unexpected 2A reset reason: "+l)
+                    saw_sw_reset=True
             if l==self.ready:
+                if require_sw_reset and not saw_sw_reset:
+                    raise RuntimeError("2A software reset evidence missing")
                 return
             if l.startswith("REG_READY,"):
                 raise RuntimeError("Wrong firmware version, joint or node: "+l)
@@ -222,7 +232,7 @@ class Bench:
                 break
             if l.startswith(("REG_READY,","rst:","Guru Meditation","assert failed:","REG_REJECTED")):
                 raise RuntimeError("Uncommanded reset before requested restart")
-        self.wait_ready()
+        self.wait_ready(require_sw_reset=self.ready.startswith("REG_READY,version=2a,"))
 
     def run(self, case, args):
         image=case["image"]
@@ -234,6 +244,8 @@ class Bench:
                 break
             if l.startswith("REG_REJECTED"):
                 raise RuntimeError("Firmware rejected test selection")
+            if l.startswith(("rst:","Guru Meditation","assert failed:","abort()")):
+                raise RuntimeError("Unexpected reset/fault before test dispatch")
         lines=[]
         sent=set()
         end=time.monotonic()+max(180, (args.observe_seconds or 0)+60)
