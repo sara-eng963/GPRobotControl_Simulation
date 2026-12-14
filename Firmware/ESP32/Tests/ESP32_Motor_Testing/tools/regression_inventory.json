@@ -192,21 +192,21 @@
     },
     {
       "batch": 1,
+      "id": "D05-d",
+      "image": "D05D",
+      "selector": "d",
+      "mode": "AUTO",
+      "scope": "Original 23-register read-only D05 discovery",
+      "reason": "Before terminal D04 observation; original strict receive and read guards retained"
+    },
+    {
+      "batch": 1,
       "id": "D04",
       "image": "D04",
       "selector": "r",
       "mode": "AUTO",
       "scope": "Heartbeat/feedback freshness observation with explicitly approved timing",
       "reason": "Final independent passive observation; original cold 1000ms producer case. Approved timing required; expected idle-feedback latch must not precede other cases."
-    },
-    {
-      "batch": 1,
-      "id": "D05-d",
-      "image": "D05",
-      "selector": "d",
-      "mode": "LEGACY",
-      "scope": "Read-only D05 discovery",
-      "reason": "Not linked into discovery image yet"
     },
     {
       "batch": 1,
