@@ -938,6 +938,32 @@ static bool readiness(void){
        !baseline(0U))return false;
     return true;
 }
+/* The completed p/r diagnostics deliberately leave 04/0020 with the
+ * drive's periodic heartbeat still active. Service RX while printing the
+ * retained trace; never send a heartbeat, SDO or any other CAN frame here.
+ * Keep active-test and reporting-time diagnostics distinct, but require
+ * both to be clean. No successful diagnostic is inferred from silence. */
+static bool terminal_rx_drain(unsigned *seen){
+    const int64_t deadline=esp_timer_get_time()+10000;
+    for(;;){
+        CanFrame f={0};
+        CanBackendResult rc=can_backend_receive(&prep_bus,&f);
+        if(rc==CAN_BACKEND_WOULD_BLOCK)return true;
+        if(rc!=CAN_BACKEND_OK)return prep_fail("TERMINAL_RX_BACKEND_ERROR");
+        if(f.id!=canopen_heartbeat_id(NODE)||f.dlc!=1U||f.data[0]!=0x04U){
+            prep_print_frame(esp_timer_get_time(),"TERMINAL_UNEXPECTED_RX",&f);
+            return prep_fail("TERMINAL_RX_STATE");
+        }
+        ++*seen;
+        prep_print_frame(esp_timer_get_time(),"TERMINAL_HEARTBEAT",&f);
+        if(esp_timer_get_time()>=deadline)return prep_fail("TERMINAL_RX_DRAIN_DEADLINE");
+    }
+}
+static bool terminal_rx_checkpoint(unsigned *seen){
+    /* Drain after each bounded console line, including buffered stdout. */
+    fflush(stdout);
+    return terminal_rx_drain(seen);
+}
 static void run_selected(int choice);
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
@@ -1027,7 +1053,21 @@ done:
         printf("CAN_STATUS_BEFORE_TRACE_DUMP\n");
         can_twai_print_status();
     }
-    prep_flush();
+    const bool terminal_check=(choice=='p'||choice=='r')&&startup_ok&&alarm_return&&
+        !prep_failure&&!prep_log_overflow&&can_backend_valid(&prep_bus);
+    unsigned terminal_heartbeats=0;
+    bool terminal_ok=terminal_check;
+    if(terminal_check){
+        terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
+        for(unsigned i=0;i<prep_log_n;i++){
+            prep_print_frame(prep_log[i].t,prep_log[i].event,&prep_log[i].f);
+            if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
+        }
+        printf("BUFFERED_TRACE,count=%u,overflow=%u\n",prep_log_n,(unsigned)prep_log_overflow);
+        if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
+    }else{
+        prep_flush();
+    }
     if(control_mode){
         printf("CONTROL_COLUMNS,command,cw,sw,alarm,position,target,velocity,current,complete\n");
         for(unsigned i=0;i<control_n;i++){
@@ -1051,11 +1091,18 @@ done:
         ProfileSample *s=&samples[i];
         printf("PROFILE,%s,%" PRId64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%04" PRIX32 ",%04" PRIX32 ",%04" PRIX32 ",%08" PRIX32 "\n",
             s->phase,s->t,s->speed,s->accel,s->velocity_target,s->cw,s->sw,s->alarm,s->position);
+        if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
     }
+    if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
     printf("D05_STARTUP,%s\n",startup_ok?"PASS":"FAIL_OR_BLOCKED");
     printf("D05_PROFILE_END,alarm_write=%u,recovery=%u,healthy_write=%u,alarm_return=%u,samples=%u,reason=%s\n",
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
+    if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
+    if(choice=='p'||choice=='r'){
+        printf("D05_TERMINAL_RX,result=%s,heartbeats=%u\n",
+            terminal_ok?"PASS":terminal_check?"FAIL":"NOT_RUN",terminal_heartbeats);
+    }
     if(can_backend_valid(&prep_bus)){printf("CAN_STATUS_AFTER_TRACE_DUMP\n");can_twai_print_status();}
     if(control_mode)printf("Logical controlword characterization only; keep inhibition and independently establish safe state before touching or reconfiguring the fixture.\n");
     else printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
