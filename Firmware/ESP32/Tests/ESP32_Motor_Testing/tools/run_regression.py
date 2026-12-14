@@ -70,6 +70,11 @@ def observation_timing(producer):
         return None
     return 3*producer,3000,max(10,(12*producer+999)//1000)
 
+def d03_selector(case,args):
+    if (case["batch"]==1 and args.power_state=="warm" and case["selector"]!="cold"):
+        return "warm-"+case["selector"]
+    return case["selector"]
+
 def assess(case, lines):
     """Scope-specific outcome. Never translate acquisition into calibration,
     mapping compliance, or motor release."""
@@ -240,6 +245,13 @@ def assess(case, lines):
             return "REVIEW","Acquisition passed; mapping discrepancy requires comparison"
         if any("optional_unsupported=" in l and not "optional_unsupported=0," in l for l in lines):
             return "REVIEW","Acquisition passed; explicit optional unsupported response(s)"
+        watchdog=[l for l in lines if l.startswith("REG_D03_WATCHDOG,")]
+        if watchdog:
+            if case["batch"]!=1 or any(not re.fullmatch(r"REG_D03_WATCHDOG,READ_ONLY,sw=(0414|0434),alarm=0020",l) for l in watchdog):
+                return "FAIL","Unexpected watchdog-policy evidence"
+            if case["id"]=="D03-p":
+                return "REVIEW","Read-only preflight captured with watchdog alarm 0x20; readiness not established"
+            return "PASS","Read-only acquisition; watchdog alarm 0x20 retained; no drive readiness inferred"
         return "PASS","Acquisition only; compare raw OD/mapping to 2A"
     if image == "D05D":
         matches=re.findall(r"(?m)^D05_DISCOVERY,COMPLETE_READ_ONLY,node=(\d+),state=(05|7F|04),valid=23,total=23,reason=NONE\s*$",log)
@@ -557,7 +569,7 @@ class Bench:
                 if l.startswith("Enter confirmed node ID"):
                     once("node",args.node)
                 if l.startswith(f"Node {args.node}. Enter r for production PDO4"):
-                    once("selector",case["selector"])
+                    once("selector",d03_selector(case,args))
             elif case["id"]=="D05-t" and "Type T then Enter only to authorize this test." in l:
                 answer=input("Verify continuous physical torque inhibition effective even with drive power applied and logical enable. A cutoff alone is insufficient. Enter T only if independently verified: ").strip()
                 once("control","T" if answer=="T" else "x")
