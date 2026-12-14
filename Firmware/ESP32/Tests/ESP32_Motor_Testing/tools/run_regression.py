@@ -465,13 +465,26 @@ def reviewed_2b_resume(folder):
     if folder.parent!=(ROOT/"regression-results").resolve() or not re.fullmatch(r"J2_node2_\d{8}T\d{6}Z",folder.name):
         raise ValueError("Select the original J2 2B-config evidence directory")
     meta=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
-    if (meta.get("joint"),meta.get("node"),str(meta.get("model","")).upper(),meta.get("batch"),meta.get("phase"),meta.get("power_state"))!=(2,2,"M8025B",2,"2B-config","cold") or meta.get("tracked_changes"):
+    if (meta.get("joint"),meta.get("node"),str(meta.get("model","")).upper(),meta.get("batch"),meta.get("power_state"))!=(2,2,"M8025B",2,"cold") or meta.get("phase") not in ("2B-config","2B-full") or meta.get("tracked_changes"):
         raise ValueError("Prior 2B configuration provenance mismatch")
     for cid in CHAIN_2B:
         case=next(c for c in CASES if c["id"]==cid)
         verdict=assess(case,(folder/(cid+".log")).read_text(encoding="utf-8").splitlines())[0]
         if verdict!="PASS" and not (cid in ("D04I","D04J") and verdict=="VENDOR_SPECIFIC"):
             raise ValueError("Prior configuration evidence rejected: "+cid)
+    if meta.get("phase")=="2B-full":
+        # Only resume this exact early interruption: completed configuration,
+        # known read-only abort timeout, no subsequent state-changing probes.
+        with (folder/"results.csv").open(newline="",encoding="utf-8") as stream:
+            rows=list(csv.DictReader(stream))
+        by_id={r["test_id"]:r for r in rows}
+        if len(by_id)!=len(rows) or any((r["joint"],r["node"],r["batch"],r["revision"])!=("2","2","2",meta["revision"]) for r in rows):
+            raise ValueError("Partial 2B result identity mismatch")
+        abort_case=next(c for c in CASES if c["id"]=="D03-abort")
+        if not known_od_timeout(abort_case,(folder/"D03-abort.log").read_text(encoding="utf-8").splitlines(),2,2):
+            raise ValueError("Partial 2B abort evidence rejected")
+        if any(by_id.get(cid,{}).get("status")!="NOT RUN" or (folder/(cid+".log")).exists() for cid in TAIL_2B[1:]):
+            raise ValueError("Later 2B probe already attempted; early resume not applicable")
     return {"folder":str(folder),"revision":meta["revision"]}
 
 def reviewed_2c_resume(folder):
