@@ -738,7 +738,7 @@ def main():
         from batch4_campaign import run_batch4
         return run_batch4(args,ROOT,cases)
     if args.batch==3:
-        if (args.phase or args.start or args.only or args.resume_from or args.stop_command_evidence
+        if (args.phase or args.start or args.only not in (None,"DREG3R") or args.resume_from or args.stop_command_evidence
             or args.stop_observation_evidence or args.phase_result or args.continue_known_od_timeouts
             or any(x is not None for x in (args.hb_timeout,args.feedback_timeout,args.observe_seconds))):
             p.error("Batch 3 uses its reviewed campaign; no legacy phase or isolated test flags")
