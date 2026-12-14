@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <inttypes.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
@@ -56,6 +57,7 @@ void app_main(void)
     CanBackendResult sent = can_backend_send(&b, &tx);
     int64_t returned = esp_timer_get_time();
     bool got = false, rx_error = false;
+    unsigned self_echo = 0;
     const char *reply_result = "NONE";
     uint32_t value = 0;
     end = returned + 50000;
@@ -64,6 +66,11 @@ void app_main(void)
         if (r == CAN_BACKEND_ERROR) { rx_error = true; break; }
         if (r == CAN_BACKEND_WOULD_BLOCK) { vTaskDelay(1); continue; }
         ++after_rx;
+        if (rx.id == tx.id && rx.dlc == tx.dlc &&
+            memcmp(rx.data, tx.data, tx.dlc) == 0) {
+            ++self_echo;
+            continue;
+        }
         if (rx.id == 0x702U && rx.dlc == 1U) ++after_hb;
         if (rx.id < 0x581U || rx.id > 0x5FFU) continue;
         observed = rx;
@@ -84,6 +91,7 @@ void app_main(void)
         }
         break;
     }
+    printf("DACK_ECHO,exact_request_matches=%u\n", self_echo);
     printf("DACK_PROBE,id=602,data=4064600000000000,submit_start_us=%" PRId64 ",return_us=%" PRId64 ",self_test_tx_success=%u\n", start, returned, sent == CAN_BACKEND_OK);
     printf("DACK_RX,prior=%u,prior_hb=%u,after=%u,after_hb=%u,rx_error=%u,reply=%s,value=0x%08" PRIX32 "\n",
            prior_rx, prior_hb, after_rx, after_hb, rx_error, reply_result, value);
