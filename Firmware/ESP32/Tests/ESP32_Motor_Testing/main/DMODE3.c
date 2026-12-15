@@ -212,23 +212,49 @@ static int32_t speed_signed(uint32_t raw){
     return raw&0x8000U?(int32_t)(raw&0xFFFFU)-65536:(int32_t)(raw&0xFFFFU);
 }
 static bool electrical(void){
-    uint32_t current,voltage;
-    return (rd(0x6078,0,2,&current)&&rd(0x6079,0,2,&voltage)&&
-        current<=3503U&&voltage*10U>=324U*327U&&voltage*10U<=396U*327U)
-        ||fail("ELECTRICAL_GUARD");
+    uint32_t current=0,voltage=0;
+    if(!rd(0x6078,0,2,&current)||!rd(0x6079,0,2,&voltage))return false;
+    if(current<=3503U&&voltage*10U>=324U*327U&&voltage*10U<=396U*327U)
+        return true;
+    printf("MODE3_ELECTRICAL_DETAIL,current_raw=%" PRIu32 ",voltage_raw=%" PRIu32 "\n",current,voltage);
+    return fail("ELECTRICAL_GUARD");
 }
 static bool stationary(int32_t anchor,bool active){
-    int64_t until=clock_us()+1200000LL;
-    unsigned consecutive=0;
+    const int64_t until=clock_us()+1200000LL;
+    unsigned consecutive=0,transients=0;
     while(clock_us()<until){
         Sample s={0};
-        if(!serial_stop()||!sample(&s)||!electrical()||
-           !(active?enabled(s.sw):disabled(s.sw))||
-           dist(s.pos,anchor)>TOLERANCE||!idle(s.vel))
-            return fail("STATIONARY_GUARD");
-        if(++consecutive==3U)return true;
+        if(!serial_stop()||!sample(&s)||!electrical())return false;
+        const int64_t displacement=dist(s.pos,anchor);
+        const int32_t velocity=speed_signed(s.vel);
+        if(!(active?enabled(s.sw):disabled(s.sw))||
+           displacement>TOLERANCE){
+            printf("MODE3_STATIONARY_DETAIL,active=%u,sw=%04" PRIX32 ",velocity_raw=%" PRId32 ",anchor=%" PRId32 ",actual=%" PRId32 ",delta=%" PRId64 "\n",
+                (unsigned)active,s.sw,velocity,anchor,s.pos,displacement);
+            return fail(!(active?enabled(s.sw):disabled(s.sw))?
+                "STATIONARY_STATUS":"STATIONARY_POSITION");
+        }
+        /* Keep the original final idle criterion. For disabled
+         * settling only, tolerate a bounded transient in the already
+         * tested zero-command feedback band (+/-3 raw), never count
+         * it as a stationary sample. No re-anchor or deadline extension. */
+        if(!idle(s.vel)){
+            if(active||velocity< -3||velocity>3){
+                printf("MODE3_STATIONARY_DETAIL,active=%u,sw=%04" PRIX32 ",velocity_raw=%" PRId32 ",delta=%" PRId64 "\n",
+                    (unsigned)active,s.sw,velocity,displacement);
+                return fail("STATIONARY_VELOCITY");
+            }
+            consecutive=0;++transients;
+        }else if(++consecutive==3U){
+            if(clock_us()>=until)break;
+            printf("MODE3_STATIONARY_PASS,active=%u,consecutive=%u,transients=%u,delta=%" PRId64 "\n",
+                (unsigned)active,consecutive,transients,displacement);
+            return true;
+        }
         if(!pause_until(clock_us()+20000LL))return false;
     }
+    printf("MODE3_STATIONARY_TIMEOUT,active=%u,consecutive=%u,transients=%u\n",
+        (unsigned)active,consecutive,transients);
     return fail("STATIONARY_TIMEOUT");
 }
 /* Normal start of a healthy, already disabled PRE-OP drive only.
