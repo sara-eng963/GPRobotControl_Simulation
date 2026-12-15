@@ -20,7 +20,8 @@ static int64_t deadline,last_hb,hb_limit=1500000LL;
 static uint8_t state;
 static unsigned hb,reads,requests,positions,disable_writes,address_writes,save_writes;
 static unsigned phase;
-static bool save_only_verified;
+static bool save_only_verified,legacy_sdo;
+static uint8_t sdo_request_node,sdo_response_node;
 static int32_t pos_min=INT32_MAX,pos_max=INT32_MIN;
 static int64_t now(void){return esp_timer_get_time();}
 static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
@@ -67,24 +68,37 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
         else if(phase==3U&&idx==0x2614U&&*value==1U&&!save_writes&&
                 ((NODE==1U&&address_writes==1U)||(NODE==3U&&save_only_verified&&!address_writes&&!disable_writes)))++save_writes;
         else return fail("WRITE_ALLOWLIST");
-        if(!canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)*value,&f))return fail("BUILD");
-    }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("BUILD");
+        if(!canopen_sdo_build_write_u16(sdo_request_node,idx,sub,(uint16_t)*value,&f))return fail("BUILD");
+    }else if(!canopen_sdo_build_read(sdo_request_node,idx,sub,&f))return fail("BUILD");
     const int64_t end=now()+50000LL;
     ++requests;
     if(!d2d_send(&f,end,&sent))return fail("SDO_TX");
     while(now()<end){
         D2dRx r;CanopenSdoResponse q={0};
         if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
-        if(r.frame.id!=(0x580U+NODE)){if(!observe(&r))return false;continue;}
-        if(r.us<=sent||!canopen_sdo_parse_response(NODE,&r.frame,&q)||
+        /* A legacy SDO request may receive its reply at either the old or
+         * the new address. Learn the response ID from the first correlated
+         * upload only; all following replies must use that exact ID. */
+        uint8_t reply_node=sdo_response_node;
+        if(legacy_sdo&&!reply_node&&!write&&
+           (r.frame.id==0x581U||r.frame.id==0x583U))
+            reply_node=(uint8_t)(r.frame.id-0x580U);
+        if(!reply_node||r.frame.id!=(0x580U+reply_node)){
+            if(!observe(&r))return false;continue;
+        }
+        if(r.us<=sent||!canopen_sdo_parse_response(reply_node,&r.frame,&q)||
            q.index!=idx||q.subindex!=sub||
            (write?q.type!=CANOPEN_SDO_RESPONSE_WRITE_OK:
              (q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)))
             return fail("SDO_CORRELATION_OR_REPLY");
+        if(legacy_sdo&&!sdo_response_node){
+            sdo_response_node=reply_node;
+            printf("DADDR_SDO_ROUTE,request=%03X,response=%03X\n",(unsigned)(0x600U+sdo_request_node),(unsigned)(0x580U+sdo_response_node));
+        }
         if(!write){*value=q.value;++reads;}
         return drain()&&fresh();
     }
-    printf("DADDR_TIMEOUT,index=%04X,sub=%u,write=%u\n",(unsigned)idx,(unsigned)sub,(unsigned)write);
+    printf("DADDR_TIMEOUT,index=%04X,sub=%u,write=%u,request=%03X\n",(unsigned)idx,(unsigned)sub,(unsigned)write,(unsigned)(0x600U+sdo_request_node));
     return fail("SDO_TIMEOUT");
 }
 static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){return exchange(idx,sub,width,false,v);}
@@ -206,10 +220,13 @@ static bool configure(void){
 
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 persistent address change; s = node3 save-only continuation after verified unsaved address change (no address rewrite). ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 persistent address change; s = node3 save-only continuation after verified unsaved address change; l = same save-only continuation with legacy node1 SDO request and node3 heartbeat/PDO; d = legacy SDO read-only baseline. No address rewrite for s/l/d. ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     int command=read_choice();
-    if(TEST_JOINT!=3U||(command!='a'&&command!='r'&&command!='s')||(command=='r'&&NODE!=1U)||(command=='s'&&NODE!=3U)||
+    if(TEST_JOINT!=3U||(command!='a'&&command!='r'&&command!='s'&&command!='l'&&command!='d')||(command=='r'&&NODE!=1U)||((command=='s'||command=='l'||command=='d')&&NODE!=3U)||
        (NODE!=1U&&NODE!=3U)){puts("DADDR_END,CANCELLED");return;}
+    legacy_sdo=command=='l'||command=='d';
+    sdo_request_node=legacy_sdo?1U:NODE;
+    sdo_response_node=legacy_sdo?0U:NODE;
     if(!d2d_bus_init()){puts("DADDR_END,BUS_INIT_FAIL");return;}
     deadline=now()+20000000LL;
     int64_t end=now()+3500000LL;
@@ -218,14 +235,14 @@ void app_main(void){
     ok=ok&&fresh();
     if(ok){
         if(command=='r')ok=configure();
-        else if(command=='s')ok=save_only();
+        else if(command=='s'||command=='l')ok=save_only();
         else{Snapshot s={0};DriveInitProfile p={0};ok=baseline(&s,&p);}
     }
     D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
     ok=ok&&info&&quiet&&b.state==0&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&d2d_no_error_events();
     d2d_print_errors();d2d_print_arbitration();
     printf("DADDR_END,%s,node=%u,requests=%u,reads=%u,disable_attempts=%u,address_attempts=%u,save_attempts=%u,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
-        ok?(command=='a'?"BASELINE_VERIFIED":"SAVE_CONFIRMED_RESTART_REQUIRED"):"INCOMPLETE",
+        ok?((command=='a'||command=='d')?"BASELINE_VERIFIED":"SAVE_CONFIRMED_RESTART_REQUIRED"):"INCOMPLETE",
         (unsigned)NODE,requests,reads,disable_writes,address_writes,save_writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
     puts("Maintain independent isolation. On failure do not retry writes blindly; inspect actual address/save state. New address requires manual motor power cycle after confirmed save; no movement authorized.");
 }
