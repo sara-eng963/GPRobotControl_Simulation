@@ -127,6 +127,7 @@ static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, rpdo_count, sync_count, cycles;
 static uint8_t state=5U, next_state=5U;
+static bool boot_discovery=true;
 static bool changing, pdo_pending, pdo_seen, active, demand_pending;
 static int64_t rpdo_done, reply_us, hb_last_tx, max_gap, max_release, max_cycle, max_reply, peak_error;
 static int32_t actual_pdo, min_pos, max_pos, last_cmd, staged_cmd;
@@ -183,6 +184,10 @@ static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
     if(f->id==0x701U){
         if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
+        if(!hb_last&&!tx&&boot_discovery&&!armed&&!changing){
+            printf("MODE7_BOOT_NMT,observed=%02X\n",(unsigned)f->data[0]);
+            if(f->data[0]==4U)state=next_state=4U; /* Upload-only diagnostic. */
+        }
 #ifdef FULL_MODE7_IMAGE
         /* First observation only, before any application transmission.
          * PRE-OP is not fault clearance. All cold-profile readbacks
@@ -287,6 +292,7 @@ static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     return true;
 }
 static bool wr_sub(uint16_t idx,uint8_t sub,uint8_t width,uint32_t v){
+    if(boot_discovery)return fail("BOOT_WRITE_GUARD");
     CanFrame f={0};
     bool cfg=!cleanup&&!armed&&!changing&&state==0x7FU&&
        ((idx==0x6060U&&sub==0U&&width==1U&&v==7U)||
@@ -448,33 +454,30 @@ static bool mapping(uint32_t type){
     return eq(0x1403,2,1,type);
 }
 static bool entry(void){
-    uint32_t cw,pwm,cur,cache,node,mode,sync,producer,consumer,velocity,actual_current,voltage;Sample s={0};
+    Sample s={0};
     int64_t end=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<end){
         D2dRx r;if(d2d_pop(&r)){if(!observe(&r))return false;}else (void)d2d_wait(end);
     }
-    if(!fresh()||
-#ifdef FULL_MODE7_IMAGE
-       (state!=5U&&state!=0x7FU)||
-#else
-       state!=5U||
+    DriveInitSnapshot init={0};
+    DriveInitProfile profile={0};
+    if(!fresh()||!drive_init_read_entry(rd,&init,&profile))return fail("BOOT_DISCOVERY");
+    hb_period=profile.producer==100U?300000LL:1500000LL;
+    s.pos=signed_pos(init.position);s.sw=init.sw;s.vel=init.velocity;s.alarm=init.alarm;
+    const uint32_t cw=init.cw,cache=init.cache,mode=init.mode,sync=init.sync;
+    const uint32_t producer=profile.producer,consumer=profile.consumer;
+    printf("MODE7_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
+        (unsigned)state,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
+    const uint32_t cur=profile.current_limit,pwm=init.pwm;
+    if(state==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
+    if(state!=5U&&state!=0x7FU)return fail("BOOT_NMT_UNKNOWN");
+#ifndef FULL_MODE7_IMAGE
+    if(state!=5U)return fail("BOOT_PREOP_NOT_QUALIFIED");
 #endif
-       !rd(0x2615,0,2,&node)||
-       !rd(0x6060,0,1,&mode)||!rd(0x261C,0,2,&sync)||
-       !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
-       !rd(0x60FF,0,4,&velocity)||!rd(0x607A,0,4,&cache)||
-       !rd(0x261D,0,2,&cur)||
-       !rd(0x6040,0,2,&cw)||!rd(0x2613,0,2,&pwm)||
-       !sample(&s)||!rd(0x6078,0,2,&actual_current)||!rd(0x6079,0,2,&voltage)||!mapping(255U))
-        return fail("COLD_ENTRY");
-    const DriveInitSnapshot init={.cw=cw,.sw=s.sw,.pwm=pwm,.alarm=s.alarm,
-        .mode=mode,.sync=sync,.cache=cache,.velocity_target=velocity,.position=(uint32_t)s.pos,
-        .velocity=s.vel,.current=actual_current};
-    const DriveInitProfile profile={.node=node,.producer=producer,.consumer=consumer,
-        .current_limit=cur,.voltage=voltage};
+    boot_discovery=false;
+    if(!mapping(255U))return fail("COLD_ENTRY");
 #ifdef FULL_MODE7_IMAGE
-    /* Preserve the existing bounded stationary qualification below.
-     * Register classification alone does not qualify motion readiness. */
+    /* Preserve bounded stationary qualification before any write. */
     const DriveInitClass entry_class=drive_init_classify_registers(state,&init,&profile,NODE);
 #else
     const DriveInitClass entry_class=drive_init_classify(state,&init,&profile,NODE);
