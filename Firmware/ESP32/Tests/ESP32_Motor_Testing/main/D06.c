@@ -474,6 +474,15 @@ void app_main(void) {
     unsigned joint=TEST_JOINT;
     printf("Physical joint J%u, selected node %u\n",joint,(unsigned)TEST_NODE);
     if(joint<1U||joint>6U){printf("D06 BLOCKED: explicit reviewed joint required. No CAN initialized.\n");return;}
+#ifdef DREG4REF_IMAGE
+    /* Dedicated reference-only entry: the legacy 'm' motion selector is
+     * unreachable in this image. No state change or motion authorization. */
+    printf("DREG4REF_READY,joint=%u,node=%u\n",joint,(unsigned)TEST_NODE);
+    printf("Maintain independent physical torque inhibition, verified rated supply, secured unloaded fixture and sole controller. No repositioning or brake release. Enter c to capture; otherwise cancel.\n");
+    if(d06_choice()=='c')calibration_capture();
+    else printf("DREG4REF_CANCELLED\n");
+    return;
+#endif
 #ifdef DREG4J_IMAGE
     const Profile configured=J2_POSITION_PROFILE;
     p=configured;
