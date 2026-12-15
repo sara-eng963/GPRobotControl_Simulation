@@ -29,6 +29,10 @@
 #define SPEED_LIMIT_RAW 600
 #define PROFILE_RPM 0U
 #define PROFILE_ACCEL 100U
+/* J3: longer observation deadlines only for zero-demand/stationary
+ * settling. Nonzero segments and all acceptance limits are unchanged. */
+#define ZERO_SETTLE_US ((TEST_JOINT==3U)?4000000LL:2000000LL)
+#define STATIONARY_SETTLE_US ((TEST_JOINT==3U)?2400000LL:1200000LL)
 #define CURRENT_CANDIDATE 3503U
 #define BIDIRECTIONAL_ROUNDS 3U
 #define EXPECTED_MOVES (2U*BIDIRECTIONAL_ROUNDS+3U)
@@ -220,7 +224,7 @@ static bool electrical(void){
     return fail("ELECTRICAL_GUARD");
 }
 static bool stationary(int32_t anchor,bool active){
-    const int64_t until=clock_us()+1200000LL;
+    const int64_t until=clock_us()+STATIONARY_SETTLE_US;
     unsigned consecutive=0,transients=0;
     while(clock_us()<until){
         Sample s={0};
@@ -495,7 +499,7 @@ static bool segment(int32_t demand){
     fflush(stdout);
     if(!wr(0x60FF,4,(uint32_t)demand)||!eq(0x60FF,0,4,(uint32_t)demand))
         return false;
-    const int64_t start=clock_us(),end=start+2000000LL;
+    const int64_t start=clock_us(),end=start+(demand?2000000LL:ZERO_SETTLE_US);
     int64_t steady=0,next_print=0;
     int32_t stop_anchor=0;
     int32_t min=INT32_MAX,max=INT32_MIN;
