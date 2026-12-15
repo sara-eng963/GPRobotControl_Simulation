@@ -15,7 +15,7 @@
 #include <inttypes.h>
 #include <string.h>
 #include <limits.h>
-#define NODE 1U
+#define NODE ((uint8_t)TEST_NODE)
 static const char *why="NONE";
 static int64_t deadline,last_hb,hb_limit=1500000LL;
 static uint8_t state;
@@ -32,21 +32,21 @@ static bool clean(void){
 static bool fresh(void){return (hb&&now()-last_hb<=hb_limit)||fail("HEARTBEAT_STALE");}
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
-    if(f->id==0x701U){
+    if(f->id==(0x700U+NODE)){
         if(f->dlc!=1U||(f->data[0]!=4U&&f->data[0]!=5U&&f->data[0]!=0x7FU))
             return fail("HEARTBEAT_STATE");
         if(hb&&state!=f->data[0])return fail("HEARTBEAT_CHANGED");
         state=f->data[0];last_hb=r->us;++hb;return true;
     }
-    if(f->id==0x181U&&f->dlc==6U){
+    if(f->id==(0x180U+NODE)&&f->dlc==6U){
         uint32_t raw=(uint32_t)f->data[0]|((uint32_t)f->data[1]<<8)|((uint32_t)f->data[2]<<16)|((uint32_t)f->data[3]<<24);
         int32_t p;memcpy(&p,&raw,sizeof p);
         if(p<pos_min)pos_min=p;
         if(p>pos_max)pos_max=p;
         ++positions;return true;
     }
-    if((f->id==0x281U&&f->dlc==6U)||(f->id==0x381U&&(f->dlc==6U||f->dlc==8U))||
-       (f->id==0x481U&&f->dlc==6U))return true;
+    if((f->id==(0x280U+NODE)&&f->dlc==6U)||(f->id==(0x380U+NODE)&&(f->dlc==6U||f->dlc==8U))||
+       (f->id==(0x480U+NODE)&&f->dlc==6U))return true;
     return fail("UNEXPECTED_RX");
 }
 static bool drain(void){
@@ -77,7 +77,7 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
     while(now()<end){
         D2dRx r;CanopenSdoResponse q={0};
         if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
-        if(r.frame.id!=0x581U){if(!observe(&r))return false;continue;}
+        if(r.frame.id!=(0x580U+NODE)){if(!observe(&r))return false;continue;}
         if(r.us<=sent||!canopen_sdo_parse_response(NODE,&r.frame,&q)||
            q.index!=idx||q.subindex!=sub||
            (write?q.type!=CANOPEN_SDO_RESPONSE_WRITE_OK:
@@ -206,9 +206,9 @@ static bool switch_campaign(bool audit_only){
 }
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DMODESW_READY,J1/node1; independently verified continuous physical torque isolation with CAN logic powered, rated supply, sole controller and independent cutoff required. a = read-only entry audit. r = known cold or healthy disabled entry with independently qualified pending-demand clearance; authorizes at most one CW0 preparation write on exact cold signature and six requested-mode changes. No enable, motion, heartbeat restoration or homing. 0 cancels.\n");
+    printf("DMODESW_READY,joint=%u,node=%u; independently verified continuous physical torque isolation with CAN logic powered, rated supply, sole controller and independent cutoff required. a = read-only entry audit. r = known cold or healthy disabled entry with independently qualified pending-demand clearance; authorizes at most one CW0 preparation write on exact cold signature and six requested-mode changes. No enable, motion, heartbeat restoration or homing. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     int command=read_choice();
-    if(TEST_JOINT!=1U||TEST_NODE!=1U||(command!='r'&&command!='a')){printf("DMODESW_END,CANCELLED,tx=0\n");return;}
+    if((TEST_JOINT<1U||TEST_JOINT>6U)||(command!='r'&&command!='a')){printf("DMODESW_END,CANCELLED,tx=0\n");return;}
     const bool audit_only=command=='a';
     if(!d2d_bus_init()){printf("DMODESW_END,BUS_INIT_FAIL,tx=0\n");return;}
     deadline=now()+15000000LL;
