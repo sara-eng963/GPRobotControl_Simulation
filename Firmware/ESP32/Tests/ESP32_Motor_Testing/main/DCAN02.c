@@ -21,7 +21,8 @@ static bool read_only_session=false, protection_only_session=false, disable_only
  * Existing C/D/G guards are unchanged. Never release physical inhibition. */
 static bool batch_session=false,batch_enable_window=false,batch_hb_allowed=false;
 static bool final_batch=false,final_disable_only=false;
-static bool final_disable_tx_attempted=false;
+static bool final_disable_tx_attempted=false,final_partial_disable_ok=false;
+static uint32_t final_last_confirmed_cw=0U;
 static bool batch_permit=false,batch_config_ok=false,batch_c07_ok=false,batch_fsm_ok=false;
 static bool batch_sync_ok=false,batch_disable_ok=false,batch_terminal_ok=false;
 static CanFrame batch_permitted;
@@ -257,13 +258,27 @@ static bool eq(uint16_t index,uint8_t sub,uint8_t width,uint32_t expected){
     return true;
 }
 static bool feedback(uint32_t *pos){
-    uint32_t vel=0;
-    if(!read_obj(0x606C,0,2,&vel)||!read_obj(0x6064,0,4,pos))return false;
-    if(vel!=0U&&vel!=1U&&vel!=65535U){
-        printf("DCAN02_VELOCITY_REJECT,raw=%04" PRIX32 ",actual=%08" PRIX32 "\n",vel,*pos);
-        return fail("VELOCITY");
+    /* F only: a single SDO velocity outlier starts a bounded read-only
+     * settling check. No changed demand or controlword during this check.
+     * Every position sample is included in the existing span guard.
+     * Two consecutive accepted samples after an outlier are required;
+     * no numerical expansion of the uncalibrated active envelope. */
+    unsigned idle=0U;
+    bool outlier=false;
+    for(unsigned i=0U;i<(final_batch?5U:1U);++i){
+        uint32_t vel=0;
+        if(!read_obj(0x606C,0,2,&vel)||!read_obj(0x6064,0,4,pos))return false;
+        if(!near_pos(*pos))return false;
+        const bool stationary=vel==0U||vel==1U||vel==65535U;
+        if(!stationary){outlier=true;idle=0U;}
+        else ++idle;
+        if(stationary&&(!outlier||idle>=2U))return true;
+        printf("DCAN02_VELOCITY_%s,raw=%04" PRIX32 ",actual=%08" PRIX32 ",sample=%u,idle=%u\n",
+               final_batch?"SETTLE":"REJECT",vel,*pos,i+1U,idle);
+        if(!final_batch||i==4U)break;
+        if(!wait_to(now()+20000LL))return false;
     }
-    return near_pos(*pos);
+    return fail("VELOCITY");
 }
 static bool equal_fresh_position(void){
     /* G only: accept the observed +/-1 count quantization envelope in
@@ -883,7 +898,10 @@ static bool f_terminal_snapshot(const char *phase,uint32_t expected_cache,
     return (state==(expected_alarm?4U:5U)&&alarm==expected_alarm&&mode==7U&&
             target==expected_cache&&sync==expected_sync&&
             (disabled?(cw==0U&&sw_ok(sw)&&pwm==0U):
-                ((cw==15U||cw==47U)&&batch_marker_status(sw)))&&
+                ((final_last_confirmed_cw==6U&&cw==6U&&sw==0x0434U)||
+                 (final_last_confirmed_cw==7U&&cw==7U&&sw==0x0437U)||
+                 (final_last_confirmed_cw==15U&&(cw==15U||(batch_fsm_ok&&cw==47U))&&
+                  batch_marker_status(sw))))&&
             cur<=100U&&v*10U>=324U*327U&&v*10U<=396U*327U&&
             eq(0x261D,0,2,J1_APPROVED_CANDIDATE)&&eq(0x6081,0,4,0U)&&
             eq(0x60FF,0,4,0U)&&eq(0x1403,2,1,1U)&&clean())||
@@ -891,13 +909,16 @@ static bool f_terminal_snapshot(const char *phase,uint32_t expected_cache,
 }
 static bool f_finish(uint32_t marker,bool marker_ok){
     const char *marker_reason=why;
-    /* Only a proven-complete enable sequence and a clean, correlated
-     * position-only abort can enter the independent disable tail.
-     * Never issue further demand or SYNC after any failed marker. */
-    if(!batch_fsm_ok||!batch_enable_window||state!=5U||changing||pdo_pending||
+    /* A confirmed partial transition may also reach the zero-only
+     * disable tail. It is NOT a successful full-enable final-disable
+     * qualification. Any uncertain transport, PDO or state stays blocked. */
+    if((final_last_confirmed_cw!=6U&&final_last_confirmed_cw!=7U&&
+        final_last_confirmed_cw!=15U)||state!=5U||changing||pdo_pending||
        !clean()||!fresh()||
        (!marker_ok&&strcmp(marker_reason,"POSITION_SPAN")&&
-                    strcmp(marker_reason,"CACHE_NOT_FRESH_EQUAL")))
+                    strcmp(marker_reason,"CACHE_NOT_FRESH_EQUAL")&&
+                    strcmp(marker_reason,"VELOCITY")&&
+                    strcmp(marker_reason,"B_TPDO3_VELOCITY")))
         return false;
     uint32_t expected_cache=sync_sent==1U?marker:cache;
     uint32_t expected_sync=sync_sent?1U:0U;
@@ -907,8 +928,10 @@ static bool f_finish(uint32_t marker,bool marker_ok){
     if(!f_terminal_snapshot("OP_BEFORE",expected_cache,expected_sync,false,0U)||
        !b_write(0x6040,0,2,0U)||
        !f_terminal_snapshot("OP_AFTER",expected_cache,expected_sync,true,0U))return false;
-    batch_enable_window=false;batch_disable_ok=true;
-    printf("F_HEALTHY_DISABLE,VERIFIED_REGISTER\n");
+    batch_enable_window=false;
+    batch_disable_ok=batch_fsm_ok;
+    final_partial_disable_ok=!batch_fsm_ok;
+    printf("F_HEALTHY_DISABLE,%s\n",batch_fsm_ok?"VERIFIED_REGISTER":"PARTIAL_TRANSITION_ONLY");
     /* No NMT after the isolated tail. Observe the watchdog directly
      * from verified disabled Operational state. */
     if(!transition(4U,now()+3500000LL)||
@@ -930,10 +953,19 @@ static bool b_run(void){
     /* Logical state characterization: no physical movement authorized.
      * These expected pairs are candidate J2-derived observations;
      * mismatch is a result, never a forced state adaptation. */
-    if(!b_write(0x6040,0,2,6U)||!b_snapshot("CW0006",6U,0x0434U,cache,0U,0U))return false;
+    if(!b_write(0x6040,0,2,6U))return false;
+    if(final_batch)final_last_confirmed_cw=6U;
+    if(!b_snapshot("CW0006",6U,0x0434U,cache,0U,0U))
+        return final_batch?f_finish(cache,false):false;
     batch_enable_window=true;
-    if(!b_write(0x6040,0,2,7U)||!b_snapshot("CW0007",7U,0x0437U,cache,0U,0U)||
-       !b_write(0x6040,0,2,15U)||!b_snapshot("CW000F",15U,0x0437U,cache,0U,0U))return false;
+    if(!b_write(0x6040,0,2,7U))return final_batch?f_finish(cache,false):false;
+    if(final_batch)final_last_confirmed_cw=7U;
+    if(!b_snapshot("CW0007",7U,0x0437U,cache,0U,0U))
+        return final_batch?f_finish(cache,false):false;
+    if(!b_write(0x6040,0,2,15U))return final_batch?f_finish(cache,false):false;
+    if(final_batch)final_last_confirmed_cw=15U;
+    if(!b_snapshot("CW000F",15U,0x0437U,cache,0U,0U))
+        return final_batch?f_finish(cache,false):false;
     batch_fsm_ok=true;
     uint32_t marker=s32(cache)==INT32_MAX?cache-1U:cache+1U;
     const bool markers_ok=b_marker(cache,marker,0U)&&b_marker(marker,cache,1U);
@@ -983,7 +1015,7 @@ void app_main(void){
         printf("DCAN02_BATCH_END,%s,markers=%u,rpdo=%u,sync=%u,hb=%u,span=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
             ok?"COMPLETE_REGISTER_CAMPAIGN":"STOPPED",batch_markers,rpdo_sent,sync_sent,hb_sent,pos_max-pos_min,
             (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
-        if(final_batch)printf("F_RESULT,sync_restore=%u,healthy_disable=%u,terminal=%u,disable_attempted=%u\n",(unsigned)batch_sync_ok,(unsigned)batch_disable_ok,(unsigned)batch_terminal_ok,(unsigned)final_disable_tx_attempted);
+        if(final_batch)printf("F_RESULT,sync_restore=%u,healthy_disable=%u,terminal=%u,disable_attempted=%u,partial_disable=%u\n",(unsigned)batch_sync_ok,(unsigned)batch_disable_ok,(unsigned)batch_terminal_ok,(unsigned)final_disable_tx_attempted,(unsigned)final_partial_disable_ok);
         printf("Maintain independent hardware inhibition and independently establish safe condition. No further commands, automatic recovery, or physical motion qualification.\n");return;
     }
     if(disable_only_session){
