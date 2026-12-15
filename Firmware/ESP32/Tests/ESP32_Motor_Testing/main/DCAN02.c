@@ -674,11 +674,19 @@ static bool b_nmt(CanopenNmtCommand cmd,uint8_t expected){
 static bool b_snapshot(const char *phase,uint32_t cw_expected,uint32_t sw_expected,
                        uint32_t expected_cache,uint32_t expected_sync,uint32_t expected_alarm){
     uint32_t cw=0,sw=0,alarm=0,mode=0,target=0,sync=0,pwm=0,cur=0,voltage=0,pos=0;
+    /* F: observe the disabled register edge before establishing a new
+     * stationary reference. Never reuse this exception for active states,
+     * nonzero cache, heartbeat recovery or the marker phase. */
+    const bool disabled_edge=final_batch&&state==0x7FU&&!hb_sent&&!rpdo_sent&&!sync_sent&&
+        cw_expected==0U&&expected_cache==0U&&expected_sync==0U&&expected_alarm==0U&&
+        !strcmp(phase,"C07_AFTER");
     if(!read_obj(0x6040,0,2,&cw)||!read_obj(0x6041,0,2,&sw)||
        !read_obj(0x260E,0,2,&alarm)||!read_obj(0x6060,0,1,&mode)||
        !read_obj(0x607A,0,4,&target)||!read_obj(0x261C,0,2,&sync)||
        !read_obj(0x2613,0,2,&pwm)||!read_obj(0x6078,0,2,&cur)||
-       !read_obj(0x6079,0,2,&voltage)||!feedback(&pos))return false;
+       !read_obj(0x6079,0,2,&voltage)||
+       !(disabled_edge?read_obj(0x6064,0,4,&pos):feedback(&pos)))return false;
+    if(disabled_edge)printf("F_DISABLED_EDGE,position=%08" PRIX32 ",stationarity=PENDING\n",pos);
     printf("B_SNAPSHOT,%s,state=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",cache=%08" PRIX32 ",actual=%08" PRIX32 ",sync=%" PRIu32 ",pwm=%04" PRIX32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
         phase,(unsigned)state,cw,sw,alarm,mode,target,pos,sync,pwm,cur,voltage);
     if(!(cw_expected==UINT32_MAX?(cw==15U||cw==47U):cw==cw_expected)||
@@ -801,7 +809,9 @@ static bool b_prepare(void){
     batch_config_ok=true;
     printf("B_CONFIGURATION,VERIFIED_REGISTER,anchor=%08" PRIX32 "\n",cache);
     if(!b_snapshot("C07_BEFORE",2U,0x0414U,0U,0U,0U)||
-       !b_write(0x6040,0,2,0U)||!b_snapshot("C07_AFTER",0U,UINT32_MAX,0U,0U,0U))return false;
+       !b_write(0x6040,0,2,0U))return false;
+    if(final_batch)position_valid=false;
+    if(!b_snapshot("C07_AFTER",0U,UINT32_MAX,0U,0U,0U))return false;
     batch_c07_ok=true;
     return b_finish_prepare();
 }
