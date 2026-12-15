@@ -486,6 +486,9 @@ static bool manual_audit(void){
         uint32_t value=0;
         if(!read_obj(checks[i].idx,0,checks[i].width,&value)){
             printf("DCAN02_AUDIT_STOP,index=%04X,name=%s\n",(unsigned)checks[i].idx,checks[i].name);
+            D2dTxDiagnostic tx=d2d_last_tx();
+            printf("DCAN02_AUDIT_LAST_TX,id=%03" PRIX32 ",stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u,start_us=%" PRId64 ",callback_us=%" PRId64 "\n",
+                tx.id,tx.stage,tx.submit_rc,(unsigned)tx.callback_seen,(unsigned)tx.callback_ok,tx.start_us,tx.callback_us);
             return false;
         }
         ++audit_reads;
