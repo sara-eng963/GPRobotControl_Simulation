@@ -1,0 +1,7 @@
+# CH15 build verification — 2026-12-15
+
+Related [build record](J6_CH15_BUILD_RESULT_2026-12-15.md) and [CH15 plan](J6_CH15_READ_ONLY_PLAN_2026-12-15.md).
+
+Operator supplied successful 1041/1041 ESP-IDF 6.1.1 build at C:\j6params. Application binary 0x2c860 bytes, smallest partition 0x100000, free 0xd37a0 (83%). Bootloader 0x6530, free 0xad0 (10%). Kconfig deprecation and choice warnings did not prevent build. CH15_RESULT marker at main/ch01.c line60; operator SHA256 DCFF52E087FB95780151BC1F0D4ECF3F6A2CC402B064A4482975F210DB5EF28F matches committed candidate. retry_policy.h lines6–7 CH_MAX_ATTEMPTS 3U and CH_MAX_TEC 24U; lines16/32 show bounds used. Full local transport revision and binary/ELF hash not independently verified. Build and requested source/constant checks PASS as reported; hardware not yet run.
+
+Next: flash/monitor with motor CAN isolated, verify exact CH15 banner before authorization. Reconnect only following hardware-supported connection procedure (no powered hot-plug unless expressly supported), independent continuous physical torque inhibition, correct termination/rated supply, secured unloaded fixture, independent cutoff and sole controller. Retained supply means warm history; if power cycle required document actual history instead. Authorize r once only after safeguards verified. No writes, NMT, SYNC, controller heartbeat or motion. Maintain original bounded ACK-only recovery and stop on noneligible faults; preserve partial results. Normal transport qualification remains FAIL/open. No code changes.
