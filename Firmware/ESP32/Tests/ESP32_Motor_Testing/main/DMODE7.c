@@ -47,6 +47,7 @@
 #define RUN_CYCLES 8U
 #else
 #define IMAGE_NAME "DMODE7"
+#define FULL_MODE7_IMAGE 1
 #define ISOLATED_ONLY 0U
 #define RUN_CYCLES TOTAL_CYCLES
 #endif
@@ -69,6 +70,7 @@ static int64_t sync_first_us[16];
  * Keep the existing 2ms completion deadline and all demand guards. */
 #define D3_SYNC_PHASE_US INT64_C(1400)
 #define D3_SYNC_LATE_US INT64_C(100)
+#define D3_SYNC_EARLY_US INT64_C(250)
 static int64_t d3_slot_max_late;
 #endif
 /* Initial-hold samples retained in RAM, printed after streaming stops. */
@@ -525,6 +527,60 @@ static void print_iso_snapshots(void){
             p->tag,v[4],v[5],signed_pos(v[2]),signed_pos(v[1]),v[3],speed_signed(v[0]),speed_signed(v[6]),v[7],v[8]);
     }
 }
+#ifdef FULL_MODE7_IMAGE
+/* Integrated preflight: synthetic staging, real clock, no CAN init.
+ * Automatically executed once before the operator preparation prompt.
+ * Not proof of actual CAN timing, hidden demand clearance or safety. */
+static TaskHandle_t preflight_owner;
+static esp_timer_handle_t preflight_timer;
+static bool full_stream_complete,full_disable_readback;
+static void preflight_wake(void *arg){(void)arg;xTaskNotifyGive(preflight_owner);}
+static bool preflight_wait(int64_t at){
+    while(clock_us()<at){
+        int64_t left=at-clock_us();
+        if(left<=0)break;
+        (void)esp_timer_stop(preflight_timer);
+        if(esp_timer_start_once(preflight_timer,(uint64_t)left)!=ESP_OK)return false;
+        (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS((uint32_t)(left/1000)+20)+1);
+        (void)esp_timer_stop(preflight_timer);
+    }
+    return true;
+}
+static bool full_preflight(void){
+    printf("MODE7_PREFLIGHT_BEGIN,cycles=%u,can_tx=0,motor_OFF\n",TOTAL_CYCLES);
+    fflush(stdout);
+    preflight_owner=xTaskGetCurrentTaskHandle();
+    esp_timer_create_args_t args={.callback=preflight_wake,.name="m7full_wait"};
+    if(esp_timer_create(&args,&preflight_timer)!=ESP_OK)return false;
+    const int64_t offsets[]={300,450,650,1000,500,350,800,400};
+    int64_t release=clock_us()+CYCLE_US,max_release=0,max_late=0,prev=0,max_dev=0;
+    unsigned n=0,late_count=0,release_count=0,stage_missed=0;
+    bool ran=true;
+    for(unsigned k=0;k<TOTAL_CYCLES;++k,release+=CYCLE_US){
+        if(!preflight_wait(release)){ran=false;break;}
+        int64_t r=clock_us()-release;
+        if(r>max_release)max_release=r;
+        if(r>250LL)++release_count;
+        if(!preflight_wait(release+offsets[k%8U])){ran=false;break;}
+        int64_t slot=release+D3_SYNC_PHASE_US;
+        if(clock_us()>=slot)++stage_missed;
+        if(!preflight_wait(slot-D3_SYNC_EARLY_US)){ran=false;break;}
+        while(clock_us()<slot){}
+        int64_t t=clock_us(),late=t-slot;
+        if(late>max_late)max_late=late;
+        if(late>D3_SYNC_LATE_US)++late_count;
+        if(prev){int64_t dev=t-prev-CYCLE_US;if(dev<0)dev=-dev;if(dev>max_dev)max_dev=dev;}
+        prev=t;++n;
+    }
+    (void)esp_timer_stop(preflight_timer);
+    bool deleted=esp_timer_delete(preflight_timer)==ESP_OK;
+    (void)ulTaskNotifyTake(pdTRUE,0);
+    bool pass=ran&&deleted&&n==TOTAL_CYCLES&&!late_count&&!release_count&&!stage_missed;
+    printf("MODE7_PREFLIGHT,%s,cycles=%u,release_max_us=%" PRId64 ",slot_late_max_us=%" PRId64 ",slot_over100=%u,release_over250=%u,stage_missed=%u,max_abs_dev_us=%" PRId64 ",can_tx=0\n",
+        pass?"PASS":"FAIL",n,max_release,max_late,late_count,release_count,stage_missed,max_dev);
+    return pass;
+}
+#endif
 static bool stream(void){
     int64_t release=clock_us()+CYCLE_US;
     for(unsigned k=0;k<RUN_CYCLES;++k,release+=CYCLE_US){
@@ -568,7 +624,15 @@ static bool stream(void){
          * sending a late SYNC outside the declared slot budget. */
         while(clock_us()<sync_slot){
             if(!serial_stop()||!drain()||!fresh())return false;
+#ifdef FULL_MODE7_IMAGE
+            /* Wake early, then poll only the short final window with
+             * interrupts enabled. Keep serial/RX/freshness checks and
+             * the existing late-slot guard; no late-SYNC override. */
+            if(clock_us()<sync_slot-D3_SYNC_EARLY_US)
+                (void)d2d_wait(sync_slot-D3_SYNC_EARLY_US);
+#else
             if(clock_us()<sync_slot)(void)d2d_wait(sync_slot);
+#endif
         }
         int64_t slot_late=clock_us()-sync_slot;
         if(slot_late>d3_slot_max_late)d3_slot_max_late=slot_late;
@@ -606,6 +670,22 @@ static bool neutral_disable(void){
 #endif
 #ifndef DM7DN_IMAGE
 static bool normal_disable(void){
+#ifdef FULL_MODE7_IMAGE
+    /* Stream has already passed the final 100-sample position hold.
+     * Disable before the terminal SDO sweep; never continue SYNC after
+     * stream rejection or attempt a second disable. */
+    if(demand_pending||pdo_pending||sdo_ambiguous||changing||state!=5U||
+       !armed||!active||!drain()||!fresh()||!clean())
+        return fail("FINAL_DISABLE_GUARD");
+    hb_enabled=false;active=false;
+    if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U))
+        return fail("FINAL_DISABLE_READBACK");
+    full_disable_readback=true;
+    if(!eq(0x607A,0,4,(uint32_t)reference)||!eq(0x261C,0,2,1U)||
+       !eq(0x6060,0,1,7U)||!stationary(reference,false))
+        return fail("FINAL_POST_DISABLE");
+    armed=false;arm_window=false;return true;
+#else
     if(!eq(0x607A,0,4,(uint32_t)reference)||!eq(0x261C,0,2,1U)||
        !eq(0x6060,0,1,7U)||!stationary(reference,true)||
        !electrical())return fail("FINAL_HOLD");
@@ -617,6 +697,7 @@ static bool normal_disable(void){
     if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
        !stationary(reference,false))return fail("FINAL_DISABLE");
     armed=false;arm_window=false;hb_enabled=false;return true;
+#endif
 }
 #endif
 void app_main(void){
@@ -625,6 +706,10 @@ void app_main(void){
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
     else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
+#ifdef FULL_MODE7_IMAGE
+    if(!full_preflight()){printf("DMODE7_END,BLOCKED,reason=OFFLINE_PREFLIGHT,tx=0\n");return;}
+    printf("MODE7_PREFLIGHT_COMPLETE; no CAN initialized. Preparation remains separately authorized and motion prerequisites unchanged.\n");
+#endif
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
@@ -634,6 +719,10 @@ void app_main(void){
     bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&stream();
     neutral_stream_complete=ok;
     if(ok)ok=neutral_disable();
+#elif defined(FULL_MODE7_IMAGE)
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&stream();
+    full_stream_complete=ok;
+    if(ok)ok=normal_disable();
 #else
     bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&
         (!ISOLATED_ONLY||isolated_snapshot("BEFORE_SYNC"))&&stream()&&
@@ -656,6 +745,10 @@ void app_main(void){
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
     print_iso_snapshots();
+#ifdef FULL_MODE7_IMAGE
+    printf("MODE7_FULL_RESULT,trajectory_complete=%u,cw0_pwm0_readback=%u,expected_cycles=%u,pending=%u\n",
+        (unsigned)full_stream_complete,(unsigned)full_disable_readback,TOTAL_CYCLES,(unsigned)demand_pending);
+#endif
 #ifdef DM7DN_IMAGE
     printf("MODE7_NEUTRAL_RESULT,stream_complete=%u,cw0_pwm0_readback=%u,position_guard_counts=32,changed_target=0\n",
         (unsigned)neutral_stream_complete,(unsigned)neutral_disable_readback);
