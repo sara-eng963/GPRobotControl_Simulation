@@ -16,3 +16,5 @@
 No firmware build, flashing, serial access, CAN traffic, motor parameter change, state transition, scope measurement or physical experiment. Completed host/ESP32 regression suites were not repeated merely to reproduce historical PASSs. No driver patch or production transport correction is implemented or validated here.
 
 The original Windows directories, continuous serial/build artifacts and physical measurements identified in evidence_access.md remain unavailable. The report is an assessment of accessible evidence with a conditional remaining sequence, not a root-cause certificate or motion release.
+
+Late update: the separate stationary-recovery result atbb9bdd2 was added as one partial-evidence row; original inventory acceptance criteria remain unchanged. No new measurement was executed by this investigation.

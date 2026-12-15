@@ -30,7 +30,7 @@ The disconnected CAN link explains the period of silence. Reconnecting it restor
 | Isolated self-reception | 12,000/12,000, no errors | Exercises local self-test TX/RX. It removes external ACK dependence, motor interface and external incoming traffic together, so it cannot distinguish those variables. |
 | PRE-OP restoration | 36/36 first-attempt reads plus one separately acknowledged write/readback, zero errors | A real successful configuration operation, directly corroborated by the saved terminal capture. No proof of sustained reliability. |
 | DPROD | 17/17 clean; startup 10/11, heartbeat 1000ms instead of 100ms | Same low-level backend as D02, different request/polling path. A short clean sample is not a driver fix. The startup mismatch is configuration, not an explanation for ACK_SLOT faults. |
-| D06-c and final D04 | 1/2 and 4/5 respectively, ACK failures during setup | No stationary reference samples and no final freshness observation were collected. Failed reads were controlword 6040 and map count 1A03, further weakening object-specific explanations. |
+| D06-c and final D04 | 1/2 and 4/5 respectively, ACK failures during setup | The original strict runs collected no stationary reference samples and no final freshness observation. A separate late recovery attempt is described below. Failed reads were controlword 6040 and map count 1A03, further weakening object-specific explanations. |
 | Offline host / ESP32 | Four host scripts; eight firmware cases /144 internal criteria reported PASS | Software-only scope. These do not qualify the physical CAN link or motion. |
 
 Sources: dedicated result records in the parent directory, individually linked in the CSV. DPROD's clean-transport, mapping and full-assessment documents describe **one** run; restoration evidence is likewise counted once.
@@ -62,3 +62,7 @@ Inspected `testing/j4` at `e42e71268bf3dff6aadf4b08d874a450755216ce`; Sara inven
 Some original Windows directories and full session/binary metadata are unavailable in this cloud workspace. Saved terminal uploads partially close that gap; they do not replace those directories or independent electrical/physical measurements. Exact limits are recorded in [evidence_access.md](evidence_access.md).
 
 Before saving, the two later stationary-recovery candidate/build records at1b24c41 were reviewed and preserved. They contain no new physical acquisition result. See evidence_access.md.
+
+## Late stationary-recovery evidence
+
+The separate result recorded atbb9bdd2 collected7/16 complete stationary samples (45 valid uploads,46 logical requests,50 TX attempts, three recovered reads), then stopped on the fifth ACK error; TEC16/REC0, no drops. Visible sample spacing was about550 ms. This is useful partial raw-position evidence, not a completed original D06-c, calibration, root-cause correction or500 Hz qualification. No such test was initiated by this investigation. The original strictFAIL is retained, and the new result is a separate matrix row.

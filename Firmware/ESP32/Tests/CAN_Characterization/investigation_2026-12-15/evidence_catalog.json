@@ -720,6 +720,12 @@
       "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_STATIONARY_RECOVERY_CANDIDATE_2026-12-15.md",
       "sha256": "c9719d3f88480919cb494dc985808c1c924179dad1be57684ceb398f649350f9",
       "bytes": 3986
+    },
+    {
+      "revision": "bb9bdd2f6759f2cf674532a1c2b2fb0e236c2289",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D06C_RECOVERY_PARTIAL_2026-12-15.md",
+      "sha256": "2135e5ed33d979438389c58a828d96511c5428123475308540e0a030d1ad97f3",
+      "bytes": 3059
     }
   ]
 }

@@ -180,5 +180,3 @@ Read lines 1–95; has_more=false. Terminal text is a supplied excerpt, not nece
 
 Source: https://chatgpt.com/library?file_id=libfile_f1ce4a63666481919508922396908f4c&account_id=personal
 Read lines 1–59; has_more=false. Terminal text is a supplied excerpt, not necessarily a complete serial file.
-
-

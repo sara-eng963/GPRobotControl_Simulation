@@ -30,7 +30,7 @@ Counts: Batch 1=28; Batch 2=38; Batch 3=41; Batch 4=25. The old runbook’s 115-
 | D03-8 | PASS — historical acquisition only | TPDO4 inhibit raw 0 width 2 |
 | D03-9 | PASS — historical acquisition only | TPDO4 eventtimer raw 0 width 2, supplemental excerpt same run |
 | D03-extra | PASS — historical acquisition only | Original 8/8 clean; physical interpretation remains review |
-| D06-c | FAIL | 1/2 setup uploads;0/16 stationary samples; no calibration |
+| D06-c | FAIL original / later recovery PARTIAL | Original setup1/2 and0/16 samples; separate late recovery7/16 samples,45 valid uploads, five ACKs and budget stop. Different pacing; no calibration or original PASS. |
 | D03-s | INCOMPLETE / FAIL | Historical 29/35 acquired then 2620 timeout; latest 14/15 ends 2600ACK |
 | D03-mode | INCOMPLETE / FAIL | 6061 response timeout with successfulTX, operational and PREOP observations; no abort |
 | D03-limit | INCOMPLETE / FAIL | 2620 response timeout; no maximum limit established |
