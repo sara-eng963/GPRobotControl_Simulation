@@ -186,6 +186,12 @@ Both observed AVATAR families exhibit silence for 6061. Do not replace required 
 
 No further identical discovery needed. Use existing vendor-specific J2 register evidence and manufacturer clarification for unresolved semantics; no J1 state-changing selector authorized.
 
+## CAN-02 J1 D04I (15 Dec 2026)
+
+15 Dec 2026 J1/node1 standalone D04I operator transcript: initial HB05 (3 consecutive, 70 TPDOs), baseline mode1/CW0002/SW0414/alarm0/1017=1000/typeFF; addressed NMT PRE-OP 000#8001 confirmed, five HB7F and zero TPDO. 6061:00 and 2620:00 each TIMEOUT_250MS without explicit abort; distinct 6041 readback succeeded after each, four consecutive HB7F and no TPDO per subsequent observation; final seven-field baseline unchanged. 26/26 TX, TEC/REC/bus errors/RX drops/callback drops=0, characterization complete, left PRE-OP. No SDO writes, NMT Start, SYNC or motion. This is successful state/exception characterization, not actual-mode or travel-limit proof. Exact firmware HEAD and independent physical inhibition evidence not included in transcript. Retain historic batch verdicts.
+
+Next existing D04J mode-7 request/readback is conditional on independently verified continuous physical torque inhibition and its unchanged live PRE-OP baseline checks. No actual-mode exception or motion release.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
