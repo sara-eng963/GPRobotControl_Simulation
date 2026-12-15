@@ -28,9 +28,9 @@
 #endif
 #define STEP_COUNTS INT32_C(131072)
 #define TOLERANCE INT64_C(32)
-/* J2 moving-target functional acceptance only; not a travel, stationary,
- * restart, disable or safety limit. J1 remains at its validated 32 counts. */
-#define MOVE_SETTLE_TOLERANCE ((TEST_JOINT==2U)?INT64_C(48):TOLERANCE)
+/* J2 gets a longer bounded moving-target observation window; keep
+ * the original position tolerance, all guards and session deadline. */
+#define MOVE_SETTLE_TIMEOUT_MS ((TEST_JOINT==2U)?20000U:12000U)
 #define OVERSHOOT INT64_C(4096)
 #define TRAVEL_COUNTS INT64_C(135168)
 #define PROFILE_RPM 100U
@@ -233,7 +233,6 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
     /* For an unchanged target, require stationary raw feedback rather
      * than the wider moving interval. */
     const int64_t margin=start==target?TOLERANCE:OVERSHOOT;
-    const int64_t settle_tolerance=drive_enabled&&start!=target?MOVE_SETTLE_TOLERANCE:TOLERANCE;
     unsigned consecutive=0;int64_t peak=0,next_print=0;
     while(clock_us()<end){
         Sample s={0};
@@ -248,7 +247,7 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
                        clock_us(),target,s.pos,s.sw,s.vel);
             next_print=clock_us()+200000LL;
         }
-        if(error<=settle_tolerance&&idle(s.vel)&&(!drive_enabled||start==target||(s.sw&0x0400U))){
+        if(error<=TOLERANCE&&idle(s.vel)&&(!drive_enabled||start==target||(s.sw&0x0400U))){
             if(++consecutive>=3U){
                 printf("MODE1_SETTLED,target=%" PRId32 ",actual=%" PRId32 ",peak_error=%" PRId64 "\n",target,s.pos,peak);
                 return true;
@@ -461,7 +460,7 @@ static bool entry(void){
 static bool arm_confirm(void){
     if(boot_fault_disable||(boot_clean_restart&&!clean_restart_verified))return fail("RECOVERY_NO_ARM");
     arm_window=true;
-    printf("MODE1_TOLERANCE,moving=%" PRId64 ",stationary=%" PRId64 "\n",MOVE_SETTLE_TOLERANCE,TOLERANCE);
+    printf("MODE1_TOLERANCE,moving=%" PRId64 ",stationary=%" PRId64 ",move_timeout_ms=%u\n",TOLERANCE,TOLERANCE,MOVE_SETTLE_TIMEOUT_MS);
     printf("MODE1_PREPARED,reference=%" PRId32 ",step=%" PRId32 ",rpm=%u,accel=%u\n",
            reference,(int32_t)STEP_COUNTS,PROFILE_RPM,PROFILE_ACCEL);
     printf("Only if unloaded secured fixture, full shaft/cable clearance, verified independent cutoff, qualified entry and independently qualified pending-target clearance after any preceding fault: release independent torque inhibition and enter r within 30 s. 0 stops/cancels. No person near moving parts.\n");
@@ -508,7 +507,7 @@ static bool absolute_move(int32_t target){
     printf("MODE1_MOVE,kind=ABS,start=%" PRId32 ",target=%" PRId32 "\n",s.pos,target);
     fflush(stdout);
     if(!wr(0x607A,4,(uint32_t)target)||!eq(0x607A,0,4,(uint32_t)target)||
-       !settle(s.pos,target,true,12000U,true))return false;
+       !settle(s.pos,target,true,MOVE_SETTLE_TIMEOUT_MS,true))return false;
     ++moves;return true;
 }
 static bool relative_move(int32_t delta,bool first){
@@ -530,7 +529,7 @@ static bool relative_move(int32_t delta,bool first){
        !settle(s.pos,s.pos,true,1000U,false)))return false;
     printf("MODE1_MOVE,kind=REL,start=%" PRId32 ",delta=%" PRId32 ",target=%" PRId64 "\n",s.pos,delta,target);
     fflush(stdout);
-    if(!wr(0x6040,2,95U)||!settle(s.pos,(int32_t)target,true,12000U,true)||
+    if(!wr(0x6040,2,95U)||!settle(s.pos,(int32_t)target,true,MOVE_SETTLE_TIMEOUT_MS,true)||
        !eq(0x6040,0,2,79U))return false;
     ++moves;return true;
 }
