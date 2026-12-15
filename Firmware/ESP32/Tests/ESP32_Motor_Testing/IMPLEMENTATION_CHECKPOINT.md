@@ -216,6 +216,10 @@ proof or motion qualification. User may run only with all prerequisites.
 
 15 Dec 2026 J1/node1 standalone adapted D04K operator transcript: PRE-OP mode7/CW0002/SW0414/alarm0, initial consumer127/1000ms, producer1000ms, typeFF. Three volatile writes ACK and verified: 1016:01=007F07D0, 1017=100, 1403:02=1. All 11 profile fields match, RPDO4 501 mapping607A0020, TPDO4 481 typeFF mapping60640020/60410010. 261C:00 u16=0 before and after profile writes (also previously 0 before mode7 request). 35 HB7F spaced 100000us, no TPDO. 57/57 TX, zero TEC/REC/bus errors/RX drops/callback drops. D04K CONFIGURATION_READBACK PASS. Left PRE-OP with requested mode7, no heartbeat restoration, NMT Start, enable, targets, SYNC, save. Functional synchronization and active-mode proof remain open; no physical torque/stop qualification inferred. Exact HEAD not printed; output identifies adapted J1 path. No repeat nominal configuration required.
 
+## CAN-02 J1 D04L (15 Dec 2026)
+
+15 Dec 2026 J1/node1 D04L operator transcript: initial PRE-OP HB7F (35 consecutive, no TPDO), mode7/CW0002/SW0414/alarm0, producer100ms, consumer127/2000ms, RPDO4 type1. 30 controller heartbeats at nominal 100ms, 29 drive heartbeats during train. Last controller TX observation 9420499us; 21 drive heartbeats during withdrawal, observed 04 at elapsed 2039869us. 39/39 TX, TEC/REC/bus errors/RX drops/callback drops=0. D04L characterization complete; no recovery sent. PASS for observed watchdog state transition, not alarm-register verification or physical stop. No exact firmware HEAD or independent torque-inhibition evidence printed. Next D04M passive 04 alarm readback; keep existing state, no heartbeat restoration.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
