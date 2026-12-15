@@ -30,6 +30,23 @@ static inline bool test_confirm_run(void)
     }
 }
 
+/* Explicit upload-only boot audit or normal preparation. */
+static inline int test_confirm_boot(void)
+{
+    unsigned count=0;int first=0;
+    fflush(stdout);
+    for(;;){
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){
+            if(!count)continue;
+            return count==1U&&(first=='a'||first=='r')?first:0;
+        }
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
+
 #ifdef REG_MOTION_IMAGE
 /* A newly flashed image can be ready before the host opens USB serial. */
 static inline bool test_confirm_motion(void)
