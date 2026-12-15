@@ -33,7 +33,7 @@
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static uint8_t boot_nmt;
-static bool boot_discovery=true, boot_start_pending;
+static bool boot_discovery=true, boot_start_pending, boot_audit_only;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves;
@@ -263,6 +263,7 @@ static bool entry(void){
     printf("MODE1_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
         (unsigned)boot_nmt,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
     const uint32_t current=profile.current_limit;
+    if(boot_audit_only)return true;
     if(boot_nmt==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
     const DriveInitClass entry_class=drive_init_classify(boot_nmt,&init,&profile,NODE);
     printf("MODE1_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
@@ -396,10 +397,24 @@ void app_main(void){
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE1_END,BLOCKED,reason=JOINT\n");return;}
     printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. Verify rated repeated-duty and thermal conditions. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
-    if(!test_confirm_run()){printf("DMODE1_END,CANCELLED\n");return;}
+    printf("a = upload-only boot audit; r = qualified isolated preparation.\n");
+    const int choice=test_confirm_boot();
+    if(!choice){printf("DMODE1_END,CANCELLED\n");return;}
+    boot_audit_only=choice=='a';
     if(!d2d_bus_init()){printf("DMODE1_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
-    bool ok=entry()&&arm_confirm()&&prepare_active()&&extended_campaign()&&normal_disable();
+    const bool entry_ok=entry();
+    if(boot_audit_only){
+        D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
+        d2d_print_errors();d2d_print_arbitration();
+        const bool ok=entry_ok&&info&&quiet&&bus.state==0&&!bus.tec&&!bus.rec&&
+            !bus.errors&&!bus.drops&&d2d_no_error_events()&&!hb_tx;
+        printf("MODE1_BOOT_AUDIT,%s,tx=%" PRIu32 ",hb=%" PRIu32 ",quiet=%u,reason=%s\n",
+            ok?"COMPLETE_READ_ONLY":"INCOMPLETE",tx,hb_tx,(unsigned)quiet,why);
+        printf("Maintain independent physical isolation. No preparation or arm authorization.\n");
+        return;
+    }
+    bool ok=entry_ok&&arm_confirm()&&prepare_active()&&extended_campaign()&&normal_disable();
     bool stop_attempted=false,disable_verified=ok,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&armed){
