@@ -220,6 +220,10 @@ proof or motion qualification. User may run only with all prerequisites.
 
 15 Dec 2026 J1/node1 D04L operator transcript: initial PRE-OP HB7F (35 consecutive, no TPDO), mode7/CW0002/SW0414/alarm0, producer100ms, consumer127/2000ms, RPDO4 type1. 30 controller heartbeats at nominal 100ms, 29 drive heartbeats during train. Last controller TX observation 9420499us; 21 drive heartbeats during withdrawal, observed 04 at elapsed 2039869us. 39/39 TX, TEC/REC/bus errors/RX drops/callback drops=0. D04L characterization complete; no recovery sent. PASS for observed watchdog state transition, not alarm-register verification or physical stop. No exact firmware HEAD or independent torque-inhibition evidence printed. Next D04M passive 04 alarm readback; keep existing state, no heartbeat restoration.
 
+## CAN-02 J1 D04M (15 Dec 2026)
+
+15 Dec 2026 J1/node1 D04M operator transcript: 35 consecutive HB04 before and after four valid SDO uploads; no TPDOs. 260E:00=0020, 6041:00=0414, 6040:00=0002, 6060:00=7. 4/4 TX, zero TEC/REC/bus errors/RX drops/callback drops. D04M characterization complete, stable 04, no recovery sent. PASS alarm register and state readback. Healthy PRE-OP and watchdog alarm share CW/SW on this bench: statusword alone is insufficient to distinguish watchdog condition. Production must consider heartbeat state and vendor alarm evidence, not just statusword. No physical stop evidence; exact firmware HEAD and independent inhibition evidence not printed.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
