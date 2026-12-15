@@ -22,7 +22,7 @@
 #include <limits.h>
 #include <string.h>
 
-#define NODE 1U
+#define NODE ((uint8_t)TEST_NODE)
 #define TOLERANCE INT64_C(32)
 #define TRAVEL_COUNTS INT64_C(131072)
 #define RUN_LIMIT INT64_C(98304)
@@ -65,7 +65,7 @@ static bool fresh(void){
 }
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
-    if(f->id==0x701U){
+    if(f->id==(0x700U+NODE)){
         if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
         if(!hb_last&&boot_discovery&&!tx){
             boot_nmt=f->data[0];
@@ -87,8 +87,8 @@ static bool observe(const D2dRx *r){
         }
         hb_last=r->us;return true;
     }
-    if((f->id==0x181U||f->id==0x281U||f->id==0x481U)&&f->dlc==6U)return true;
-    if(f->id==0x381U&&f->dlc==8U)return true;
+    if((f->id==(0x180U+NODE)||f->id==(0x280U+NODE)||f->id==(0x480U+NODE))&&f->dlc==6U)return true;
+    if(f->id==(0x380U+NODE)&&f->dlc==8U)return true;
     return fail("UNEXPECTED_OR_ORPHAN_RX");
 }
 static bool drain(void){
@@ -119,7 +119,7 @@ static bool exchange(CanFrame *f,uint16_t idx,uint8_t sub,uint8_t width,bool wri
     while(clock_us()<end){
         D2dRx r;CanopenSdoResponse v={0};
         if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
-        if(r.frame.id!=0x581U){if(!observe(&r))return false;continue;}
+        if(r.frame.id!=(0x580U+NODE)){if(!observe(&r))return false;continue;}
         if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
            v.index!=idx||v.subindex!=sub)return fail("SDO_CORRELATION");
         if(write ? v.type!=CANOPEN_SDO_RESPONSE_WRITE_OK :
@@ -566,7 +566,8 @@ static bool normal_disable(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE3_END,BLOCKED,reason=JOINT\n");return;}
+    if(TEST_JOINT!=1U&&TEST_JOINT!=2U){printf("DMODE3_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT==2U)printf("J2 candidate: unchanged J1 raw velocity profile; independent physical travel/stopping envelope and reviewed independent fault containment for prior moving CAN/driver faults required before local authorization. No production release.\n");
     printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. c = same qualified restart preparation followed by a separate arm decision in the SAME session. b/c require verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered during preparation. 0 cancels.\n");
     const int choice=mode3_boot_choice();
