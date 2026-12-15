@@ -120,6 +120,10 @@ static bool full_confirm_preparation(void){
         int cmd=full_take_command(FULL_INPUT_PREP);
         if(cmd){
             full_phase_set(FULL_INPUT_CLOSED);
+            if(TEST_JOINT==3U&&cmd==2){
+                printf("MODE7_PREP_BLOCKED,J3_WARM_RESTART_NOT_QUALIFIED\n");
+                return false;
+            }
             full_restart_requested=cmd==2;
             return (cmd==1||cmd==2)&&!full_stop_requested();
         }
@@ -1001,7 +1005,8 @@ static bool normal_disable(void){
 #endif
 static void mode7_run(void){
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if((TEST_JOINT!=1U&&TEST_JOINT!=2U)||(ISOLATED_ONLY&&(TEST_JOINT!=1U||TEST_NODE!=1U))){printf("DMODE7_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if((TEST_JOINT!=1U&&TEST_JOINT!=2U&&!(TEST_JOINT==3U&&TEST_NODE==3U))||(ISOLATED_ONLY&&(TEST_JOINT!=1U||TEST_NODE!=1U))){printf("DMODE7_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT==3U)printf("J3 Mode7 candidate: original J1 raw trajectory; cold entry only, no warm watchdog recovery after incomplete Mode3. Independently qualify pending-target clearance, physical stopping/travel reserve and fault containment before motion. No production release.\n");
     if(TEST_JOINT==2U)printf("J2 candidate: unchanged J1 raw interpolation profile; independent physical travel/stopping envelope and reviewed independent fault containment for prior moving CAN/driver faults required before local authorization. No production release.\n");
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
     else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold or qualified clean SDO-only restart entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve, verified repeated-duty/thermal conditions and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
