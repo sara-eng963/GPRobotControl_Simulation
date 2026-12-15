@@ -21,7 +21,7 @@
 #include <limits.h>
 #include <string.h>
 
-#define NODE 1U
+#define NODE ((uint8_t)TEST_NODE)
 #define TOLERANCE INT64_C(32)
 #define TRAVEL_COUNTS INT64_C(24576)
 #define AMPLITUDE INT32_C(16384)
@@ -188,7 +188,7 @@ static int64_t dist(int32_t a,int32_t b);
 static bool enabled(uint32_t sw);
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
-    if(f->id==0x701U){
+    if(f->id==(0x700U+NODE)){
         if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
         if(!hb_last&&!tx&&boot_discovery&&!armed&&!changing){
             printf("MODE7_BOOT_NMT,observed=%02X\n",(unsigned)f->data[0]);
@@ -218,7 +218,7 @@ static bool observe(const D2dRx *r){
         }
         hb_last=r->us;return true;
     }
-    if(f->id==0x481U){
+    if(f->id==(0x480U+NODE)){
         if(f->dlc!=6U||!pdo_pending||pdo_seen||r->us<=rpdo_done)
             return fail("TPDO4_CORRELATION");
         uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
@@ -226,7 +226,7 @@ static bool observe(const D2dRx *r){
         actual_pdo=signed_pos(le32(f->data));reply_us=r->us;pdo_seen=true;
         return dist(actual_pdo,reference)<=TRAVEL_COUNTS||fail("PDO_TRAVEL");
     }
-    if((f->id==0x181U||f->id==0x281U)&&f->dlc==6U){
+    if((f->id==(0x180U+NODE)||f->id==(0x280U+NODE))&&f->dlc==6U){
         if(active){
             uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
             if(!enabled(sw)||dist(signed_pos(le32(f->data)),reference)>TRAVEL_COUNTS)
@@ -234,7 +234,7 @@ static bool observe(const D2dRx *r){
         }
         return true;
     }
-    if(f->id==0x381U&&f->dlc==8U){
+    if(f->id==(0x380U+NODE)&&f->dlc==8U){
         if(active){
             uint32_t raw=le32(f->data+4);
             int32_t v=signed_pos(raw);
@@ -276,7 +276,7 @@ static bool exchange(CanFrame *f,uint16_t idx,uint8_t sub,uint8_t width,bool wri
     while(clock_us()<end){
         D2dRx r;CanopenSdoResponse v={0};
         if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
-        if(r.frame.id!=0x581U){if(!observe(&r))return false;continue;}
+        if(r.frame.id!=(0x580U+NODE)){if(!observe(&r))return false;continue;}
         if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
            v.index!=idx||v.subindex!=sub)return fail("SDO_CORRELATION");
         if(write ? v.type!=CANOPEN_SDO_RESPONSE_WRITE_OK :
@@ -453,12 +453,12 @@ static bool nmt(CanopenNmtCommand cmd,uint8_t target){
 }
 static bool mapping(uint32_t type){
     static const struct{uint16_t idx;uint8_t sub,width;uint32_t val;} m[]={
-        {0x1005,0,4,0x80U},{0x1403,1,4,0x501U},{0x1603,0,1,1U},
-        {0x1603,1,4,0x607A0020U},{0x1803,1,4,0x481U},{0x1803,2,1,255U},
+        {0x1005,0,4,0x80U},{0x1403,1,4,(0x500U+NODE)},{0x1603,0,1,1U},
+        {0x1603,1,4,0x607A0020U},{0x1803,1,4,(0x480U+NODE)},{0x1803,2,1,255U},
         {0x1803,3,2,0U},{0x1803,5,2,0U},
         {0x1A03,0,1,2U},{0x1A03,1,4,0x60640020U},{0x1A03,2,4,0x60410010U},
-        {0x1800,1,4,0x181U},{0x1A00,1,4,0x60640020U},{0x1A00,2,4,0x60410010U},
-        {0x1802,1,4,0x381U},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
+        {0x1800,1,4,(0x180U+NODE)},{0x1A00,1,4,0x60640020U},{0x1A00,2,4,0x60410010U},
+        {0x1802,1,4,(0x380U+NODE)},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
     };
     for(unsigned i=0;i<sizeof m/sizeof m[0];++i)
         if(!eq(m[i].idx,m[i].sub,m[i].width,m[i].val))return false;
@@ -1001,7 +1001,8 @@ static bool normal_disable(void){
 #endif
 static void mode7_run(void){
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
+    if((TEST_JOINT!=1U&&TEST_JOINT!=2U)||(ISOLATED_ONLY&&(TEST_JOINT!=1U||TEST_NODE!=1U))){printf("DMODE7_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT==2U)printf("J2 candidate: unchanged J1 raw interpolation profile; independent physical travel/stopping envelope and reviewed independent fault containment for prior moving CAN/driver faults required before local authorization. No production release.\n");
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
     else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold or qualified clean SDO-only restart entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve, verified repeated-duty/thermal conditions and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
 #ifdef FULL_MODE7_IMAGE
