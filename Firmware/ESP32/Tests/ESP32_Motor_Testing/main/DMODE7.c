@@ -60,6 +60,13 @@ static uint32_t hold_errors;
 static int64_t sync_last_us, sync_min_us=INT64_MAX, sync_max_us, sync_sum_us, sync_max_dev_us;
 static unsigned sync_intervals;
 static int64_t sync_first_us[16];
+#ifdef DM7D3_IMAGE
+/* Candidate fixed SYNC submission phase, not a manufacturer jitter limit.
+ * Keep the existing 2ms completion deadline and all demand guards. */
+#define D3_SYNC_PHASE_US INT64_C(1400)
+#define D3_SYNC_LATE_US INT64_C(100)
+static int64_t d3_slot_max_late;
+#endif
 /* Initial-hold samples retained in RAM, printed after streaming stops. */
 static struct {int32_t target,actual; int64_t us;} hold_trace[HOLD_CYCLES];
 static unsigned hold_trace_n;
@@ -469,36 +476,44 @@ static int32_t trajectory(unsigned k){
     int64_t d=leg==0?step:leg==1?AMPLITUDE-step:leg==2?-step:-AMPLITUDE+step;
     return reference+(int32_t)d;
 }
+/* Sequential SDO observations, not simultaneous. Keep them in RAM
+ * until the bus is quiet; do not print between the first and last SYNC
+ * or while waiting to disable. Partial snapshots survive rejection. */
+static const struct {uint16_t index;uint8_t width;const char *name;} snapshot_items[]={
+    {0x2613,2,"pwm"},{0x6064,4,"position"},{0x607A,4,"cache"},
+    {0x261C,2,"sync"},{0x6040,2,"cw"},{0x6041,2,"sw"},
+    {0x606C,2,"velocity"},{0x6078,2,"current"},{0x260E,2,"alarm"}
+};
+typedef struct {const char *tag;uint32_t v[9];int64_t t[9],begin,last_sync;unsigned n;bool complete;} IsoSnapshot;
+static IsoSnapshot iso_snapshots[2];
+static unsigned iso_snapshot_count;
 static bool isolated_snapshot(const char *tag){
-    /* Sequential SDO observations, not simultaneous. Read PWM and
-     * position first. No added PDO or SYNC after finite burst.
-     * Any failed guard terminates the sweep. */
-    const struct {uint16_t index;uint8_t width;const char *name;} items[]={
-       {0x2613,2,"pwm"},{0x6064,4,"position"},{0x607A,4,"cache"},
-       {0x261C,2,"sync"},{0x6040,2,"cw"},{0x6041,2,"sw"},
-       {0x606C,2,"velocity"},{0x6078,2,"current"},{0x260E,2,"alarm"}
-    };
-    uint32_t v[9]={0};int64_t t[9]={0};unsigned n=0;
-    int64_t begin=clock_us();
+    if(iso_snapshot_count>=2U)return fail("SNAPSHOT_BUDGET");
+    IsoSnapshot *p=&iso_snapshots[iso_snapshot_count++];
+    p->tag=tag;p->begin=clock_us();p->last_sync=sync_last_us;
     for(unsigned i=0;i<9U;++i){
-        if(!serial_stop()||!rd(items[i].index,0,items[i].width,&v[i]))break;
-        t[i]=clock_us();++n;
-        if((i==1U&&dist(signed_pos(v[i]),reference)>TOLERANCE)||
-           (i==2U&&v[i]!=(uint32_t)reference)||
-           (i==3U&&v[i]!=(sync_count?1U:0U))||
-           (i==4U&&v[i]!=15U&&v[i]!=47U)||
-           (i==5U&&!enabled(v[i]))||(i==6U&&!idle(v[i]))||
-           (i==7U&&v[i]>CURRENT_CANDIDATE)||(i==8U&&v[i]!=0U)){
-            (void)fail("ISOLATED_SNAPSHOT");break;
-        }
+        if(!serial_stop()||!rd(snapshot_items[i].index,0,snapshot_items[i].width,&p->v[i]))return false;
+        p->t[i]=clock_us();++p->n;
+        uint32_t v=p->v[i];
+        if((i==1U&&dist(signed_pos(v),reference)>TOLERANCE)||
+           (i==2U&&v!=(uint32_t)reference)||
+           (i==3U&&v!=(sync_count?1U:0U))||
+           (i==4U&&v!=15U&&v!=47U)||
+           (i==5U&&!enabled(v))||(i==6U&&!idle(v))||
+           (i==7U&&v>CURRENT_CANDIDATE)||(i==8U&&v!=0U))
+            return fail("ISOLATED_SNAPSHOT");
     }
-    printf("MODE7I_SNAPSHOT_TIMING,%s,begin_us=%" PRId64 ",last_sync_us=%" PRId64 ",reads=%u\n",tag,begin,sync_last_us,n);
-    for(unsigned i=0;i<n;++i)
-        printf("MODE7I_REG,%s,%04X,%s,t_us=%" PRId64 ",raw=%08" PRIX32 "\n",tag,(unsigned)items[i].index,items[i].name,t[i],v[i]);
-    if(n!=9U||strcmp(why,"NONE"))return fail("ISOLATED_SNAPSHOT");
-    printf("MODE7I_SNAPSHOT,%s,cw=%04" PRIX32 ",sw=%04" PRIX32 ",cache=%" PRId32 ",actual=%" PRId32 ",sync=%" PRIu32 ",pwm_signed=%" PRId32 ",velocity_raw=%" PRId32 ",current_raw=%" PRIu32 ",alarm=%04" PRIX32 "\n",
-       tag,v[4],v[5],signed_pos(v[2]),signed_pos(v[1]),v[3],speed_signed(v[0]),speed_signed(v[6]),v[7],v[8]);
-    return true;
+    p->complete=true;return true;
+}
+static void print_iso_snapshots(void){
+    for(unsigned j=0;j<iso_snapshot_count;++j){
+        const IsoSnapshot *p=&iso_snapshots[j];const uint32_t *v=p->v;
+        printf("MODE7I_SNAPSHOT_TIMING,%s,begin_us=%" PRId64 ",last_sync_us=%" PRId64 ",reads=%u\n",p->tag,p->begin,p->last_sync,p->n);
+        for(unsigned i=0;i<p->n;++i)
+            printf("MODE7I_REG,%s,%04X,%s,t_us=%" PRId64 ",raw=%08" PRIX32 "\n",p->tag,(unsigned)snapshot_items[i].index,snapshot_items[i].name,p->t[i],v[i]);
+        if(p->complete)printf("MODE7I_SNAPSHOT,%s,cw=%04" PRIX32 ",sw=%04" PRIX32 ",cache=%" PRId32 ",actual=%" PRId32 ",sync=%" PRIu32 ",pwm_signed=%" PRId32 ",velocity_raw=%" PRId32 ",current_raw=%" PRIu32 ",alarm=%04" PRIX32 "\n",
+            p->tag,v[4],v[5],signed_pos(v[2]),signed_pos(v[1]),v[3],speed_signed(v[0]),speed_signed(v[6]),v[7],v[8]);
+    }
 }
 static bool stream(void){
     int64_t release=clock_us()+CYCLE_US;
@@ -519,7 +534,12 @@ static bool stream(void){
             hb_last_tx=done;hb_due=done+100000LL;++hb_tx;
         }
         int32_t target=ISOLATED_ONLY?reference:trajectory(k);
+#ifdef DM7D3_IMAGE
+        const int64_t sync_slot=release+D3_SYNC_PHASE_US;
+        if(!stage(target,sync_slot))return false;
+#else
         if(!stage(target,end))return false;
+#endif
         if(k<HOLD_CYCLES){
             hold_trace[k].target=target;
             hold_trace[k].actual=actual_pdo;
@@ -532,6 +552,18 @@ static bool stream(void){
         if(actual_pdo>max_pos)max_pos=actual_pdo;
         if(k<HOLD_CYCLES&&dist(actual_pdo,reference)>TOLERANCE)return fail("INITIAL_HOLD");
         if(k>=TOTAL_CYCLES-100U&&dist(actual_pdo,reference)>TOLERANCE)++hold_errors;
+#ifdef DM7D3_IMAGE
+        /* Wait for the absolute phase, not for a relative delay from TPDO.
+         * No heartbeat or new demand inside this wait. Never catch up by
+         * sending a late SYNC outside the declared slot budget. */
+        while(clock_us()<sync_slot){
+            if(!serial_stop()||!drain()||!fresh())return false;
+            if(clock_us()<sync_slot)(void)d2d_wait(sync_slot);
+        }
+        int64_t slot_late=clock_us()-sync_slot;
+        if(slot_late>d3_slot_max_late)d3_slot_max_late=slot_late;
+        if(slot_late>D3_SYNC_LATE_US)return fail("D3_SYNC_SLOT_LATE");
+#endif
         if(!sync_once(target,end))return false;
         int64_t dt=clock_us()-release;if(dt>max_cycle)max_cycle=dt;
         if(dt>=CYCLE_US)return fail("CYCLE_DEADLINE");
@@ -583,6 +615,10 @@ void app_main(void){
     }
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
+    print_iso_snapshots();
+#ifdef DM7D3_IMAGE
+    printf("MODE7_D3_PHASE,phase_us=%" PRId64 ",slot_late_max_us=%" PRId64 ",late_limit_us=%" PRId64 "\n",D3_SYNC_PHASE_US,d3_slot_max_late,D3_SYNC_LATE_US);
+#endif
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
     printf("MODE7_TIMING,cycles=%" PRIu32 ",expected=%u,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64 ",tpdo_max_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
         cycles,RUN_CYCLES,max_release,max_cycle,max_reply,max_gap);
