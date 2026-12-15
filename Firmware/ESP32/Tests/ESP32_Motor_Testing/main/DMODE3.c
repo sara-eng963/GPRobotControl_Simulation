@@ -75,7 +75,7 @@ static void stop_mark(uint8_t phase,int32_t anchor,int32_t command){
 static void stop_dump(void){
     const uint32_t first=stop_total>STOP_TRACE_CAP?stop_total-STOP_TRACE_CAP:0U;
     printf("DSTOP_TRACE,records=%" PRIu32 ",overwritten=%" PRIu32 "\n",stop_total-first,first);
-    puts("DSTOP_SCHEMA,kind=0:feedback_1:phase_2:zero_anchor_3:zero_drift_guard_4:write_begin_5:write_ack_6:write_failed_7:stationary_guard; phase=0:entry_1:disabled_2:enabled_3:moving_4:zero_demand_5:pre_disable_6:post_disable; sample_t0=position_read_complete,sample_t1=velocity_read_complete; sample_anchor_not_used");
+    puts("DSTOP_SCHEMA,kind=0:feedback_1:phase_2:zero_anchor_3:zero_drift_guard_4:write_begin_5:write_transaction_ok_6:write_transaction_failed_7:stationary_guard_8:register_readback; phase=0:entry_1:disabled_2:enabled_3:moving_4:zero_demand_5:pre_disable_6:post_disable; sample_t0=position_read_complete,sample_t1=velocity_read_complete; sample_anchor_not_used");
     for(uint32_t k=first;k<stop_total;++k){
         const StopTrace *x=&stop_trace[k%STOP_TRACE_CAP];
         printf("DSTOP_TRACE_ROW,k=%" PRIu32 ",phase=%u,kind=%u,t0=%" PRId64 ",t1=%" PRId64 ",p=%" PRId32 ",v=%" PRId32 ",sw=%04X,anchor=%" PRId32 "\n",k,(unsigned)x->phase,(unsigned)x->kind,x->t0,x->t1,x->p,x->v,(unsigned)x->sw,x->anchor);
@@ -177,6 +177,12 @@ static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *out){
 static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     uint32_t v=0;
     if(!rd(idx,sub,width,&v))return false;
+#ifdef DSTOP_IMAGE
+    if(final_disable_started&&(idx==0x6040U||idx==0x2613U)){
+        const int64_t t=clock_us();
+        stop_record(8U,t,t,(int32_t)idx,(int32_t)v,0U,(int32_t)expected);
+    }
+#endif
     if(v!=expected){
         printf("MODE3_MISMATCH,index=%04X,expected=%08" PRIX32 ",actual=%08" PRIX32 "\n",(unsigned)idx,expected,v);
         return fail("READBACK");
@@ -660,6 +666,10 @@ static bool j3_pre_disable_dwell(int32_t anchor){
         const int64_t displacement=dist(s.pos,anchor);
         if(!enabled(s.sw)||!idle(s.vel)||displacement>TOLERANCE||
            dist(s.pos,reference)>TRAVEL_COUNTS){
+#ifdef DSTOP_IMAGE
+            const int64_t t=clock_us();
+            stop_record(7U,t,t,s.pos,v,(uint16_t)s.sw,anchor);
+#endif
             printf("MODE3_PRE_DISABLE_DETAIL,sw=%04" PRIX32 ",velocity_raw=%" PRId32 ",anchor=%" PRId32 ",actual=%" PRId32 ",delta=%" PRId64 "\n",
                 s.sw,v,anchor,s.pos,displacement);
             return fail("PRE_DISABLE_STATIONARY");
