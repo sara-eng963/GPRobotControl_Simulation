@@ -21,6 +21,10 @@ static bool protection_attempted=false,protection_acked=false;
 static uint32_t protection_before=UINT32_MAX,protection_after=UINT32_MAX;
 #define J1_APPROVED_CANDIDATE 3503U
 static unsigned audit_reads=0;
+static bool audit_session=false,audit_state_locked=false;
+static unsigned audit_hb_consecutive=0,audit_hb_changes=0;
+static unsigned audit_pdo_count[3]={0};
+static D2dRx audit_pdo_last[3];
 static uint8_t state=4U, next_state=4U;
 static bool changing=false, position_valid=false, pdo_pending=false,pdo_seen=false;
 static unsigned hb_count=0,hb_sent=0,rpdo_sent=0,sync_sent=0;
@@ -48,6 +52,38 @@ static bool near_pos(uint32_t raw){
 }
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
+    /* A read-only forensic audit must observe the actual state, not
+     * reject known TPDOs solely because alarm state was assumed.
+     * This branch cannot be entered by either active selector. */
+    if(audit_session){
+        if(f->id==0x700U+NODE&&f->dlc==1U){
+            const uint8_t seen=f->data[0];
+            if(seen!=4U&&seen!=5U&&seen!=0x7FU){
+                printf("DCAN02_AUDIT_HB_UNEXPECTED,%02X\n",(unsigned)seen);
+                return fail("AUDIT_HB_STATE");
+            }
+            if(!hb_count||seen!=state){
+                printf("DCAN02_AUDIT_HB,state=%02X,t_us=%" PRId64 "\n",(unsigned)seen,r->us);
+                if(hb_count)++audit_hb_changes;
+                state=seen;
+                audit_hb_consecutive=0;
+                if(audit_state_locked)return fail("AUDIT_STATE_CHANGED");
+            }
+            ++audit_hb_consecutive;++hb_count;hb_last=r->us;
+            return true;
+        }
+        unsigned slot=3U;
+        if(f->id==0x180U+NODE&&f->dlc==6U)slot=0U;
+        else if(f->id==0x380U+NODE&&f->dlc==8U)slot=1U;
+        else if(f->id==0x480U+NODE&&f->dlc==6U)slot=2U;
+        if(slot<3U){
+            ++audit_pdo_count[slot];
+            audit_pdo_last[slot]=*r;
+            return true;
+        }
+        printf("DCAN02_AUDIT_UNEXPECTED,id=%03" PRIX32 ",dlc=%u\n",(uint32_t)f->id,(unsigned)f->dlc);
+        return fail("UNEXPECTED_RX");
+    }
     if(f->id==0x700U+NODE&&f->dlc==1U){
         if(changing&&f->data[0]==next_state){state=next_state;changing=false;}
         else if(f->data[0]!=state)return fail("HB_STATE");
@@ -223,19 +259,36 @@ static bool current_limit_read(uint32_t *value){
  * stated range. 2601 is a setting, not independently verified torque
  * feedback. No writes, mode changes, heartbeat recovery or stimulus. */
 static bool manual_audit(void){
-    if(!entry_heartbeat())return false;
+    /* Observe with no application TX for longer than the configured
+     * 2000ms watchdog interval. A surviving HB05 is evidence, not
+     * authorization. Lock the observed HB state for the upload sweep. */
+    const int64_t end=now()+3500000LL;
+    while(now()<end){
+        if(!drain())return false;
+        if(now()<end)(void)d2d_wait(end);
+    }
+    if(!drain()||audit_hb_consecutive<3U||!fresh())
+        return fail("AUDIT_NO_STABLE_HEARTBEAT");
+    printf("DCAN02_AUDIT_PASSIVE,state=%02X,hb=%u,consecutive=%u,changes=%u,tpdo1=%u,tpdo3=%u,tpdo4=%u,application_tx=0\n",
+        (unsigned)state,hb_count,audit_hb_consecutive,audit_hb_changes,
+        audit_pdo_count[0],audit_pdo_count[1],audit_pdo_count[2]);
+    audit_state_locked=true;
     static const struct {uint16_t idx;uint8_t width;const char *name;} checks[]={
-        {0x2601,2,"drive_output_setting"},
-        {0x2613,2,"output_pwm_raw"},
-        {0x2618,2,"stationary_output_setting"},
-        {0x2619,2,"special_mode_setting"},
-        {0x60FD,2,"input_port_state"},
         {0x6040,2,"controlword"},
         {0x6041,2,"statusword"},
         {0x260E,2,"alarm"},
-        {0x6060,1,"work_mode_readback"},
         {0x261C,2,"sync_control"},
+        {0x2613,2,"output_pwm_raw"},
         {0x6078,2,"actual_current_raw"},
+        {0x607A,4,"target_cache"},
+        {0x6064,4,"actual_position"},
+        {0x606C,2,"actual_velocity_raw"},
+        {0x6060,1,"work_mode_readback"},
+        {0x2601,2,"drive_output_setting"},
+        {0x2618,2,"stationary_output_setting"},
+        {0x2619,2,"special_mode_setting"},
+        {0x60FD,2,"input_port_state"},
+        {0x261D,2,"current_limit_setting"},
         {0x6079,2,"voltage_raw"}
     };
     for(unsigned i=0;i<sizeof checks/sizeof checks[0];++i){
@@ -248,7 +301,19 @@ static bool manual_audit(void){
         printf("DCAN02_AUDIT,%04X,0,%u,%s,hex=%08" PRIX32 ",raw=%" PRIu32 "\n",
             (unsigned)checks[i].idx,(unsigned)checks[i].width,checks[i].name,value,value);
     }
-    return state==4U&&hb_sent==0U&&rpdo_sent==0U&&sync_sent==0U&&drain()&&fresh();
+    return hb_sent==0U&&rpdo_sent==0U&&sync_sent==0U&&drain()&&fresh();
+}
+static void print_audit_rx(void){
+    printf("DCAN02_AUDIT_RX,state=%02X,hb=%u,consecutive=%u,changes=%u\n",
+        hb_count?(unsigned)state:255U,hb_count,audit_hb_consecutive,audit_hb_changes);
+    for(unsigned i=0;i<3U;++i){
+        if(!audit_pdo_count[i])continue;
+        const D2dRx *r=&audit_pdo_last[i];
+        printf("DCAN02_AUDIT_TPDO,id=%03" PRIX32 ",count=%u,last_us=%" PRId64 ",data=",
+            (uint32_t)r->frame.id,audit_pdo_count[i],r->us);
+        for(unsigned j=0;j<r->frame.dlc;++j)printf("%02X",(unsigned)r->frame.data[j]);
+        putchar('\n');
+    }
 }
 /* Operator-approved candidate: catalogue p6 rated 3.5A, manual p15
  * threshold/delay encoding; preserves the existing last digit 3.
@@ -364,7 +429,7 @@ static bool run_batch(void){
 }
 void app_main(void){
     printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download only. G: first-SYNC, no SDO downloads. No enable or changed target.\n");
-    printf("r = read-only current-limit diagnostic. a = read-only manual OD audit (12 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r, C or G then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r, C or G then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
@@ -374,6 +439,7 @@ void app_main(void){
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
     session_end=now()+18000000LL;
     read_only_session=first=='r'||first=='a';
+    audit_session=first=='a';
     protection_only_session=first=='C';
     uint32_t limit=0;
     bool ok=first=='C'?configure_protection():first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
@@ -389,7 +455,8 @@ void app_main(void){
         printf("No save, reset, heartbeat restoration, NMT, PDO or SYNC. Maintain independent inhibition. No automatic continuation or rollback.\n");return;
     }
     if(first=='a'){
-        printf("DCAN02_AUDIT_END,%s,reads=%u,expected=12,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        print_audit_rx();
+        printf("DCAN02_AUDIT_END,%s,reads=%u,expected=16,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
             ok?"COMPLETE_READ_ONLY":"STOPPED",audit_reads,hb_sent,rpdo_sent,sync_sent,
             (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
         printf("No heartbeat restoration, downloads, NMT, RPDO or SYNC. Readback is not proof of physical torque or active mode.\n");return;
