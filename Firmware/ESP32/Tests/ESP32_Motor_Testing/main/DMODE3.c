@@ -27,6 +27,9 @@
 #define PROFILE_RPM 0U
 #define PROFILE_ACCEL 100U
 #define CURRENT_CANDIDATE 3503U
+#define BIDIRECTIONAL_ROUNDS 3U
+#define EXPECTED_MOVES (2U*BIDIRECTIONAL_ROUNDS+3U)
+#define EXPECTED_ZERO_STOPS (2U*BIDIRECTIONAL_ROUNDS+1U)
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static bool hb_enabled, consumer_required, armed, cleanup;
@@ -334,6 +337,17 @@ static bool segment(int32_t demand){
     }
     return fail("SPEED_SETTLE_TIMEOUT");
 }
+/* Repeat the existing signed-speed pair with a verified zero stop
+ * between demands. The reference and travel envelope are never reset.
+ * Retain the original live speed-change sequence once at the end. */
+static bool extended_campaign(void){
+    for(unsigned round=0;round<BIDIRECTIONAL_ROUNDS;++round){
+        printf("MODE3_ROUND,%u,expected=%u\n",round+1U,BIDIRECTIONAL_ROUNDS);
+        if(!segment(30)||!segment(0)||!segment(-30)||!segment(0))return false;
+    }
+    return segment(30)&&segment(50)&&segment(30)&&segment(0)&&
+        ((moves==EXPECTED_MOVES&&zero_stops==EXPECTED_ZERO_STOPS)||fail("SEGMENT_COUNT"));
+}
 static bool normal_disable(void){
     Sample s={0};
     if(!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
@@ -348,13 +362,11 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE3_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller and independent cutoff. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
+    printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     if(!test_confirm_run()){printf("DMODE3_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE3_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
-    bool ok=entry()&&arm_confirm()&&prepare_active()&&
-        segment(30)&&segment(0)&&segment(-30)&&segment(0)&&
-        segment(30)&&segment(50)&&segment(30)&&segment(0)&&normal_disable();
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&extended_campaign()&&normal_disable();
     bool stop_attempted=false,disable_verified=ok,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&armed){
