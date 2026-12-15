@@ -134,6 +134,26 @@ time is a wire timestamp. Physical backend motion veto retained. Review
 ESP-IDF timestamp capability and driver ordering before implementing a
 confirmed adapter; WL-PANIC-01 and W-CAN-01 still open.
 
+## CAN-03 transport capability review (15 Dec 2026)
+
+Operator reports 67/67 CTest PASS (74.32 s) after requested 9bb5003
+pull/build; submitted excerpt omits HEAD. Default-EMCY host regression
+reported passing; physical AVATAR EMCY support remains unverified.
+
+ESP-IDF v6.1 source reviewed: components/esp_hal_twai/esp32/include/hal/twai_ll.h
+sets received header timestamp to zero (line 827); the driver
+components/esp_driver_twai/esp_twai_onchip.c substitutes esp_timer_get_time()
+in _node_parse_rx if hardware did not populate it (lines 657–659).
+See https://github.com/espressif/esp-idf/blob/v6.1/components/esp_driver_twai/esp_twai_onchip.c#L650-L661
+and https://github.com/espressif/esp-idf/blob/v6.1/components/esp_hal_twai/esp32/include/hal/twai_ll.h#L827.
+Merely enabling timestamp_resolution_hz therefore does not establish the
+required wire receive lower bound on the original ESP32. Do not relax the
+portable timing contract or bind unqualified callbacks. Need a separately
+verified correlation mechanism or final MCU transport with hardware
+timestamps. First compile existing DPROD image on installed Windows ESP-IDF,
+without flash; check actual local SDK implementation. Keep production motion
+veto, prior hardware evidence and open TWAI failure investigations intact.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
