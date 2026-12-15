@@ -270,6 +270,10 @@ static bool equal_fresh_position(void){
         if(accepted&&now()-last_position_rx<=20000LL&&drain()&&
            now()-last_position_rx<=20000LL)return true;
         if(strcmp(why,"NONE"))return false;
+        /* Unlike immediate repeated samples, B permits a bounded
+         * observation interval with heartbeat service and RX checks.
+         * No widening of the accepted position or velocity envelope. */
+        if(batch_session&&attempt<5U&&!wait_to(now()+80000LL))return false;
     }
     return fail("CACHE_NOT_FRESH_EQUAL");
 }
@@ -801,12 +805,15 @@ static bool b_marker(uint32_t old,uint32_t target,uint32_t sync_before){
     ++batch_markers;return true;
 }
 /* Optional 6061 evidence in a NEW context: Operational, mode7 requested,
- * explicit disable and neutral cache restored. No inferred mode from
+ * explicit disable and neutral cache staged, before logical enable. No inferred mode from
  * cache behavior. A timeout permits only a bounded receive quarantine;
  * late/orphan SDO is fatal. Heartbeats are serviced independently. */
 static bool b_mode_probe(void){
     CanFrame f={0};int64_t done=0;
-    if(!batch_disable_ok||!reserve()||!canopen_sdo_build_read(NODE,0x6061,0,&f)||
+    if(!batch_config_ok||!batch_c07_ok||state!=5U||batch_enable_window||
+       !eq(0x6040,0,2,0U)||!eq(0x260E,0,2,0U)||!eq(0x6060,0,1,7U)||
+       !eq(0x607A,0,4,cache)||!eq(0x2613,0,2,0U)||
+       !reserve()||!canopen_sdo_build_read(NODE,0x6061,0,&f)||
        !b_send(&f,now()+8000LL,&done))return false;
     int64_t end=done+250000LL;
     batch_mode_verdict="TIMEOUT_BLOCKED";
@@ -835,10 +842,12 @@ static bool b_mode_probe(void){
     printf("B_ACTUAL_MODE,%s\n",batch_mode_verdict);
     /* No subsequent SDO until a receive-only SDO quarantine with
      * continuing controller HB; no late response accepted. */
-    return wait_to(now()+350000LL);
+    if(!wait_to(now()+350000LL))return false;
+    return strcmp(batch_mode_verdict,"DISPLAY_MISMATCH")!=0||fail("B_MODE_MISMATCH");
 }
 static bool b_run(void){
-    if(!b_prepare())return false;
+    if(!b_prepare()||!b_mode_probe())return false;
+    if(!b_snapshot("OP_DISABLED_POST_MODE",0U,UINT32_MAX,cache,0U,0U))return false;
     /* Logical state characterization: no physical movement authorized.
      * These expected pairs are candidate J2-derived observations;
      * mismatch is a result, never a forced state adaptation. */
@@ -852,7 +861,7 @@ static bool b_run(void){
     batch_sync_ok=true;
     if(!b_write(0x6040,0,2,0U)||!b_snapshot("OP_DISABLE",0U,UINT32_MAX,cache,1U,0U))return false;
     batch_enable_window=false;batch_disable_ok=true;
-    if(!b_mode_probe()||!b_nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
+    if(!b_nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
        !b_snapshot("PREOP_FINAL",0U,UINT32_MAX,cache,UINT32_MAX,0U))return false;
     hb_due=0;batch_hb_allowed=false;
     if(!transition(4U,now()+3500000LL)||
