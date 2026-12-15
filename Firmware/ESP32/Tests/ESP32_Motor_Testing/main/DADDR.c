@@ -143,26 +143,39 @@ static bool eq(uint16_t i,uint8_t sub,uint8_t width,uint32_t expected){
         (unsigned)i,(unsigned)sub,x,expected);
     return x==expected||fail("BASELINE_MISMATCH");
 }
-static bool settings(void){
+/* Live identifiers can change immediately while OD COB-ID readbacks
+ * retain the old node until the saved configuration is reloaded.
+ * Only a pre-save node1->node3 handoff permits either exact ID.
+ * Post-restart audit remains strict and never writes PDO configuration. */
+static bool pdo_id(uint16_t idx,uint32_t base,bool pre_save){
+    uint32_t x=0;
+    if(!rd(idx,1,4,&x))return false;
+    const uint32_t expected=base+pdo_node;
+    const bool deferred=pre_save&&pdo_node==3U&&x==base+1U;
+    printf("DADDR_PDO_ID,index=%04X,value=%08" PRIX32 ",expected=%08" PRIX32 ",status=%s\n",
+        (unsigned)idx,x,expected,x==expected?"MATCH":deferred?"DEFERRED_RESTART_CHECK":"MISMATCH");
+    return x==expected||deferred||fail("BASELINE_MISMATCH");
+}
+static bool settings(bool pre_save){
     if(!eq(0x1016,0,1,1U)||!eq(0x6081,0,4,1500U)||
        !eq(0x6083,0,4,20000U)||!eq(0x260A,0,2,32768U)||
        !eq(0x260B,0,2,8192U)||!eq(0x1005,0,4,0x80U))return false;
     for(unsigned k=0;k<4U;++k){
-        if(!eq((uint16_t)(0x1400U+k),1,4,0x200U+0x100U*k+pdo_node)||
-           !eq((uint16_t)(0x1800U+k),1,4,0x180U+0x100U*k+pdo_node))return false;
+        if(!pdo_id((uint16_t)(0x1400U+k),0x200U+0x100U*k,pre_save)||
+           !pdo_id((uint16_t)(0x1800U+k),0x180U+0x100U*k,pre_save))return false;
     }
     return eq(0x1403,2,1,255U)&&eq(0x1803,2,1,255U)&&
            eq(0x1603,0,1,1U)&&eq(0x1603,1,4,0x607A0020U)&&
            eq(0x1A03,0,1,2U)&&eq(0x1A03,1,4,0x60640020U)&&eq(0x1A03,2,4,0x60410010U);
 }
-static bool baseline(Snapshot *s,DriveInitProfile *p){
+static bool baseline(Snapshot *s,DriveInitProfile *p,bool pre_save){
     if(!snapshot(s)||!read_profile(p))return false;
     report("ENTRY",s);
     DriveInitClass c=drive_init_classify(state,s,p,pdo_node);
     if(c==DRIVE_INIT_BLOCKED||s->mode!=1U||s->sync!=0U||s->cache!=0U||
        p->producer!=1000U||p->consumer!=0x007F03E8U||p->current_limit!=7003U)
         return fail("ENTRY_PROFILE");
-    return settings();
+    return settings(pre_save);
 }
 static bool stable_disabled(int32_t anchor,uint32_t address){
     for(unsigned i=0;i<3U;++i){
@@ -196,11 +209,11 @@ static bool save_parameters(void){
 
 static bool save_only(void){
     Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
-    if(pdo_node!=3U||!baseline(&s,&p))return fail("SAVE_ONLY_BASELINE");
+    if(pdo_node!=3U||!baseline(&s,&p,true))return fail("SAVE_ONLY_BASELINE");
     if(state!=5U||!drive_init_disabled(state,&s)||
        !stable_disabled(signed32(s.position),3U)||!rd(0x2614,0,2,&flag))
         return fail("SAVE_ONLY_DISABLED");
-    printf("DADDR_SAVE_PRECHECK,node=3,cw=0000,pwm=0000,flag=%" PRIu32 ",address_writes=0\n",flag);
+    printf("DADDR_SAVE_PRECHECK,node=3,cw=0000,pwm=0000,flag=%" PRIu32 ",address_writes=%u\n",flag,address_writes);
     if(flag!=0U&&flag!=2U)return fail("SAVE_FLAG_OR_NMT");
     save_only_verified=true;
     return save_parameters();
@@ -256,7 +269,7 @@ static bool resolve_sdo_route(void){
 }
 static bool configure(void){
     Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
-    if(!baseline(&s,&p)||!rd(0x2614,0,2,&flag))return false;
+    if(!baseline(&s,&p,false)||!rd(0x2614,0,2,&flag))return false;
     if(state!=5U||(flag!=0U&&flag!=2U))return fail("SAVE_FLAG_OR_NMT");
     const int32_t anchor=signed32(s.position);
     if(s.cw==2U){
@@ -289,7 +302,7 @@ void app_main(void){
     if(ok){
         if(command=='r')ok=configure();
         else if(command=='s'||command=='l')ok=save_only();
-        else{Snapshot s={0};DriveInitProfile p={0};ok=baseline(&s,&p);}
+        else{Snapshot s={0};DriveInitProfile p={0};ok=baseline(&s,&p,false);}
     }
     D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
     ok=ok&&info&&quiet&&b.state==0&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&d2d_no_error_events();
