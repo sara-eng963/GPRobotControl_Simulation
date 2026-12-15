@@ -196,12 +196,14 @@ static bool write_once(uint16_t idx,uint16_t value){
  }
  return fail("WRITE_TIMEOUT");
 }
-static bool baseline(DriveInitSnapshot *s,DriveInitProfile *p){
- return (drive_init_read_entry(exact_read,s,p)&&
- nmt==5U&&drive_init_classify(nmt,s,p,NODE)!=DRIVE_INIT_BLOCKED&&
+static bool cold_profile(const DriveInitSnapshot *s,const DriveInitProfile *p){
+ return (nmt==5U&&drive_init_classify(nmt,s,p,NODE)!=DRIVE_INIT_BLOCKED&&
  s->mode==1U&&s->sync==0U&&s->cache==0U&&s->velocity_target==0U&&
  p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U)
  ||fail("COLD_PROFILE");
+}
+static bool baseline(DriveInitSnapshot *s,DriveInitProfile *p){
+ return drive_init_read_entry(exact_read,s,p)&&cold_profile(s,p);
 }
 static bool stable_disabled(int32_t anchor){
  for(unsigned k=0;k<3U;++k){
@@ -258,9 +260,13 @@ static bool compare(const Config *a,const Config *b){
 }
 static bool modbus_run(bool change){
  DriveInitSnapshot s={0};DriveInitProfile p={0};uint32_t flag;
- if(!baseline(&s,&p)||!exact_read(0x2600,0,2,&flag)||flag>1U)return fail("MODBUS_BASELINE");
- printf("DMODBUS_COLD,nmt=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",modbus=%" PRIu32 "\n",(unsigned)nmt,s.cw,s.sw,s.pwm,flag);
- if(!change||flag==0U)return true;
+ if(!drive_init_read_entry(exact_read,&s,&p))return false;
+ printf("DMODBUS_BOOT,nmt=%02X,node=%" PRIu32 ",mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",alarm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",(unsigned)nmt,p.node,s.mode,s.cw,s.sw,s.pwm,s.alarm,s.sync,s.cache,s.velocity_target,s.velocity,p.producer,p.consumer,p.current_limit,s.current,p.voltage);
+ if(!exact_read(0x2600,0,2,&flag))return false;
+ printf("DMODBUS_FLAG,2600=%" PRIu32 "\n",flag);
+ if(!change)return true;
+ if(!cold_profile(&s,&p)||flag>1U)return fail("MODBUS_BASELINE");
+ if(flag==0U)return true;
  int32_t anchor;memcpy(&anchor,&s.position,sizeof anchor);
  /* CW0 is a temporary preparation only, not a saved parameter change. */
  if(s.cw==2U&&!write_once(0x6040,0U))return false;
