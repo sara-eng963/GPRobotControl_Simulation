@@ -25,7 +25,7 @@ stateDiagram-v2
     OFF --> OP: N01 cold-start observation
     OP --> PRE: N02 addressed PRE-OP
     PRE --> WD: N03 N05 application silence
-    WD --> PRE: N04 heartbeat returns in PRE-OP context
+    WD --> PRE: N04 N10 heartbeat returns in PRE-OP context
     WD --> OP: N06 alternate recovery context
 ```
 
@@ -40,7 +40,7 @@ stateDiagram-v2
 | N07 | Reset communication/application, cold vs warm retention matrix | Existing J2 audit evidence to reconcile; J1/J3 coverage not established here | PARTIAL |
 | N08 | Heartbeat loss with ongoing SDO traffic | J2 D08-G vs GP, differing observations | OPEN |
 | N09 | Recovery when enable-like state retained | Not authorized; independent stop and explicit recovery policy required | BLOCKED |
-| N10 | HB04/alarm0020/CW0000 to healthy PRE-OP, retained CW0000, then watchdog recurrence | D05-h candidate after C08; physical torque inhibition mandatory, no target or other writes | OPEN |
+| N10 | HB04/alarm0020/CW0000 to healthy PRE-OP, retained CW0000, then watchdog recurrence | J1 D05-h: 10 controller HB, final CW0000/SW0414/alarm0020, target unchanged | VERIFIED J1 register-only |
 
 ## 2. Logical drive register observations (not physical torque)
 
@@ -64,6 +64,10 @@ stateDiagram-v2
     state "Alarm 0020 / HB 04 / CW 0002 / SW 0414" as WA
     state "Alarm 0020 / HB 04 / CW 0000 / SW 0414 or 0434" as WB
     WA --> WB: C08 observed alarm-state disable
+    state "Healthy PRE-OP / alarm 0000 / CW 0000 / SW 0414 or 0434" as WC
+    state "Alarm 0020 / HB 04 / CW 0000 / SW 0414" as WF
+    WB --> WC: N10 heartbeat recovery observed
+    WC --> WF: N10 watchdog recurrence observed
 ```
 
 J2 audit records six ACK/readback pairs and final watchdog04/0020, not physical stop/enable qualification. J1 D05-b stopped before a controlword write because signed velocity raw FFFF differed from exact zero. Follow-up D04M verified its terminal HB04/0020, CW0002/SW0414, requested mode7. J1 disable transition remains OPEN; do not relax the guard without review. Identical CW/SW can coexist with healthy PRE-OP and watchdog alarm.
@@ -113,7 +117,7 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N07 | NMT reset and retention | Open | Review | Not run |
 | N08 | Watchdog with ongoing application traffic | Open | Partial D08-G/GP | Not run |
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
-| N10 | Watchdog recovery with CW0000 retained | Pending D05-h | Review D08-B exact context | Not run |
+| N10 | Watchdog recovery with CW0000 retained | VERIFIED D05-h register-only | Review D08-B exact context | Not run |
 | C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
 | C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | OPEN: STOPPED before write; D05-n span4, 59/60 near-zero | Review exact context | Not run |
 | C08 | CW0000 response while watchdog alarm04/0020 remains active | VERIFIED register-only D05-q: CW0000, SW0414 or0434, HB04/alarm0020 retained | Review | Not run |

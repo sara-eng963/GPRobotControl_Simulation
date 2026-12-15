@@ -284,6 +284,10 @@ D05-b now checks five signed velocity/position pairs in each of three windows pl
 
 After C08, add D05-h / H candidate: exact existing HB04/alarm0020, CW0000 and accepted SW0414/0434, requested mode7, profile/velocity demand zero, rated voltage, known heartbeat/PDO configuration, near-zero signed velocity. Snapshot target/actual, 10 controller heartbeats at 100ms, verify PRE-OP/alarm0 and retained CW0000/target, cease heartbeat and verify final HB04/alarm0020 and retained CW0000/target. No SDO downloads, NMT, SYNC, target, enable or restart. Retained target may be non-neutral; continuous independently verified hardware torque inhibition with logic powered mandatory, cutoff alone insufficient. C07 unchanged, N09 blocked. No new verified FSM edge until evidence; candidate not compiled or hardware validated by reviewer.
 
+## CAN-02 J1 N10 result (15 Dec 2026)
+
+15 Dec 2026 J1 D05-h N10: operator summary COMPLETE_REGISTER_ONLY, hb_sent=10, preop_seen=1, relatched=1, reason=NONE; 52/52 TX, zero TEC/REC/bus errors/RX drops/callback drops. Final stable HB04 (35 consecutive, zero TPDO), CW0000/SW0414/alarm0020, actual001B773C, target00000000, velocity0000. Reviewed candidate source 5dc4865 requires initial exact alarm baseline CW0000, accepted SW0414/0434, requested mode7, known heartbeat/PDO profile, zero speed/velocity demand, rated voltage and near-zero signed velocity; then PRE-OP/alarm0 and retained CW0000/target, and final alarm recurrence with same controlword and target. PASS register-level recovery and retention in this context. Exact entry/recovered SW, timing trace and firmware HEAD not included in supplied summary. Final target differs from actual: not neutral. No SDO downloads, NMT, SYNC, enable or physical stop/torque qualification. C07 remains open, N09 blocked; no further repeat of this recovery needed.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
