@@ -21,7 +21,8 @@ static uint8_t state;
 static unsigned hb,reads,requests,positions,disable_writes,address_writes,save_writes;
 static unsigned phase;
 static bool save_only_verified,legacy_sdo;
-static uint8_t sdo_request_node,sdo_response_node;
+static uint8_t sdo_request_node,sdo_response_node,pdo_node;
+static bool address_transition,new_heartbeat,route_probe,probe_timeout;
 static int32_t pos_min=INT32_MAX,pos_max=INT32_MIN;
 static int64_t now(void){return esp_timer_get_time();}
 static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
@@ -33,21 +34,23 @@ static bool clean(void){
 static bool fresh(void){return (hb&&now()-last_hb<=hb_limit)||fail("HEARTBEAT_STALE");}
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
-    if(f->id==(0x700U+NODE)){
+    const uint8_t rx_node=(address_transition&&(f->id==0x703U||f->id==0x183U||f->id==0x283U||f->id==0x383U||f->id==0x483U))?3U:pdo_node;
+    if(f->id==(0x700U+rx_node)){
         if(f->dlc!=1U||(f->data[0]!=4U&&f->data[0]!=5U&&f->data[0]!=0x7FU))
             return fail("HEARTBEAT_STATE");
         if(hb&&state!=f->data[0])return fail("HEARTBEAT_CHANGED");
+        if(address_transition&&rx_node==3U)new_heartbeat=true;
         state=f->data[0];last_hb=r->us;++hb;return true;
     }
-    if(f->id==(0x180U+NODE)&&f->dlc==6U){
+    if(f->id==(0x180U+rx_node)&&f->dlc==6U){
         uint32_t raw=(uint32_t)f->data[0]|((uint32_t)f->data[1]<<8)|((uint32_t)f->data[2]<<16)|((uint32_t)f->data[3]<<24);
         int32_t p;memcpy(&p,&raw,sizeof p);
         if(p<pos_min)pos_min=p;
         if(p>pos_max)pos_max=p;
         ++positions;return true;
     }
-    if((f->id==(0x280U+NODE)&&f->dlc==6U)||(f->id==(0x380U+NODE)&&(f->dlc==6U||f->dlc==8U))||
-       (f->id==(0x480U+NODE)&&f->dlc==6U))return true;
+    if((f->id==(0x280U+rx_node)&&f->dlc==6U)||(f->id==(0x380U+rx_node)&&(f->dlc==6U||f->dlc==8U))||
+       (f->id==(0x480U+rx_node)&&f->dlc==6U))return true;
     printf("DADDR_UNEXPECTED_RX,id=%03" PRIX32 ",dlc=%u\n",(uint32_t)f->id,(unsigned)f->dlc);
     return fail("UNEXPECTED_RX");
 }
@@ -64,9 +67,8 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
         if(TEST_JOINT!=3U||state!=5U||sub!=0U||width!=2U)
             return fail("WRITE_GUARD");
         if(NODE==1U&&phase==1U&&idx==0x6040U&&*value==0U&&!disable_writes)++disable_writes;
-        else if(NODE==1U&&phase==2U&&idx==0x2615U&&*value==3U&&!address_writes)++address_writes;
         else if(phase==3U&&idx==0x2614U&&*value==1U&&!save_writes&&
-                ((NODE==1U&&address_writes==1U)||(NODE==3U&&save_only_verified&&!address_writes&&!disable_writes)))++save_writes;
+                (save_only_verified&&pdo_node==3U&&((NODE==1U&&address_writes==1U)||(NODE==3U&&!address_writes&&!disable_writes))))++save_writes;
         else return fail("WRITE_ALLOWLIST");
         if(!canopen_sdo_build_write_u16(sdo_request_node,idx,sub,(uint16_t)*value,&f))return fail("BUILD");
     }else if(!canopen_sdo_build_read(sdo_request_node,idx,sub,&f))return fail("BUILD");
@@ -99,6 +101,7 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
         return drain()&&fresh();
     }
     printf("DADDR_TIMEOUT,index=%04X,sub=%u,write=%u,request=%03X\n",(unsigned)idx,(unsigned)sub,(unsigned)write,(unsigned)(0x600U+sdo_request_node));
+    if(route_probe&&clean()&&fresh()){probe_timeout=true;return false;}
     return fail("SDO_TIMEOUT");
 }
 static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){return exchange(idx,sub,width,false,v);}
@@ -144,8 +147,8 @@ static bool settings(void){
        !eq(0x6083,0,4,20000U)||!eq(0x260A,0,2,32768U)||
        !eq(0x260B,0,2,8192U)||!eq(0x1005,0,4,0x80U))return false;
     for(unsigned k=0;k<4U;++k){
-        if(!eq((uint16_t)(0x1400U+k),1,4,0x200U+0x100U*k+NODE)||
-           !eq((uint16_t)(0x1800U+k),1,4,0x180U+0x100U*k+NODE))return false;
+        if(!eq((uint16_t)(0x1400U+k),1,4,0x200U+0x100U*k+pdo_node)||
+           !eq((uint16_t)(0x1800U+k),1,4,0x180U+0x100U*k+pdo_node))return false;
     }
     return eq(0x1403,2,1,255U)&&eq(0x1803,2,1,255U)&&
            eq(0x1603,0,1,1U)&&eq(0x1603,1,4,0x607A0020U)&&
@@ -154,7 +157,7 @@ static bool settings(void){
 static bool baseline(Snapshot *s,DriveInitProfile *p){
     if(!snapshot(s)||!read_profile(p))return false;
     report("ENTRY",s);
-    DriveInitClass c=drive_init_classify(state,s,p,NODE);
+    DriveInitClass c=drive_init_classify(state,s,p,pdo_node);
     if(c==DRIVE_INIT_BLOCKED||s->mode!=1U||s->sync!=0U||s->cache!=0U||
        p->producer!=1000U||p->consumer!=0x007F03E8U||p->current_limit!=7003U)
         return fail("ENTRY_PROFILE");
@@ -192,7 +195,7 @@ static bool save_parameters(void){
 
 static bool save_only(void){
     Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
-    if(NODE!=3U||!baseline(&s,&p))return fail("SAVE_ONLY_BASELINE");
+    if(pdo_node!=3U||!baseline(&s,&p))return fail("SAVE_ONLY_BASELINE");
     if(state!=5U||!drive_init_disabled(state,&s)||
        !stable_disabled(signed32(s.position),3U)||!rd(0x2614,0,2,&flag))
         return fail("SAVE_ONLY_DISABLED");
@@ -200,6 +203,55 @@ static bool save_only(void){
     if(flag!=0U&&flag!=2U)return fail("SAVE_FLAG_OR_NMT");
     save_only_verified=true;
     return save_parameters();
+}
+/* Address download may switch the heartbeat/PDO address before
+ * the SDO acknowledgement. Observe both known addresses only in this
+ * narrow transition window, never resend the address download. */
+static bool change_address_once(void){
+    if(NODE!=1U||pdo_node!=1U||state!=5U||address_writes||
+       !drain()||!fresh())return fail("ADDRESS_ENTRY");
+    CanFrame f={0};int64_t sent=0;
+    if(!canopen_sdo_build_write_u16(1U,0x2615U,0U,3U,&f))return fail("BUILD");
+    address_transition=true;new_heartbeat=false;
+    ++address_writes;++requests;
+    if(!d2d_send(&f,now()+50000LL,&sent))return fail("ADDRESS_TX");
+    bool ack=false;
+    const int64_t end=now()+2500000LL;
+    while(now()<end){
+        if(!clean())return false;
+        D2dRx rx;
+        if(!d2d_pop(&rx)){
+            if(new_heartbeat&&now()-sent>=100000LL)break;
+            int64_t wake=now()+10000LL;if(wake>end)wake=end;
+            (void)d2d_wait(wake);continue;
+        }
+        if(rx.frame.id==0x581U||rx.frame.id==0x583U){
+            CanopenSdoResponse q={0};uint8_t n=(uint8_t)(rx.frame.id-0x580U);
+            if(ack||rx.us<=sent||!canopen_sdo_parse_response(n,&rx.frame,&q)||
+               q.type!=CANOPEN_SDO_RESPONSE_WRITE_OK||q.index!=0x2615U||q.subindex!=0U)
+                return fail("ADDRESS_REPLY");
+            ack=true;
+        }else if(!observe(&rx))return false;
+    }
+    if(!new_heartbeat||!clean())return fail("ADDRESS_TRANSITION");
+    pdo_node=3U;address_transition=false;
+    printf("DADDR_TRANSITION,hb_node=3,address_ack=%u\n",(unsigned)ack);
+    return drain()&&fresh();
+}
+/* Only uploads may probe the two possible SDO receive routes. A clean
+ * no-reply timeout is distinct from an abort, malformed reply or bus fault.
+ * No fallback on any other failure and no fallback for a download. */
+static bool resolve_sdo_route(void){
+    legacy_sdo=true;sdo_request_node=1U;sdo_response_node=0U;
+    route_probe=true;probe_timeout=false;
+    uint32_t value=0;
+    bool ok=rd(0x2615U,0U,2U,&value);
+    route_probe=false;
+    if(ok)return value==3U||fail("ADDRESS_READBACK");
+    if(!probe_timeout||strcmp(why,"NONE"))return false;
+    sdo_request_node=3U;sdo_response_node=0U;
+    if(!rd(0x6040U,0U,2U,&value)||value!=0U)return fail("SDO_ROUTE");
+    return eq(0x2615U,0U,2U,3U);
 }
 static bool configure(void){
     Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
@@ -211,20 +263,20 @@ static bool configure(void){
         if(!exchange(0x6040,0,2,true,&zero))return false;
     }
     if(!stable_disabled(anchor,1U))return false;
-    phase=2U;uint32_t address=3U;
-    if(!exchange(0x2615,0,2,true,&address))return false;
-    if(!stable_disabled(anchor,3U))return false;
-    printf("DADDR_ADDRESS_READBACK,old_bus=1,stored_candidate=3\n");
-    return save_parameters();
+    if(!change_address_once()||!resolve_sdo_route()||
+       !stable_disabled(anchor,3U))return false;
+    printf("DADDR_ADDRESS_READBACK,pdo_node=3,stored_candidate=3\n");
+    return save_only();
 }
 
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 persistent address change; s = node3 save-only continuation after verified unsaved address change; l = same save-only continuation with legacy node1 SDO request and node3 heartbeat/PDO; d = legacy SDO read-only baseline. No address rewrite for s/l/d. ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 address change, resolve SDO route, verify and save; s = node3 save-only continuation after verified unsaved address change; l = same save-only continuation with legacy node1 SDO request and node3 heartbeat/PDO; d = legacy SDO read-only baseline. No address rewrite for s/l/d. ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     int command=read_choice();
     if(TEST_JOINT!=3U||(command!='a'&&command!='r'&&command!='s'&&command!='l'&&command!='d')||(command=='r'&&NODE!=1U)||((command=='s'||command=='l'||command=='d')&&NODE!=3U)||
        (NODE!=1U&&NODE!=3U)){puts("DADDR_END,CANCELLED");return;}
     legacy_sdo=command=='l'||command=='d';
+    pdo_node=NODE;
     sdo_request_node=legacy_sdo?1U:NODE;
     sdo_response_node=legacy_sdo?0U:NODE;
     if(!d2d_bus_init()){puts("DADDR_END,BUS_INIT_FAIL");return;}
@@ -243,6 +295,6 @@ void app_main(void){
     d2d_print_errors();d2d_print_arbitration();
     printf("DADDR_END,%s,node=%u,requests=%u,reads=%u,disable_attempts=%u,address_attempts=%u,save_attempts=%u,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
         ok?((command=='a'||command=='d')?"BASELINE_VERIFIED":"SAVE_CONFIRMED_RESTART_REQUIRED"):"INCOMPLETE",
-        (unsigned)NODE,requests,reads,disable_writes,address_writes,save_writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
+        (unsigned)pdo_node,requests,reads,disable_writes,address_writes,save_writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
     puts("Maintain independent isolation. On failure do not retry writes blindly; inspect actual address/save state. New address requires manual motor power cycle after confirmed save; no movement authorized.");
 }
