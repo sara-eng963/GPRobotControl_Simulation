@@ -91,6 +91,12 @@ Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do 
 
 15 Dec 2026 J1/node1 D05-b operator transcript Pasted text(20261215-101534).txt: adapted b/B path built and executed. Initial HB04/0020, mode7, CW0002/SW0414, producer100ms, consumer127/2000ms, RPDO4 type1, 6081=0, 60FF=0, 606C=0. Inhibited controller HB recovery observed PRE-OP/alarm0 and unchanged baseline. Post-recovery 606C returned signed16 raw FFFF (-1 count, nominal -0.1 motor rpm per manual); exact-zero guard correctly stopped before any controlword or target write. D05_CONTROL_END STOPPED steps=0, cache_ack=0; D05_J1_DISABLE_END STOPPED reason READBACK_MISMATCH. 68/68 TX and zero TEC/REC/bus errors/RX drops/callback drops before and after trace; terminal RX NOT_RUN, final alarm recurrence not verified by this run. Do not treat this as a failed disable command, CAN transport fault, confirmed motion, or successful stop. Independent physical inhibition and final safe state must be maintained/verified; no further heartbeat restoration authorized here. Review stationary signed velocity variation and position evidence before defining a defensible guard; no unconditional bypass. Exact firmware HEAD not printed. CAN-02 remains open.
 
+### 15 Dec follow-up: final alarm state after D05-b
+
+15 Dec 2026 J1 D04M follow-up after D05-b guard stop: stable HB04 (35 before, 36 after), no TPDO, alarm260E=0020, CW6040=0002, SW6041=0414, requested6060=7. Four successful uploads and 4/4 TX; zero TEC/REC/bus errors/RX drops/callback drops. No heartbeat restoration or writes. Terminal register state now verified; D05-b remains stopped with zero controlword writes. No physical stop or actual-mode claim.
+
+Shared behavioral FSM: [AVATAR_CAN_FSM.md](AVATAR_CAN_FSM.md).
+
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.
