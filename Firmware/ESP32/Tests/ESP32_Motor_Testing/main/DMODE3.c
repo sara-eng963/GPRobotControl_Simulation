@@ -1,12 +1,14 @@
 /* DMODE3: candidate attended J1-only SDO velocity functional trial.
  * AVATAR manual v1.6 p18; target units inconsistent in the printed
  * example, so signed command/feedback correspondence is a hypothesis.
- * No NMT, RPDO, SYNC, reset, save, retries or automatic rearm.
+ * Only healthy disabled PREOP->OP NMT Start; no RPDO, SYNC,
+ * reset, save, retries or automatic rearm.
  * Physical clearance and independently verified stop reserve are
  * required; software count limits are not safety-rated protection. */
 #include "d2d_timed.h"
 #include "canopen_sdo.h"
 #include "canopen_heartbeat.h"
+#include "canopen_nmt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,7 +35,7 @@
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static uint8_t boot_nmt;
-static bool boot_discovery=true;
+static bool boot_discovery=true, boot_start_pending;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves, zero_stops;
@@ -67,9 +69,12 @@ static bool observe(const D2dRx *r){
             printf("MODE3_STARTUP_NMT,observed=%02X\n",(unsigned)boot_nmt);
             if(!drive_init_observable_nmt(boot_nmt))return fail("BOOT_NMT_UNKNOWN");
         }
-        if(f->data[0]!=(boot_discovery?boot_nmt:5U)){
+        if(boot_start_pending&&!armed&&boot_nmt==0x7FU&&f->data[0]==5U){
+            boot_nmt=5U;boot_start_pending=false;
+        }
+        if(f->data[0]!=boot_nmt){
             printf("MODE3_HEARTBEAT_DETAIL,received=%02X,expected=%02X,armed=%u\n",
-                (unsigned)f->data[0],(unsigned)(boot_discovery?boot_nmt:5U),(unsigned)armed);
+                (unsigned)f->data[0],(unsigned)boot_nmt,(unsigned)armed);
             return fail("HEARTBEAT_STATE_CHANGED");
         }
         hb_last=r->us;return true;
@@ -209,6 +214,37 @@ static bool stationary(int32_t anchor,bool active){
     }
     return fail("STATIONARY_TIMEOUT");
 }
+/* Normal start of a healthy, already disabled PRE-OP drive only.
+ * No NMT reset and no recovery from HB04. The caller has verified the
+ * mode-specific neutral target/configuration under physical isolation. */
+static bool boot_start_operational(void){
+    if(boot_nmt==5U)return true;
+    if(boot_discovery||armed||boot_nmt!=0x7FU||boot_start_pending||
+       !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x260E,0,2,0U)||!eq(0x60FF,0,4,0U)||
+       !eq(0x607A,0,4,(uint32_t)reference)||!drain()||!fresh())
+        return fail("BOOT_START_GUARD");
+    hb_enabled=true;hb_due=clock_us();
+    if(!service())return false;
+    CanFrame f={0};int64_t done=0;
+    if(!canopen_nmt_build(CANOPEN_NMT_START,NODE,&f))return fail("BOOT_NMT_BUILD");
+    boot_start_pending=true;
+    if(!tx_frame(&f,&done))return false;
+    const int64_t end=clock_us()+2500000LL;
+    while(boot_start_pending&&clock_us()<end){
+        if(!drain()||!fresh()||!service())return false;
+        int64_t wake=clock_us()+10000LL;if(wake>end)wake=end;
+        if(boot_start_pending)(void)d2d_wait(wake);
+    }
+    if(boot_start_pending||boot_nmt!=5U||!drain()||!fresh()||
+       !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x260E,0,2,0U)||!eq(0x607A,0,4,(uint32_t)reference)||
+       !eq(0x6060,0,1,3U)||!eq(0x261C,0,2,0U)||
+       !eq(0x60FF,0,4,0U)||!stationary(reference,false))
+        return fail("BOOT_START_READBACK");
+    printf("MODE3_BOOT_START,verified_operational_disabled=1\n");
+    return true;
+}
 static bool entry(void){
     Sample s={0};
     int64_t until=clock_us()+3500000LL;
@@ -227,9 +263,8 @@ static bool entry(void){
     printf("MODE3_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
         (unsigned)boot_nmt,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
     const uint32_t current=profile.current_limit,pwm=init.pwm;
-    if(boot_nmt!=5U)return fail(boot_nmt==4U?"BOOT_WATCHDOG_LOCKOUT":"BOOT_PREOP_NOT_QUALIFIED");
-    boot_discovery=false;
-    const DriveInitClass entry_class=drive_init_classify(5U,&init,&profile,NODE);
+    if(boot_nmt==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
+    const DriveInitClass entry_class=drive_init_classify(boot_nmt,&init,&profile,NODE);
     printf("MODE3_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
     /* Retain the qualified Mode3 baseline before changing mode. */
     if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||cache!=0U||
@@ -237,6 +272,7 @@ static bool entry(void){
        (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)
         return fail("COLD_ENTRY_PROFILE");
+    boot_discovery=false;
     consumer_required=true;
     hb_period=1500000LL;
     reference=s.pos;reference_valid=true;
@@ -254,7 +290,7 @@ static bool entry(void){
        !eq(0x6040,0,2,0U)||!eq(0x60FF,0,4,0U)||!eq(0x261C,0,2,0U)||
        !eq(0x2613,0,2,0U)||!stationary(reference,false))
         return fail("MODE3_PREPARE");
-    return true;
+    return boot_start_operational();
 }
 static bool arm_confirm(void){
     arm_window=true;
@@ -264,7 +300,7 @@ static bool arm_confirm(void){
     int64_t end=clock_us()+30000000LL;
     unsigned count=0;int first=0;
     while(clock_us()<end){
-        if(!drain()||!fresh())return false;
+        if(!drain()||!fresh()||!service())return false;
         int c=getchar();
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
@@ -279,6 +315,7 @@ static bool arm_confirm(void){
     return fail("ARM_TIMEOUT");
 }
 static bool prepare_active(void){
+    if(boot_nmt!=5U||boot_start_pending)return fail("BOOT_NOT_OPERATIONAL");
     if(!eq(0x6040,0,2,0U)||!eq(0x6060,0,1,3U)||
        !eq(0x261C,0,2,0U)||!eq(0x2613,0,2,0U)||
        !eq(0x607A,0,4,(uint32_t)reference)||!eq(0x60FF,0,4,0U)||
