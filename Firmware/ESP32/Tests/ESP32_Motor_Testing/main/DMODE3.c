@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "test_console.h"
+#include "drive_init.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -193,7 +194,7 @@ static bool stationary(int32_t anchor,bool active){
     return fail("STATIONARY_TIMEOUT");
 }
 static bool entry(void){
-    uint32_t cw,producer,consumer,current,cache,pwm,velocity,mode,sync;
+    uint32_t cw,producer,consumer,current,cache,pwm,velocity,mode,sync,node,actual_current,voltage;
     Sample s={0};
     int64_t until=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<until){
@@ -201,16 +202,23 @@ static bool entry(void){
         if(d2d_pop(&r)){if(!observe(&r))return false;}
         else (void)d2d_wait(until);
     }
-    if(!fresh()||!eq(0x2615,0,2,NODE)||
+    if(!fresh()||!rd(0x2615,0,2,&node)||
        !rd(0x6060,0,1,&mode)||!rd(0x261C,0,2,&sync)||
        !rd(0x2613,0,2,&pwm)||!rd(0x6040,0,2,&cw)||
        !rd(0x607A,0,4,&cache)||!rd(0x60FF,0,4,&velocity)||!sample(&s)||
        !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
-       !rd(0x261D,0,2,&current)||!electrical())
+       !rd(0x261D,0,2,&current)||!rd(0x6078,0,2,&actual_current)||
+       !rd(0x6079,0,2,&voltage))
         return false;
-    if(mode!=1U||sync!=0U||velocity!=0U||cache!=0U||
-       (cw!=0U&&cw!=2U)||!disabled(s.sw)||!idle(s.vel)||
-       (pwm!=0U&&(cw!=2U||s.sw!=0x0414U))||
+    const DriveInitSnapshot init={.cw=cw,.sw=s.sw,.pwm=pwm,.alarm=s.alarm,
+        .mode=mode,.sync=sync,.cache=cache,.velocity_target=velocity,.position=(uint32_t)s.pos,
+        .velocity=s.vel,.current=actual_current};
+    const DriveInitProfile profile={.node=node,.producer=producer,.consumer=consumer,
+        .current_limit=current,.voltage=voltage};
+    const DriveInitClass entry_class=drive_init_classify(5U,&init,&profile,NODE);
+    printf("MODE3_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
+    /* Retain the qualified Mode3 baseline before changing mode. */
+    if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||cache!=0U||
        producer!=1000U||consumer!=0x007F03E8U||current!=7003U||
        (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)
@@ -237,7 +245,7 @@ static bool entry(void){
 static bool arm_confirm(void){
     arm_window=true;
     printf("MODE3_PREPARED,reference=%" PRId32 ",command_raw=30/50,accel=%u\n",reference,PROFILE_ACCEL);
-    printf("Arm only with independent verified physical travel and stopping reserve, full shaft/cable clearance, secured unloaded fixture, rated supply, known cold entry and independent cutoff. Enter r within 30 s; 0 cancels. Do not arm if any condition is unverified.\n");
+    printf("Arm only with independent verified physical travel and stopping reserve, full shaft/cable clearance, secured unloaded fixture, rated supply, qualified entry, independently qualified pending-target clearance after any preceding fault and independent cutoff. Enter r within 30 s; 0 cancels. Do not arm if any condition is unverified.\n");
     fflush(stdout);
     int64_t end=clock_us()+30000000LL;
     unsigned count=0;int first=0;
@@ -340,7 +348,7 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE3_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode3 candidate. Independently establish cold mode1 entry and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller and independent cutoff. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
+    printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller and independent cutoff. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     if(!test_confirm_run()){printf("DMODE3_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE3_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
