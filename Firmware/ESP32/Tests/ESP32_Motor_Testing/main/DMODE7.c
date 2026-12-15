@@ -50,6 +50,10 @@ static bool changing, pdo_pending, pdo_seen, active, demand_pending;
 static int64_t rpdo_done, reply_us, hb_last_tx, max_gap, max_release, max_cycle, max_reply, peak_error;
 static int32_t actual_pdo, min_pos, max_pos, last_cmd, staged_cmd;
 static uint32_t hold_errors;
+/* TX-complete callback software timestamps; not hardware bus timestamps. */
+static int64_t sync_last_us, sync_min_us=INT64_MAX, sync_max_us, sync_sum_us, sync_max_dev_us;
+static unsigned sync_intervals;
+static int64_t sync_first_us[16];
 /* Initial-hold samples retained in RAM, printed after streaming stops. */
 static struct {int32_t target,actual; int64_t us;} hold_trace[HOLD_CYCLES];
 static unsigned hold_trace_n;
@@ -396,6 +400,16 @@ static bool sync_once(int32_t target,int64_t end){
         return fail("SYNC_GUARD");
     avatar_m_build_sync(&f);
     if(!send_deadline(&f,end,&done))return false;
+    if(sync_count<16U)sync_first_us[sync_count]=done;
+    if(sync_count){
+        int64_t dt=done-sync_last_us, dev=dt-CYCLE_US;
+        if(dev<0)dev=-dev;
+        if(dt<sync_min_us)sync_min_us=dt;
+        if(dt>sync_max_us)sync_max_us=dt;
+        if(dev>sync_max_dev_us)sync_max_dev_us=dev;
+        sync_sum_us+=dt;++sync_intervals;
+    }
+    sync_last_us=done;
     ++sync_count;demand_pending=false;pdo_seen=false;last_cmd=target;return true;
 }
 static bool neutral_stream_entry(void){
@@ -516,6 +530,10 @@ void app_main(void){
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
     printf("MODE7_TIMING,cycles=%" PRIu32 ",expected=%u,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64 ",tpdo_max_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
         cycles,RUN_CYCLES,max_release,max_cycle,max_reply,max_gap);
+    printf("MODE7_SYNC_TIMING,intervals=%u,min_us=%" PRId64 ",mean_us=%" PRId64 ",max_us=%" PRId64 ",max_abs_dev_us=%" PRId64 ",source=TX_CALLBACK\n",
+        sync_intervals,sync_intervals?sync_min_us:0,sync_intervals?sync_sum_us/(int64_t)sync_intervals:0,sync_max_us,sync_max_dev_us);
+    for(unsigned i=0;i<sync_count&&i<16U;++i)
+        printf("MODE7_SYNC_SAMPLE,k=%u,t_us=%" PRId64 "\n",i,sync_first_us[i]);
     for(unsigned i=0;i<hold_trace_n;++i){
         if(i<16U||i+1U==hold_trace_n||i%25U==0U)
             printf("MODE7_HOLD_SAMPLE,k=%u,t_us=%" PRId64 ",target=%" PRId32 ",actual=%" PRId32 "\n",i,hold_trace[i].us,hold_trace[i].target,hold_trace[i].actual);
