@@ -197,10 +197,10 @@ static bool write_once(uint16_t idx,uint16_t value){
  return fail("WRITE_TIMEOUT");
 }
 static bool baseline(DriveInitSnapshot *s,DriveInitProfile *p){
- return drive_init_read_entry(exact_read,s,p)&&
+ return (drive_init_read_entry(exact_read,s,p)&&
  nmt==5U&&drive_init_classify(nmt,s,p,NODE)!=DRIVE_INIT_BLOCKED&&
  s->mode==1U&&s->sync==0U&&s->cache==0U&&s->velocity_target==0U&&
- p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U
+ p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U)
  ||fail("COLD_PROFILE");
 }
 static bool stable_disabled(int32_t anchor){
