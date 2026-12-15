@@ -71,6 +71,10 @@ Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do 
 
 15 Dec 2026 J1/node1 standalone D04J: HB7F and zero TPDOs before/after; precondition 6060=1, CW0002/SW0414/alarm0, 1017=1000ms, RPDO4 type FF. One 6060:00 u8=7 write (601#2F60600007000000) acknowledged (581#6060600000000000), subsequent matching mode7 readbacks before and after 6061 probe. 6061 TIMEOUT_250MS without explicit abort. Other baseline fields unchanged; 23/23 TX, TEC/REC/bus errors/RX drops/callback drops=0. D04J REQUESTED_MODE_READBACK PASS; ACTUAL_MODE_READBACK UNVERIFIED. Left PRE-OP, requested mode7; no NMT Start, enable, target, SYNC, save or automatic restore. Operator transcript; firmware HEAD and independent physical inhibition evidence not included. No actual-mode or motion authorization inferred.
 
+### 15 Dec follow-up: startup profile readback
+
+15 Dec 2026 J1/node1 standalone adapted D04K operator transcript: PRE-OP mode7/CW0002/SW0414/alarm0, initial consumer127/1000ms, producer1000ms, typeFF. Three volatile writes ACK and verified: 1016:01=007F07D0, 1017=100, 1403:02=1. All 11 profile fields match, RPDO4 501 mapping607A0020, TPDO4 481 typeFF mapping60640020/60410010. 261C:00 u16=0 before and after profile writes (also previously 0 before mode7 request). 35 HB7F spaced 100000us, no TPDO. 57/57 TX, zero TEC/REC/bus errors/RX drops/callback drops. D04K CONFIGURATION_READBACK PASS. Left PRE-OP with requested mode7, no heartbeat restoration, NMT Start, enable, targets, SYNC, save. Functional synchronization and active-mode proof remain open; no physical torque/stop qualification inferred. Exact HEAD not printed; output identifies adapted J1 path. No repeat nominal configuration required.
+
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.
