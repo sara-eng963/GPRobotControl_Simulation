@@ -20,6 +20,7 @@ static int64_t deadline,last_hb,hb_limit=1500000LL;
 static uint8_t state;
 static unsigned hb,reads,requests,positions,disable_writes,address_writes,save_writes;
 static unsigned phase;
+static bool save_only_verified;
 static int32_t pos_min=INT32_MAX,pos_max=INT32_MIN;
 static int64_t now(void){return esp_timer_get_time();}
 static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
@@ -46,6 +47,7 @@ static bool observe(const D2dRx *r){
     }
     if((f->id==(0x280U+NODE)&&f->dlc==6U)||(f->id==(0x380U+NODE)&&(f->dlc==6U||f->dlc==8U))||
        (f->id==(0x480U+NODE)&&f->dlc==6U))return true;
+    printf("DADDR_UNEXPECTED_RX,id=%03" PRIX32 ",dlc=%u\n",(uint32_t)f->id,(unsigned)f->dlc);
     return fail("UNEXPECTED_RX");
 }
 static bool drain(void){
@@ -58,11 +60,12 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
     CanFrame f={0};int64_t sent=0;
     if(!drain()||!fresh())return false;
     if(write){
-        if(TEST_JOINT!=3U||NODE!=1U||state!=5U||sub!=0U||width!=2U)
+        if(TEST_JOINT!=3U||state!=5U||sub!=0U||width!=2U)
             return fail("WRITE_GUARD");
-        if(phase==1U&&idx==0x6040U&&*value==0U&&!disable_writes)++disable_writes;
-        else if(phase==2U&&idx==0x2615U&&*value==3U&&!address_writes)++address_writes;
-        else if(phase==3U&&idx==0x2614U&&*value==1U&&address_writes==1U&&!save_writes)++save_writes;
+        if(NODE==1U&&phase==1U&&idx==0x6040U&&*value==0U&&!disable_writes)++disable_writes;
+        else if(NODE==1U&&phase==2U&&idx==0x2615U&&*value==3U&&!address_writes)++address_writes;
+        else if(phase==3U&&idx==0x2614U&&*value==1U&&!save_writes&&
+                ((NODE==1U&&address_writes==1U)||(NODE==3U&&save_only_verified&&!address_writes&&!disable_writes)))++save_writes;
         else return fail("WRITE_ALLOWLIST");
         if(!canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)*value,&f))return fail("BUILD");
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("BUILD");
@@ -157,6 +160,33 @@ static bool stable_disabled(int32_t anchor,uint32_t address){
     }
     return true;
 }
+static bool save_parameters(void){
+    uint32_t flag=0;
+    phase=3U;uint32_t one=1U;
+    if(!exchange(0x2614,0,2,true,&one))return false;
+    phase=0U;
+    const int64_t end=now()+5000000LL;
+    do{
+        if(!rd(0x2614,0,2,&flag))return false;
+        printf("DADDR_SAVE_FLAG,%" PRIu32 "\n",flag);
+        if(flag==2U)return true;
+        if(flag!=0U&&flag!=1U)return fail("SAVE_FLAG");
+        vTaskDelay(pdMS_TO_TICKS(100)+1U);
+    }while(now()<end);
+    return fail("SAVE_TIMEOUT");
+}
+
+static bool save_only(void){
+    Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
+    if(NODE!=3U||!baseline(&s,&p))return fail("SAVE_ONLY_BASELINE");
+    if(state!=5U||!drive_init_disabled(state,&s)||
+       !stable_disabled(signed32(s.position),3U)||!rd(0x2614,0,2,&flag))
+        return fail("SAVE_ONLY_DISABLED");
+    printf("DADDR_SAVE_PRECHECK,node=3,cw=0000,pwm=0000,flag=%" PRIu32 ",address_writes=0\n",flag);
+    if(flag!=0U&&flag!=2U)return fail("SAVE_FLAG_OR_NMT");
+    save_only_verified=true;
+    return save_parameters();
+}
 static bool configure(void){
     Snapshot s={0};DriveInitProfile p={0};uint32_t flag=0;
     if(!baseline(&s,&p)||!rd(0x2614,0,2,&flag))return false;
@@ -171,24 +201,14 @@ static bool configure(void){
     if(!exchange(0x2615,0,2,true,&address))return false;
     if(!stable_disabled(anchor,3U))return false;
     printf("DADDR_ADDRESS_READBACK,old_bus=1,stored_candidate=3\n");
-    phase=3U;uint32_t one=1U;
-    if(!exchange(0x2614,0,2,true,&one))return false;
-    phase=0U;
-    const int64_t end=now()+5000000LL;
-    do{
-        if(!rd(0x2614,0,2,&flag))return false;
-        printf("DADDR_SAVE_FLAG,%" PRIu32 "\n",flag);
-        if(flag==2U)return true;
-        if(flag!=0U&&flag!=1U)return fail("SAVE_FLAG");
-        vTaskDelay(pdMS_TO_TICKS(100)+1U);
-    }while(now()<end);
-    return fail("SAVE_TIMEOUT");
+    return save_parameters();
 }
+
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 persistent address change. ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
+    printf("DADDR_READY,joint=%u,node=%u; a = read-only baseline verification; r = one J3 node1 to node3 persistent address change; s = node3 save-only continuation after verified unsaved address change (no address rewrite). ONLY J3 connected; independently verified continuous physical torque inhibition, known clean cold history, rated supply, sole controller and reviewed saved configuration. No enable, targets, SYNC, PDO, NMT, heartbeat or automatic restart. 0 cancels.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     int command=read_choice();
-    if(TEST_JOINT!=3U||(command!='a'&&command!='r')||(command=='r'&&NODE!=1U)||
+    if(TEST_JOINT!=3U||(command!='a'&&command!='r'&&command!='s')||(command=='r'&&NODE!=1U)||(command=='s'&&NODE!=3U)||
        (NODE!=1U&&NODE!=3U)){puts("DADDR_END,CANCELLED");return;}
     if(!d2d_bus_init()){puts("DADDR_END,BUS_INIT_FAIL");return;}
     deadline=now()+20000000LL;
@@ -198,13 +218,14 @@ void app_main(void){
     ok=ok&&fresh();
     if(ok){
         if(command=='r')ok=configure();
+        else if(command=='s')ok=save_only();
         else{Snapshot s={0};DriveInitProfile p={0};ok=baseline(&s,&p);}
     }
     D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
     ok=ok&&info&&quiet&&b.state==0&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&d2d_no_error_events();
     d2d_print_errors();d2d_print_arbitration();
     printf("DADDR_END,%s,node=%u,requests=%u,reads=%u,disable_attempts=%u,address_attempts=%u,save_attempts=%u,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
-        ok?(command=='r'?"SAVE_CONFIRMED_RESTART_REQUIRED":"BASELINE_VERIFIED"):"INCOMPLETE",
+        ok?(command=='a'?"BASELINE_VERIFIED":"SAVE_CONFIRMED_RESTART_REQUIRED"):"INCOMPLETE",
         (unsigned)NODE,requests,reads,disable_writes,address_writes,save_writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
     puts("Maintain independent isolation. On failure do not retry writes blindly; inspect actual address/save state. New address requires manual motor power cycle after confirmed save; no movement authorized.");
 }
