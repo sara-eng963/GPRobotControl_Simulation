@@ -256,6 +256,10 @@ not active mode, physical stop or enable semantics.
 
 Added [AVATAR_CAN_FSM.md](AVATAR_CAN_FSM.md) as an evidence-driven model of independent NMT, drive-register and configuration dimensions. Existing audit and joint evidence remain authoritative. CAN-02 open, no production or test behavior changes.
 
+## Shared AVATAR FSM scope (15 Dec 2026)
+
+Confirmed single behavioral FSM for J1–J3, with transition IDs independent of joint, per-model/node parameters, and per-joint evidence coverage. J3 remains unqualified. J2 historic evidence is to be reconciled before retesting. Current J1 C07 mode7 disable-only result remains STOPPED before write; test source and authorization guards unchanged in this documentation-only increment.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

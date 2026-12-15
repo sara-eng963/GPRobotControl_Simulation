@@ -1,6 +1,16 @@
 # AVATAR M CANopen — observed finite-state model
 
-**Status: PARTIAL / CAN-02 open.** Evidence-driven behavioral model, not a motion authorization or a complete CiA 402 implementation. Scope J1 and J2; J3 unqualified. J4–J6 outside this campaign. Model the actuator as concurrent NMT, logical drive, and configuration/cache dimensions; physical inhibition and controller authorization are independent constraints.
+**Status: PARTIAL / CAN-02 open.** Evidence-driven behavioral model, not a motion authorization or a complete CiA 402 implementation. One shared vendor behavioral model for J1–J3. J1 and J2 provide current physical evidence; J3 is unqualified. J4–J6 outside this campaign. Model the actuator as concurrent NMT, logical drive, and configuration/cache dimensions; physical inhibition and controller authorization are independent constraints.
+
+## Scope and parameterization
+
+| Joint | Operator-reported exact model | Node | Qualification |
+|---|---|---|---|
+| J1 | M8010BE17B100L | 1 verified | Partial |
+| J2 | M8025BE25B100L | 2 verified | Partial |
+| J3 | M8010BE17B100L | Not yet verified | No accepted physical evidence |
+
+Use one set of state/transition IDs and parameterize addresses by node, with model-specific electrical/mechanical limits and per-unit calibration from the joint profiles. Identical model labels are not a substitute for verification on each physical unit. A shared edge denotes a candidate vendor behavior, not proof for every joint. Preserve mode-, NMT-, firmware- and state-dependent differences as guarded branches of the common model rather than creating separate joint FSMs. Firmware identity, physical safeguards and motion permission are independent evidence.
 
 ## 1. NMT and vendor watchdog
 
@@ -12,12 +22,11 @@ stateDiagram-v2
     state "Operational / HB 05" as OP
     state "Pre-operational / HB 7F" as PRE
     state "Watchdog alarm / HB 04" as WD
-    OFF --> OP: J2 cold-start observation
-    OP --> PRE: J1 D04I addressed PRE-OP
-    PRE --> WD: J1 D04L application silence
-    WD --> PRE: J1 D04N heartbeat returns
-    PRE --> WD: J1 D04N silence again
-    WD --> OP: J2 D08-B observed recovery in its mode-7 context
+    OFF --> OP: N01 cold-start observation
+    OP --> PRE: N02 addressed PRE-OP
+    PRE --> WD: N03 N05 application silence
+    WD --> PRE: N04 heartbeat returns in PRE-OP context
+    WD --> OP: N06 alternate recovery context
 ```
 
 | ID | Observed transition / event | Evidence | Status |
@@ -45,12 +54,12 @@ stateDiagram-v2
     state "CW 000F / SW 0437" as E
     state "CW 0002 / SW 0434" as F
     state "CW 0000 / SW 0434" as G
-    A --> B: J2 observed 0000
-    B --> C: J2 observed 0006
-    C --> D: J2 observed 0007
-    D --> E: J2 observed 000F
-    E --> F: J2 observed 0002
-    F --> G: J2 observed 0000
+    A --> B: C01 observed CW 0000
+    B --> C: C02 observed CW 0006
+    C --> D: C03 observed CW 0007
+    D --> E: C04 observed CW 000F
+    E --> F: C05 observed CW 0002
+    F --> G: C06 observed CW 0000
 ```
 
 J2 audit records six ACK/readback pairs and final watchdog04/0020, not physical stop/enable qualification. J1 D05-b stopped before a controlword write because signed velocity raw FFFF differed from exact zero. Follow-up D04M verified its terminal HB04/0020, CW0002/SW0414, requested mode7. J1 disable transition remains OPEN; do not relax the guard without review. Identical CW/SW can coexist with healthy PRE-OP and watchdog alarm.
@@ -62,9 +71,9 @@ stateDiagram-v2
     state "Cold-like configuration / requested mode 1" as BASE
     state "Requested mode 7 / default PDO timing" as M7
     state "Commissioned profile / requested mode 7" as CFG
-    BASE --> M7: J1 D04J write ACK and readback
-    M7 --> CFG: J1 D04K three verified writes
-    CFG --> CFG: J1 D04N watchdog cycle retained checked fields
+    BASE --> M7: P01 requested mode change
+    M7 --> CFG: P02 startup profile configuration
+    CFG --> CFG: P03 retention over watchdog cycle
 ```
 
 | Register | Initial J1 | After D04K / D04N | Interpretation |
@@ -86,7 +95,31 @@ stateDiagram-v2
 
 J2 AS/AT/AF show register-level SYNC/cache behavior including 261C=1 after SYNC activity and 5000 changed-cache cycles at 2ms; they do not establish mechanical tracking or J1 equivalence. Determine vendor-supported 261C initialization/retention semantics and actual-mode evidence before production release.
 
-## 4. Model maintenance and closure
+## 4. Shared transition coverage
+
+This matrix is an index of evidence already reconciled into this model, not a new test plan or the authoritative qualification log. "Review" means existing audit evidence needs reconciliation before deciding whether another test is needed. "Not run" never means unsupported. Do not count a J2 result as a J1/J3 pass.
+
+| ID | Behavior / context | J1 | J2 | J3 |
+|---|---|---|---|---|
+| N01 | Cold-start / retained defaults | Cold-like baseline observed; power-cycle evidence not isolated here | Observed | Not run |
+| N02 | Operational to PRE-OP | Verified D04I | Review | Not run |
+| N03/N05 | Watchdog transition and recurrence from PRE-OP | Verified D04L/M/N | Review exact context | Not run |
+| N04 | Watchdog recovery to PRE-OP | Verified D04N | Review exact context | Not run |
+| N06 | Alternate watchdog recovery to Operational | Not run in this context | Observed D08-B | Not run |
+| N07 | NMT reset and retention | Open | Review | Not run |
+| N08 | Watchdog with ongoing application traffic | Open | Partial D08-G/GP | Not run |
+| N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
+| C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
+| C07 | CW0000 response from mode7 CW0002/SW0414 | Stopped before write in D05-b | Review exact context | Not run |
+| P01 | Requested mode1 to mode7 | Verified D04J | Observed historical mode changes | Not run |
+| P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
+| P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
+| P04 | Actual-mode verification | Open, 6061 timeout | Open, 6061 timeout | Not run |
+| P05 | SYNC/cache behavior, 261C semantics | Open | Partial AS/AT/AF | Not run |
+
+All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
+
+## 5. Model maintenance and closure
 
 Use a transition identity and exact source/target predicate, event, guard, register write/readback, model/node, test ID, evidence commit and verdict for each new observation. Distinguish VERIFIED register behavior, OBSERVED limited evidence, OPEN, BLOCKED, and FAIL/STOPPED. Update an existing edge when evidence accumulates; never mark a planned edge verified. Keep the raw captures and per-joint qualification documents authoritative. No automatic controller rearm on drive recovery; no claim of safety-rated stop from CAN status.
 
