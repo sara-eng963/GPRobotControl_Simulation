@@ -361,6 +361,45 @@ static bool j1_stationary_window(uint32_t alarm){
     return baseline(alarm)&&prep_read_eq(0x6081,0,4,0U)&&
         prep_read_eq(0x60FF,0,4,0U);
 }
+/* Read-only C07 supporting evidence. Collect raw feedback in the
+ * existing watchdog alarm without trying to qualify a stationary bound.
+ * No heartbeat restoration, SDO download, NMT, PDO or SYNC. */
+static void j1_stationary_observe(void){
+    uint32_t speed=0,pos=0;
+    int64_t first=0,last=0,lo=0,hi=0;
+    unsigned count=0,near_zero=0;
+    bool ok=false;
+    printf("D05-n: J1/node1 existing 04/0020 read-only feedback characterization. Maintain independent physical inhibition, rated supply, secured fixture and sole controller. No recovery or writes.\n");
+    if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_OBSERVE_BLOCKED\n");return;}
+    can_twai_init(&prep_bus);
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(0x04U)||
+       !prep_read_eq(0x260E,0,2,0x20U)||!prep_unchanged()||
+       !prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x60FF,0,4,0U)||
+       prep_last_drive)goto done;
+    for(unsigned i=0;i<60U;++i){
+        if(i&&!wait_until(esp_timer_get_time()+50000))goto done;
+        if(prep_last_drive||
+           !prep_read_object(0x606C,0,2,&speed)||prep_last_drive||
+           !prep_read_object(0x6064,0,4,&pos)||prep_last_drive)goto done;
+        int64_t p=(pos&0x80000000U)?(int64_t)pos-4294967296LL:(int64_t)pos;
+        int32_t v=(speed&0x8000U)?(int32_t)speed-65536:(int32_t)speed;
+        if(!count)first=lo=hi=p;
+        last=p;
+        if(p<lo)lo=p;
+        if(p>hi)hi=p;
+        if(v>=-1&&v<=1)++near_zero;
+        ++count;
+        printf("J1_OBSERVE_SAMPLE,%u,t_us=%" PRId64 ",position=%" PRId64 ",velocity_raw=%" PRId32 "\n",count,esp_timer_get_time(),p,v);
+    }
+    ok=prep_read_eq(0x260E,0,2,0x20U)&&prep_unchanged()&&
+        prep_read_eq(0x6081,0,4,0U)&&prep_read_eq(0x60FF,0,4,0U)&&
+        !prep_last_drive&&prep_observe_state(0x04U)&&!prep_last_drive;
+done:
+    can_twai_print_status();
+    printf("D05_J1_OBSERVE_END,%s,samples=%u,near_zero=%u,min=%" PRId64 ",max=%" PRId64 ",span=%" PRId64 ",first=%" PRId64 ",last=%" PRId64 ",delta=%" PRId64 ",reason=%s\n",ok?"COMPLETE_READ_ONLY":"STOPPED",count,near_zero,lo,hi,hi-lo,first,last,last-first,prep_failure?prep_failure:"NONE");
+    printf("No heartbeat restoration or writes. Feedback variation is observational only; no motion authorization.\n");
+}
+
 static bool setup_j1_disable_entry(void){
     uint32_t voltage=0;
     if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
@@ -971,7 +1010,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -1034,12 +1073,14 @@ void app_main(void){
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
     printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec; v = independently inhibited zero-demand RPDO3 probe (J2 only).\n");
     printf("b = J1/node1 mode7 inhibited disable-only characterization from 04/0020. No enable or target writes.\n");
+    printf("n = J1/node1 04/0020 read-only feedback characterization (60 pairs; no recovery or writes).\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     run_selected(choose_test());
 }
 static void run_selected(int choice){
     if(!choice)return;
+    if(choice=='n'){j1_stationary_observe();return;}
     if(choice=='x'){codec_probe();return;}
     if(choice=='y'){all_node_codec_probe();return;}
     if(choice=='w'){sdo_codec_probe();return;}

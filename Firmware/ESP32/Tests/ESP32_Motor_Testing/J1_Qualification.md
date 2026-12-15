@@ -97,6 +97,10 @@ Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do 
 
 Shared behavioral FSM: [AVATAR_CAN_FSM.md](AVATAR_CAN_FSM.md).
 
+### 15 Dec follow-up: C07 encoder-variation guard
+
+15 Dec 2026 J1 revised D05-b C07: STOPPED before controller heartbeat restoration or controlword write, 19/19 TX, all CAN/error/drop counters zero. Existing HB04/0020, CW0002/SW0414, requested mode7, consumer127/2000ms, producer100ms, RPDO4 type1, 6081=0, 60FF=0 confirmed. Voltage raw 2C08. First three velocity/position pairs +1/001B773C, +1/001B773B, 0/001B773E; signed positions 1799996,1799995,1799998; span3 exceeds provisional diagnostic bound2. This is a guard stop, not a failed disable transition. No heartbeat restoration attempted, no writes. No inference of motion or physical stop. Do not repeatedly widen the guard. Add standalone D05-n read-only 60 paired feedback samples, nominal 50ms spacing plus SDO processing, exact initial/final alarm/profile checks and no recovery; characterize actual variability before deciding a defensible diagnostic criterion. Existing b limits unchanged. New selector uncompiled/unrun.
+
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.

@@ -264,6 +264,10 @@ Confirmed single behavioral FSM for J1–J3, with transition IDs independent of 
 
 D05-b now checks five signed velocity/position pairs in each of three windows plus the control response, total span <=2 raw counts, velocity raw restricted to 0/1/FFFF. Prior J1 D06-c stationary span1; previous D05-b stopped on FFFF. Diagnostic bounds only, not calibrated physical limits. Maintain exact alarm/mode/CW/SW, zero velocity demand and zero profile speed guards, add rated-voltage and RPDO4 type readbacks. Continuous independent physical inhibition mandatory, no target/mode/NMT/SYNC/enable writes. Existing J2 paths unchanged. C07 remains pending hardware evidence; source changes not compiled or run by reviewer.
 
+## CAN-02 J1 C07 observation (15 Dec 2026)
+
+15 Dec 2026 J1 revised D05-b C07: STOPPED before controller heartbeat restoration or controlword write, 19/19 TX, all CAN/error/drop counters zero. Existing HB04/0020, CW0002/SW0414, requested mode7, consumer127/2000ms, producer100ms, RPDO4 type1, 6081=0, 60FF=0 confirmed. Voltage raw 2C08. First three velocity/position pairs +1/001B773C, +1/001B773B, 0/001B773E; signed positions 1799996,1799995,1799998; span3 exceeds provisional diagnostic bound2. This is a guard stop, not a failed disable transition. No heartbeat restoration attempted, no writes. No inference of motion or physical stop. Do not repeatedly widen the guard. Add standalone D05-n read-only 60 paired feedback samples, nominal 50ms spacing plus SDO processing, exact initial/final alarm/profile checks and no recovery; characterize actual variability before deciding a defensible diagnostic criterion. Existing b limits unchanged. New selector uncompiled/unrun.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
