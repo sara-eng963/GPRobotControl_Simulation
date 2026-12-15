@@ -111,7 +111,7 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
 | C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
 | C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | OPEN: STOPPED before write; D05-n span4, 59/60 near-zero | Review exact context | Not run |
-| C08 | CW0000 response while watchdog alarm04/0020 remains active | Pending D05-q; no heartbeat restoration | Review | Not run |
+| C08 | CW0000 response while watchdog alarm04/0020 remains active | STOPPED before write, diagnostic SDO classifier defect corrected; rerun pending | Review | Not run |
 | P01 | Requested mode1 to mode7 | Verified D04J | Observed historical mode changes | Not run |
 | P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |

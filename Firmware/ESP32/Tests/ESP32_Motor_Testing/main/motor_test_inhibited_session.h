@@ -124,7 +124,13 @@ static bool prep_exchange(const CanFrame *tx,uint16_t idx,uint8_t sub,uint8_t wi
         CanBackendResult r=can_backend_receive(&prep_bus,&rx);
         if(r==CAN_BACKEND_WOULD_BLOCK){if(!prep_service())return false;vTaskDelay(1);continue;}
         if(r!=CAN_BACKEND_OK)return prep_fail("RX_BACKEND_ERROR");
-        if(prep_forbidden_frame(&rx)){prep_trace("UNEXPECTED_STATE",&rx);return prep_fail("UNEXPECTED_STATE");}
+        /* In alarm-only mode, a solicited SDO response must reach the
+         * transaction matcher below, not the heartbeat-only classifier.
+         * Unsolicited SDOs are still rejected by prep_drain/observe_state.
+         * Wrong node/index/subindex/type/width/deadline still fail below. */
+        if(!(prep_require_alarm&&prep_is_sdo(&rx))&&prep_forbidden_frame(&rx)){
+            prep_trace("UNEXPECTED_STATE",&rx);return prep_fail("UNEXPECTED_STATE");
+        }
         if(!prep_is_sdo(&rx))continue;
         prep_trace("RX_OBSERVED",&rx);
         if(esp_timer_get_time()>=end||rx.id!=canopen_sdo_tx_id(NODE)||!canopen_sdo_parse_response(NODE,&rx,&p)||p.index!=idx||p.subindex!=sub)return prep_fail("SDO_RESPONSE_MISMATCH");
