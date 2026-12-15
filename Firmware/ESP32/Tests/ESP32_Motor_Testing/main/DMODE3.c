@@ -1,0 +1,370 @@
+/* DMODE3: candidate attended J1-only SDO velocity functional trial.
+ * AVATAR manual v1.6 p18; target units inconsistent in the printed
+ * example, so signed command/feedback correspondence is a hypothesis.
+ * No NMT, RPDO, SYNC, reset, save, retries or automatic rearm.
+ * Physical clearance and independently verified stop reserve are
+ * required; software count limits are not safety-rated protection. */
+#include "d2d_timed.h"
+#include "canopen_sdo.h"
+#include "canopen_heartbeat.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "test_console.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <string.h>
+
+#define NODE 1U
+#define TOLERANCE INT64_C(32)
+#define TRAVEL_COUNTS INT64_C(131072)
+#define RUN_LIMIT INT64_C(98304)
+#define SPEED_LIMIT_RAW 600
+#define PROFILE_RPM 0U
+#define PROFILE_ACCEL 100U
+#define CURRENT_CANDIDATE 3503U
+static const char *why="NONE";
+static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
+static bool hb_enabled, consumer_required, armed, cleanup;
+static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
+static uint32_t tx, hb_tx, moves, zero_stops;
+static int32_t reference;
+static int64_t clock_us(void){return esp_timer_get_time();}
+static bool fail(const char *s){
+    if(!strcmp(why,"NONE")){
+        why=s;
+        printf("MODE3_ABORT,reason=%s,armed=%u; %s\n",why,(unsigned)armed,
+               (armed||arm_window)?"USE INDEPENDENT CUTOFF NOW":"Maintain independent inhibition");
+        fflush(stdout);
+    }
+    hb_enabled=false;
+    return false;
+}
+static bool clean(void){
+    D2dBusInfo b={0};
+    return (clock_us()<deadline && d2d_transport_ok() && d2d_no_error_events() &&
+            d2d_info(&b) && b.state==0 && !b.tec && !b.rec && !b.errors && !b.drops)
+        || fail("BUS_OR_DEADLINE");
+}
+static bool fresh(void){
+    return (hb_last && clock_us()-hb_last<=hb_period)||fail("HEARTBEAT_STALE");
+}
+static bool observe(const D2dRx *r){
+    const CanFrame *f=&r->frame;
+    if(f->id==0x701U){
+        if(f->dlc!=1U||f->data[0]!=5U)return fail("HEARTBEAT_NOT_OPERATIONAL");
+        hb_last=r->us;return true;
+    }
+    if((f->id==0x181U||f->id==0x281U||f->id==0x481U)&&f->dlc==6U)return true;
+    if(f->id==0x381U&&f->dlc==8U)return true;
+    return fail("UNEXPECTED_OR_ORPHAN_RX");
+}
+static bool drain(void){
+    D2dRx r;
+    for(unsigned i=0;i<128U;i++){
+        if(!d2d_pop(&r))return clean();
+        if(!observe(&r))return false;
+    }
+    return fail("RX_BACKLOG");
+}
+static bool tx_frame(const CanFrame *f,int64_t *done){
+    if((!cleanup&&strcmp(why,"NONE"))||!clean()||!fresh())return false;
+    ++tx;
+    return (d2d_send(f,clock_us()+50000LL,done)&&clean())||fail("TX");
+}
+static bool service(void){
+    if(!hb_enabled||!consumer_required||clock_us()<hb_due)return true;
+    CanFrame f={0};int64_t done=0;
+    if(!canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+       !tx_frame(&f,&done))return fail("CONTROLLER_HEARTBEAT");
+    ++hb_tx;hb_due=done+100000LL;return true;
+}
+static bool exchange(CanFrame *f,uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *out){
+    if(!drain()||!fresh()||!service())return false;
+    sdo_ambiguous=true;
+    int64_t done=0;if(!tx_frame(f,&done))return false;
+    const int64_t end=clock_us()+50000LL;
+    while(clock_us()<end){
+        D2dRx r;CanopenSdoResponse v={0};
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id!=0x581U){if(!observe(&r))return false;continue;}
+        if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
+           v.index!=idx||v.subindex!=sub)return fail("SDO_CORRELATION");
+        if(write ? v.type!=CANOPEN_SDO_RESPONSE_WRITE_OK :
+           (v.type!=CANOPEN_SDO_RESPONSE_READ||v.data_size!=width))
+            return fail("SDO_REPLY");
+        sdo_ambiguous=false;
+        if(!write)*out=v.value;
+        return drain()&&fresh()&&service();
+    }
+    printf("MODE3_TIMEOUT,index=%04X,sub=%u\n",(unsigned)idx,(unsigned)sub);
+    return fail("SDO_TIMEOUT");
+}
+static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *out){
+    CanFrame f={0};
+    return canopen_sdo_build_read(NODE,idx,sub,&f)&&exchange(&f,idx,sub,width,false,out);
+}
+static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
+    uint32_t v=0;
+    if(!rd(idx,sub,width,&v))return false;
+    if(v!=expected){
+        printf("MODE3_MISMATCH,index=%04X,expected=%08" PRIX32 ",actual=%08" PRIX32 "\n",(unsigned)idx,expected,v);
+        return fail("READBACK");
+    }
+    return true;
+}
+static bool wr(uint16_t idx,uint8_t width,uint32_t v){
+    CanFrame f={0};
+    /* Small explicit write allowlist, no generic console downloads. On
+     * a fault, only one explicit zero-controlword attempt is available. */
+    const bool speed_value=v==0U||v==30U||v==50U||v==(uint32_t)-30;
+    const bool allowed=(idx==0x6040U&&width==2U&&
+        (v==0U||(!cleanup&&armed&&v==15U)))||
+        (!cleanup&&((idx==0x261DU&&width==2U&&v==CURRENT_CANDIDATE&&!armed)||
+        (idx==0x6081U&&width==4U&&v==PROFILE_RPM&&!armed)||
+        (idx==0x6083U&&width==4U&&v==PROFILE_ACCEL&&!armed)||
+        (idx==0x6060U&&width==1U&&v==3U&&!armed)||
+        (idx==0x607AU&&width==4U&&reference_valid&&!armed&&v==(uint32_t)reference)||
+        (idx==0x60FFU&&width==4U&&speed_value&&(v==0U||armed))));
+    if(!allowed)return fail("WRITE_GUARD");
+    if(idx==0x6040U&&armed&&v==0U){
+        if(final_disable_started)return fail("DISABLE_ALREADY_ATTEMPTED");
+        final_disable_started=true;
+    }
+    bool built=width==1U?canopen_sdo_build_write_u8(NODE,idx,0,(uint8_t)v,&f):
+        width==2U?canopen_sdo_build_write_u16(NODE,idx,0,(uint16_t)v,&f):
+        width==4U?canopen_sdo_build_write_u32(NODE,idx,0,v,&f):false;
+    return built&&exchange(&f,idx,0,width,true,NULL);
+}
+static int32_t signed_pos(uint32_t raw){int32_t p;memcpy(&p,&raw,sizeof p);return p;}
+static int64_t dist(int32_t a,int32_t b){int64_t d=(int64_t)a-b;return d<0?-d:d;}
+typedef struct{int32_t pos;uint32_t sw,vel,alarm;} Sample;
+static bool sample(Sample *s){
+    uint32_t raw;
+    if(!rd(0x6064,0,4,&raw)||!rd(0x6041,0,2,&s->sw)||
+       !rd(0x606C,0,2,&s->vel)||!rd(0x260E,0,2,&s->alarm))return false;
+    s->pos=signed_pos(raw);
+    if(s->alarm)return fail("DRIVE_ALARM");
+    return true;
+}
+static bool idle(uint32_t v){return v==0U||v==1U||v==0xFFFFU;}
+static bool disabled(uint32_t sw){return sw==0x0414U||sw==0x0434U;}
+static bool enabled(uint32_t sw){return sw==0x0037U||sw==0x0437U;}
+static bool serial_stop(void){
+    if(!armed||cleanup)return true;
+    int c=getchar();
+    if(c==EOF){clearerr(stdin);return true;}
+    return c!='0'||fail("OPERATOR_STOP");
+}
+static bool pause_until(int64_t t){
+    while(clock_us()<t){
+        if(!serial_stop()||!drain()||!fresh()||!service())return false;
+        int64_t wake=t;
+        if(hb_enabled&&consumer_required&&hb_due<wake)wake=hb_due;
+        if(clock_us()<wake)(void)d2d_wait(wake);
+    }
+    return true;
+}
+
+static int32_t speed_signed(uint32_t raw){
+    return raw&0x8000U?(int32_t)(raw&0xFFFFU)-65536:(int32_t)(raw&0xFFFFU);
+}
+static bool electrical(void){
+    uint32_t current,voltage;
+    return (rd(0x6078,0,2,&current)&&rd(0x6079,0,2,&voltage)&&
+        current<=3503U&&voltage*10U>=324U*327U&&voltage*10U<=396U*327U)
+        ||fail("ELECTRICAL_GUARD");
+}
+static bool stationary(int32_t anchor,bool active){
+    int64_t until=clock_us()+1200000LL;
+    unsigned consecutive=0;
+    while(clock_us()<until){
+        Sample s={0};
+        if(!serial_stop()||!sample(&s)||!electrical()||
+           !(active?enabled(s.sw):disabled(s.sw))||
+           dist(s.pos,anchor)>TOLERANCE||!idle(s.vel))
+            return fail("STATIONARY_GUARD");
+        if(++consecutive==3U)return true;
+        if(!pause_until(clock_us()+20000LL))return false;
+    }
+    return fail("STATIONARY_TIMEOUT");
+}
+static bool entry(void){
+    uint32_t cw,producer,consumer,current,cache,pwm,velocity,mode,sync;
+    Sample s={0};
+    int64_t until=clock_us()+3500000LL;
+    while(!hb_last&&clock_us()<until){
+        D2dRx r;
+        if(d2d_pop(&r)){if(!observe(&r))return false;}
+        else (void)d2d_wait(until);
+    }
+    if(!fresh()||!eq(0x2615,0,2,NODE)||
+       !rd(0x6060,0,1,&mode)||!rd(0x261C,0,2,&sync)||
+       !rd(0x2613,0,2,&pwm)||!rd(0x6040,0,2,&cw)||
+       !rd(0x607A,0,4,&cache)||!rd(0x60FF,0,4,&velocity)||!sample(&s)||
+       !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
+       !rd(0x261D,0,2,&current)||!electrical())
+        return false;
+    if(mode!=1U||sync!=0U||velocity!=0U||cache!=0U||
+       (cw!=0U&&cw!=2U)||!disabled(s.sw)||!idle(s.vel)||
+       (pwm!=0U&&(cw!=2U||s.sw!=0x0414U))||
+       producer!=1000U||consumer!=0x007F03E8U||current!=7003U||
+       (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
+       (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)
+        return fail("COLD_ENTRY_PROFILE");
+    consumer_required=true;
+    hb_period=1500000LL;
+    reference=s.pos;reference_valid=true;
+    printf("MODE3_ENTRY,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",actual=%" PRId32 "\n",
+        mode,cw,s.sw,pwm,reference);
+    if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||
+       !eq(0x2613,0,2,0U)||!stationary(reference,false)||
+       !wr(0x261D,2,CURRENT_CANDIDATE)||!eq(0x261D,0,2,CURRENT_CANDIDATE)||
+       !eq(0x6040,0,2,0U)||!wr(0x6081,4,0U)||!eq(0x6081,0,4,0U)||
+       !eq(0x6040,0,2,0U)||!wr(0x6083,4,PROFILE_ACCEL)||
+       !eq(0x6083,0,4,PROFILE_ACCEL)||!eq(0x6040,0,2,0U)||
+       !wr(0x607A,4,(uint32_t)reference)||!eq(0x607A,0,4,(uint32_t)reference)||
+       !eq(0x6040,0,2,0U)||!wr(0x60FF,4,0U)||!eq(0x60FF,0,4,0U)||
+       !eq(0x6040,0,2,0U)||!wr(0x6060,1,3U)||!eq(0x6060,0,1,3U)||
+       !eq(0x6040,0,2,0U)||!eq(0x60FF,0,4,0U)||!eq(0x261C,0,2,0U)||
+       !eq(0x2613,0,2,0U)||!stationary(reference,false))
+        return fail("MODE3_PREPARE");
+    return true;
+}
+static bool arm_confirm(void){
+    arm_window=true;
+    printf("MODE3_PREPARED,reference=%" PRId32 ",command_raw=30/50,accel=%u\n",reference,PROFILE_ACCEL);
+    printf("Arm only with independent verified physical travel and stopping reserve, full shaft/cable clearance, secured unloaded fixture, rated supply, known cold entry and independent cutoff. Enter r within 30 s; 0 cancels. Do not arm if any condition is unverified.\n");
+    fflush(stdout);
+    int64_t end=clock_us()+30000000LL;
+    unsigned count=0;int first=0;
+    while(clock_us()<end){
+        if(!drain()||!fresh())return false;
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){
+            if(!count)continue;
+            if(count!=1U||first!='r')return fail("ARM_CANCELLED");
+            armed=true;return true;
+        }
+        if(c=='0')return fail("ARM_CANCELLED");
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+    return fail("ARM_TIMEOUT");
+}
+static bool prepare_active(void){
+    if(!eq(0x6040,0,2,0U)||!eq(0x6060,0,1,3U)||
+       !eq(0x261C,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x607A,0,4,(uint32_t)reference)||!eq(0x60FF,0,4,0U)||
+       !eq(0x6081,0,4,0U)||!eq(0x6083,0,4,PROFILE_ACCEL)||
+       !eq(0x261D,0,2,CURRENT_CANDIDATE)||!stationary(reference,false))
+        return false;
+    hb_enabled=true;hb_due=clock_us();
+    return service()&&wr(0x6040,2,15U)&&eq(0x6040,0,2,15U)&&
+        eq(0x60FF,0,4,0U)&&stationary(reference,true);
+}
+static bool segment(int32_t demand){
+    Sample s={0};
+    if(!serial_stop()||!sample(&s)||!enabled(s.sw)||
+       !eq(0x6040,0,2,15U)||!eq(0x6060,0,1,3U)||
+       !eq(0x261C,0,2,0U)||
+       dist(s.pos,reference)>(demand?RUN_LIMIT:TRAVEL_COUNTS))
+        return fail("SEGMENT_ENTRY");
+    int32_t initial=s.pos;
+    printf("MODE3_COMMAND,raw=%" PRId32 ",start=%" PRId32 "\n",demand,initial);
+    fflush(stdout);
+    if(!wr(0x60FF,4,(uint32_t)demand)||!eq(0x60FF,0,4,(uint32_t)demand))
+        return false;
+    const int64_t start=clock_us(),end=start+2000000LL;
+    int64_t steady=0,next_print=0;
+    int32_t stop_anchor=0;
+    int32_t min=INT32_MAX,max=INT32_MIN;
+    unsigned n=0;
+    while(clock_us()<end){
+        if(!serial_stop()||!sample(&s)||!electrical()||
+           !eq(0x6040,0,2,15U)||!eq(0x60FF,0,4,(uint32_t)demand)||
+           !enabled(s.sw))
+            return fail("SAMPLE_GUARD");
+        int32_t v=speed_signed(s.vel);
+        int64_t t=clock_us();
+        if(v>SPEED_LIMIT_RAW||v< -SPEED_LIMIT_RAW||
+           dist(s.pos,reference)>(demand?RUN_LIMIT:TRAVEL_COUNTS)||
+           (demand>0&&v< -10)||(demand<0&&v>10))
+            return fail("SPEED_DIRECTION_OR_TRAVEL");
+        int32_t err=v-demand*10;
+        if(err<0)err=-err;
+        int32_t tol=demand<0?-demand:demand;
+        if(!demand)tol=3;
+        bool reached=err<=tol;
+        if(reached){
+            if(!steady){steady=t;stop_anchor=s.pos;min=v;max=v;n=0;}
+            if(v<min)min=v;
+            if(v>max)max=v;
+            ++n;
+            if(!demand&&dist(s.pos,stop_anchor)>TOLERANCE)
+                return fail("ZERO_POSITION_DRIFT");
+        }else{steady=0;n=0;}
+        if(t>=next_print){
+            printf("MODE3_SAMPLE,t_us=%" PRId64 ",target_raw=%" PRId32 ",speed_raw=%" PRId32 ",position=%" PRId32 ",sw=%04" PRIX32 "\n",
+                t,demand,v,s.pos,s.sw);
+            next_print=t+200000LL;
+        }
+        if(steady&&n>=3U&&t-steady>=400000LL){
+            if(demand&&((demand>0&&(int64_t)s.pos-initial<=TOLERANCE)||
+                       (demand<0&&(int64_t)initial-s.pos<=TOLERANCE)))
+                return fail("POSITION_DIRECTION");
+            printf("MODE3_SEGMENT,raw=%" PRId32 ",min_speed_raw=%" PRId32 ",max_speed_raw=%" PRId32 ",delta_counts=%" PRId64 ",settle_us=%" PRId64 ",samples=%u\n",
+                demand,min,max,(int64_t)s.pos-initial,steady-start,n);
+            if(demand)++moves;else ++zero_stops;
+            return true;
+        }
+        if(!pause_until(clock_us()+20000LL))return false;
+    }
+    return fail("SPEED_SETTLE_TIMEOUT");
+}
+static bool normal_disable(void){
+    Sample s={0};
+    if(!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
+       !eq(0x60FF,0,4,0U)||dist(s.pos,reference)>TRAVEL_COUNTS||
+       !wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||
+       !eq(0x2613,0,2,0U)||!stationary(s.pos,false))
+        return fail("FINAL_DISABLE");
+    armed=false;arm_window=false;hb_enabled=false;
+    return true;
+}
+void app_main(void){
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
+    if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE3_END,BLOCKED,reason=JOINT\n");return;}
+    printf("Mode3 candidate. Independently establish cold mode1 entry and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller and independent cutoff. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
+    if(!test_confirm_run()){printf("DMODE3_END,CANCELLED\n");return;}
+    if(!d2d_bus_init()){printf("DMODE3_END,BLOCKED,reason=BUS_INIT\n");return;}
+    deadline=clock_us()+120000000LL;
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&
+        segment(30)&&segment(0)&&segment(-30)&&segment(0)&&
+        segment(30)&&segment(50)&&segment(30)&&segment(0)&&normal_disable();
+    bool stop_attempted=false,disable_verified=ok,fault_cw0_readback=false;
+    hb_enabled=false;
+    if(!ok&&armed){
+        if(!strcmp(why,"NONE"))(void)fail("SEQUENCE");
+        cleanup=true;
+        if(!sdo_ambiguous&&!final_disable_started&&drain()&&fresh()&&clean()){
+            stop_attempted=true;
+            fault_cw0_readback=wr(0x6040,2,0U)&&eq(0x6040,0,2,0U);
+        }
+        cleanup=false;
+    }
+    D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
+    d2d_print_errors();d2d_print_arbitration();
+    ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
+    printf("DMODE3_END,%s,moves=%" PRIu32 ",zero_stops=%" PRIu32 ",tx=%" PRIu32 ",hb=%" PRIu32 ",disable_verified=%u,stop_attempted=%u,fault_cw0_readback=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"COMPLETE_REVIEW_REQUIRED":"STOPPED",moves,zero_stops,tx,hb_tx,
+        (unsigned)disable_verified,(unsigned)stop_attempted,(unsigned)fault_cw0_readback,
+        (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+    printf("Establish independent safe condition. Record physical direction, speed and stop. No automatic rearm or safety certification.\n");
+    fflush(stdout);
+}
