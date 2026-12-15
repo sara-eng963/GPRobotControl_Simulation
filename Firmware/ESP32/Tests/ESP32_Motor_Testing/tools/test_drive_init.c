@@ -73,6 +73,31 @@ int main(void)
     assert(!drive_init_same_sdo_restart_profile(&watchdog,&s,&warm,&p));
     s=watchdog;p.producer=100;
     assert(!drive_init_same_sdo_restart_profile(&watchdog,&s,&warm,&p));
-    puts("drive_init: 34 assertions passed");
+    const DriveInitSnapshot interrupted={.cw=0x2F,.sw=0x0037,.pwm=0xFE63,
+        .alarm=0x20,.mode=1,.cache=0x0AF078AF,.position=183591659,
+        .velocity=0xFFFF,.current=8};
+    p=warm;p.node=2;s=interrupted;
+    assert(drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,2));
+    assert(!drive_init_sdo_fault_disable_signature(5,&s,&p,2));
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,1));
+    s.sw=0x0437;
+    assert(drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.sync=1;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.cw=0x4F;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.alarm=0x21;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.velocity=2;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.velocity_target=1;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.mode=7;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    s=interrupted;s.cw=0;s.sw=0x0434;s.pwm=0;
+    assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
+    /* A register signature alone never establishes clean history. */
+    puts("drive_init: 46 assertions passed");
     return 0;
 }
