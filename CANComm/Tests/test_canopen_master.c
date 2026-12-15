@@ -201,7 +201,9 @@ static CanBackendResult confirmed_receive(void *ctx,CanFrame *f,
     uint16_t sw=0x0437U;
     if(c->axis==3U && c->failure==3U) node=4U;
     if(c->axis==3U && c->failure==5U) sw=0x0008U;
-    if(c->axis==3U && c->failure==9U) {
+    if(c->axis==3U && c->failure==12U) {
+        *f=(CanFrame){.id=0x083U,.dlc=8U,.data={0x00U,0x10U,1U}};
+    } else if(c->axis==3U && c->failure==9U) {
         *f=(CanFrame){.id=0x703U,.dlc=1U,.data={0x04U}};
     } else {
         if(!avatar_m_build_tpdo4(node,1000*(int32_t)node,sw,f))
@@ -221,7 +223,7 @@ static void test_confirmed_cycle(void)
 {
     const CanBackendConfirmedCycle ops={confirmed_now,confirmed_send,confirmed_receive};
     const int32_t targets[6]={1000,2000,3000,4000,5000,6000};
-    for(unsigned failure=0U;failure<=11U;++failure){
+    for(unsigned failure=0U;failure<=12U;++failure){
         ConfirmedFixture c={.now=1000000U,.failure=failure};
         CanBackend back={.context=&c,.send=confirmed_queue_send,
             .receive=confirmed_queue_receive,.close=fake_close,
@@ -273,7 +275,7 @@ static void test_confirmed_recovery(void)
 {
     const CanBackendConfirmedCycle ops={confirmed_now,confirmed_send,confirmed_receive};
     const int32_t q[6]={0};
-    for(unsigned trial=0U;trial<5U;++trial){
+    for(unsigned trial=0U;trial<8U;++trial){
         ConfirmedFixture c={.now=1000000U};
         CanBackend back={.context=&c,.send=confirmed_queue_send,
             .receive=confirmed_queue_receive,.close=fake_close,
@@ -305,6 +307,13 @@ static void test_confirmed_recovery(void)
         } else if(trial==3U) {
             hb.dlc=2U;
             fake_push_rx(&c.bus,&hb);
+        } else if(trial>=5U) {
+            /* Default EMCY: error, error reset, and malformed frame must
+             * each latch permission, even with healthy heartbeat queued. */
+            const CanFrame emergency={.id=0x082U,.dlc=trial==7U?2U:8U,
+                .data={0U,trial==5U?0x10U:0U,trial==5U?1U:0U}};
+            fake_push_rx(&c.bus,&emergency);
+            fake_push_rx(&c.bus,&hb);
         } else {
             CHECK(canopen_master_begin_write_controlword(&m,1U,0x000FU,1002U),
                   "Recovery fixture pending SDO write");
@@ -315,7 +324,7 @@ static void test_confirmed_recovery(void)
         CHECK(!canopen_master_poll(&m,now) && m.confirmed_cycle_fault &&
               !m.drive_command_permission && !canopen_master_all_feedback_valid(&m) &&
               !canopen_master_ready_for_motion(&m,now),
-              "Alarm/boot-up/stale heartbeat/malformed heartbeat/late SDO latches veto");
+              "Alarm/boot-up/stale heartbeat/malformed heartbeat/late SDO/EMCY latches veto");
         if(trial==4U)
             CHECK(canopen_master_sdo_state(&m)==CANOPEN_MASTER_SDO_TIMEOUT,
                   "Late SDO ACK cannot complete expired transaction");

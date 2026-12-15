@@ -221,6 +221,17 @@ void canopen_master_clear_runtime(
 
 static bool confirmed_cycle_failed(CanopenMaster *master);
 
+/* Default CiA 301 EMCY identifiers only; actual AVATAR EMCY support and
+ * configured COB-IDs remain to be established on hardware. Any configured
+ * node's emergency traffic during an armed cycle (even error reset or
+ * malformed payload) invalidates permission; never interpret it as rearm. */
+static bool configured_emergency(const CanopenMaster *master, const CanFrame *frame)
+{
+    return frame->id > CANOPEN_EMCY_BASE &&
+           frame->id <= CANOPEN_EMCY_BASE + CANOPEN_NODE_ID_MAX &&
+           find_node_index(master, (uint8_t)(frame->id - CANOPEN_EMCY_BASE)) >= 0;
+}
+
 static bool confirmed_cycle_supported(const CanopenMaster *master)
 {
     if (!master || !master->backend) return false;
@@ -553,6 +564,10 @@ static bool poll_internal(
             return false;
         }
 
+        if (strict && master->drive_command_permission &&
+            configured_emergency(master, &frame))
+            return confirmed_cycle_failed(master);
+
         /* Catch the fault in arrival order, not just the last heartbeat
          * left in the queue. A subsequent 05 must not hide 04/boot-up. */
         if (strict && master->drive_command_permission &&
@@ -720,6 +735,7 @@ static bool confirmed_cycle_failed(CanopenMaster *master)
 
 static bool confirmed_cycle_control_rx(CanopenMaster *master, const CanFrame *frame)
 {
+    if (configured_emergency(master, frame)) return false;
     if (frame->id > CANOPEN_HEARTBEAT_BASE &&
         frame->id <= CANOPEN_HEARTBEAT_BASE + CANOPEN_NODE_ID_MAX &&
         find_node_index(master, (uint8_t)(frame->id - CANOPEN_HEARTBEAT_BASE)) >= 0) {

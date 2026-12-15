@@ -11,6 +11,7 @@
 
 #define CANOPEN_COBID_NMT       0x000U
 #define CANOPEN_COBID_SYNC      0x080U
+#define CANOPEN_EMCY_BASE       0x080U /* default CiA 301 emergency COB-ID */
 
 #define CANOPEN_TPDO1_BASE      0x180U
 #define CANOPEN_RPDO1_BASE      0x200U

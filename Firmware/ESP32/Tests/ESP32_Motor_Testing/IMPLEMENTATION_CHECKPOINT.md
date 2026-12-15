@@ -116,6 +116,24 @@ No claims of hardware timing, EMCY containment, independent stop, remote
 cache purge or ESP32 build success. Host build/test of this integration
 pending. Review fault traffic and actual ESP32 timestamps in next work.
 
+## CAN-03 confirmed-cycle follow-up (15 Dec 2026)
+
+Operator reports 67/67 host CTest PASS (74.41 s) after requested b5781f3
+pull/build; transcript excerpt omits HEAD. Added conservative default
+CiA 301 EMCY COB-ID handling for configured nodes while strict motion
+permission is granted or during confirmed cycle. Error, reset and malformed
+emergency frames latch permission; healthy heartbeat cannot rearm.
+Added host fixtures for poll and in-cycle arrival. Actual vendor EMCY
+support/configuration remains unverified. Host verification pending.
+
+TWAI inspection: existing TX callback time is an observation (upper bound),
+RX queue stores only CanFrame, and the generic send waits up to 100 ms.
+There is no defensible receive timestamp lower bound or absolute-deadline
+confirmed adapter yet. Do not bind those callbacks by pretending dequeue
+time is a wire timestamp. Physical backend motion veto retained. Review
+ESP-IDF timestamp capability and driver ordering before implementing a
+confirmed adapter; WL-PANIC-01 and W-CAN-01 still open.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
