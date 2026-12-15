@@ -82,6 +82,9 @@ stateDiagram-v2
     BASE --> M7: P01 requested mode change
     M7 --> CFG: P02 startup profile configuration
     CFG --> CFG: P03 retention over watchdog cycle
+    state "Alarm-state target cache zero / non-neutral" as K0
+    state "Alarm-state target cache equals sampled actual" as K1
+    K0 --> K1: P06 observed SDO write and readback
 ```
 
 | Register | Initial J1 | After D04K / D04N | Interpretation |
@@ -126,9 +129,13 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
 | P04 | Actual-mode verification | Open, 6061 timeout | Open, 6061 timeout | Not run |
 | P05 | SYNC/cache behavior, 261C semantics | 261C=0 retained post-N10; functional SYNC open | Partial AS/AT/AF | Not run |
-| P06 | Alarm-state fresh actual-position cache write/readback, CW0000 | Pending D05-f | Review exact context | Not run |
+| P06 | Alarm-state fresh actual-position cache write/readback, CW0000 | VERIFIED register-only D05-f; transport FAIL (J1-CAN-01), further state-changing tests blocked | Review exact context | Not run |
 
 All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Revised D05-b uses five signed-velocity/position samples in each of the alarm-entry, recovered PRE-OP, and post-disable windows, plus the control response sample. Diagnostic raw velocity values restricted to 0/+1/-1 and a total encoder span of at most two counts across the session, based on J1 prior stationary evidence and existing neutral-reference convention. All other inhibition/state/zero-demand checks retained, with rated-voltage readback and explicit RPDO4 type check. This is not a calibrated movement limit or proof of physical inhibition. Revised D05-b stopped at 3 samples with encoder span 3 (bound 2), no heartbeat restoration or write, 19/19 TX. D05-n completed 60 feedback pairs in 04/0020: span4, net delta2, 59/60 near-zero, clean transport. Outlier raw value unavailable in supplied summary. Do not widen C07 guard; C08 is a distinct alarm-state disable-only observation with no heartbeat restoration. Corrected D05-q completed on J1: one CW0000 acknowledged and read back, HB04/alarm0020 retained, 38/38 TX, no errors/drops. Exact final SW omitted from summary (accepted set 0414/0434). Encoder endpoints differ by three counts; not physical stop proof. C07 remains open. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
+
+### J1-CAN-01 transport blocker
+
+15 Dec 2026 J1 D05-f/P06 operator log Pasted text(20261215-104903).txt: initial stable HB04 (35), CW0000/SW0414/alarm0020/requested7, actual001B773C, target0, profile and velocity demand0, SYNC control261C=0, SYNC COB80/RPDO4 501 type1 map607A0020. Five stationary position samples and fresh pre-write sample all001B773D, accepted velocity 0/-1. Exact SDO download601#237A60003D771B00 acknowledged581#607A600000000000. Post-write actual and target001B773D, sampled span0, same CW/SW/alarm and profile, 261C0; final35 HB04/no TPDO and target readback unchanged. Firmware COMPLETE_REGISTER_ONLY attempted1/acked1. Register behavior VERIFIED in this context, not physical neutrality/torque or actual mode. TRANSPORT FAIL: 59/59 TX but REC87, TEC0, 10 bus-error events (8 stuff, 2 bit), no RX/callback/trace drops. Error cluster timestamps64682427–64739138us (56.711ms), after post-write velocity response at64680917us and before next observed HB at64760202us; overlaps subsequent 261C upload. Causality/root cause unestablished. Diagnostic completion marker did not enforce clean bus counters: do not promote to unconditional P06 PASS or use to authorize further state-changing tests. OPEN J1-CAN-01. Maintain independent hardware inhibition; no heartbeat restoration, PDO or SYNC while fault unresolved. Next existing D04E passive 10s observation (application TX0, normal CAN ACK possible), inspect heartbeat distribution and all CAN counters/error traces; no repeat cache write. If errors persist, verify physical bus wiring, termination, supply/transceiver and bit timing with appropriate isolated/deenergized checks before further commands. A clean passive interval alone does not establish root cause or loaded transport reliability. Future test acceptance must include explicit transport gate; no firmware changes in this evidence-only commit.
 
 ## 5. Model maintenance and closure
 
