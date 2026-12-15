@@ -155,10 +155,26 @@ static bool feedback(uint32_t *pos){
     return near_pos(*pos);
 }
 static bool equal_fresh_position(void){
+    /* G only: accept the observed +/-1 count quantization envelope in
+     * the independently inhibited same-target register experiment.
+     * C remains exact. This is not physical neutrality or calibration.
+     * Preserve <=2 total span including cache, idle velocity, <=20ms
+     * freshness, and fail on any transport/state error. No new target. */
+    const int64_t tolerance=protection_only_session?0LL:1LL;
     uint32_t pos=0;
-    return (feedback(&pos)&&pos==cache&&last_position_rx&&
-            now()-last_position_rx<=20000LL&&drain()&&
-            now()-last_position_rx<=20000LL)||fail("CACHE_NOT_FRESH_EQUAL");
+    for(unsigned attempt=1U;attempt<=5U;++attempt){
+        if(!feedback(&pos)||!drain()||!fresh())return false;
+        const int64_t delta=s32(pos)-s32(cache);
+        const int64_t age=last_position_rx?now()-last_position_rx:-1LL;
+        const bool accepted=delta>=-tolerance&&delta<=tolerance&&age>=0LL&&age<=20000LL;
+        printf("DCAN02_FRESH,%s,attempt=%u,state=%02X,cache=%08" PRIX32 ",actual=%08" PRIX32 ",delta=%" PRId64 ",age_us=%" PRId64 ",span=%" PRId64 ",tolerance=%" PRId64 "\n",
+            accepted?"PASS":"WAIT",attempt,(unsigned)state,cache,pos,delta,age,pos_max-pos_min,tolerance);
+        /* Account for console output latency as well. */
+        if(accepted&&now()-last_position_rx<=20000LL&&drain()&&
+           now()-last_position_rx<=20000LL)return true;
+        if(strcmp(why,"NONE"))return false;
+    }
+    return fail("CACHE_NOT_FRESH_EQUAL");
 }
 static bool snapshot(unsigned stage,uint32_t alarm){
     uint32_t sw=0,pos=0,v=0,sync=0,cur=0;
@@ -314,7 +330,8 @@ static bool run_batch(void){
     /* Independent torque inhibition must persist with CAN alive.
      * Heartbeat restoration may reactivate retained drive demand. */
     hb_due=now();
-    if(!transition(0x7FU,now()+1500000LL)||!snapshot(1,0U)||sync_samples[1]!=0U)return fail("RECOVERY");
+    if(!transition(0x7FU,now()+1500000LL)||!snapshot(1,0U)||sync_samples[1]!=0U||
+       !eq(0x261D,0,2,J1_APPROVED_CANDIDATE))return fail("RECOVERY");
     if(!nmt(CANOPEN_NMT_START,5U)||!snapshot(2,0U)||sync_samples[2]!=0U)return fail("START_SYNC");
     CanFrame f={0};int32_t target=0;memcpy(&target,&cache,4);
     if(!avatar_m_build_rpdo4(NODE,target,&f)||!reserve()||!equal_fresh_position())return fail("RPDO_PRE");
@@ -329,7 +346,8 @@ static bool run_batch(void){
     if(!pdo_seen||now()>=reply_end||!drain())return fail("TPDO4_MISSING");
     pdo_pending=false;
     /* Intentional diagnostic delay: not the production 2ms cycle. */
-    if(!snapshot(3,0U)||sync_samples[3]!=0U)return fail("PRE_SYNC_BASELINE_CHANGED");
+    if(!snapshot(3,0U)||sync_samples[3]!=0U||
+       !eq(0x261D,0,2,J1_APPROVED_CANDIDATE))return fail("PRE_SYNC_BASELINE_CHANGED");
     if(!reserve()||!equal_fresh_position())return fail("SYNC_PRE");
     avatar_m_build_sync(&f);
     int64_t done=0;
