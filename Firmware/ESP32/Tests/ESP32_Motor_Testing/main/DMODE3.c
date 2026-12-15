@@ -566,7 +566,8 @@ static bool normal_disable(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if(TEST_JOINT!=1U&&TEST_JOINT!=2U){printf("DMODE3_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT!=1U&&TEST_JOINT!=2U&&!(TEST_JOINT==3U&&TEST_NODE==3U)){printf("DMODE3_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT==3U)printf("J3 candidate: unchanged J1 velocity profile; clean completed Mode1 history and independently qualified pending-demand clearance required for isolated c preparation. Verify physical travel/stopping reserve and independent fault containment. No production release.\n");
     if(TEST_JOINT==2U)printf("J2 candidate: unchanged J1 raw velocity profile; independent physical travel/stopping envelope and reviewed independent fault containment for prior moving CAN/driver faults required before local authorization. No production release.\n");
     printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. c = same qualified restart preparation followed by a separate arm decision in the SAME session. b/c require verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered during preparation. 0 cancels.\n");
