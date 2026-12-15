@@ -1,11 +1,13 @@
 /* DMODE1: attended single J1 Mode 1 SDO functional trial.
  * The AVATAR manual v1.6 pp13,15,17-18 documents position commands,
- * not safe recovery. No NMT, SYNC, RPDO, mode change, reset, save,
+ * not safe recovery. Only healthy disabled PREOP->OP NMT Start;
+ * no SYNC, RPDO, mode change, reset, save,
  * retries or automatic rearm. Independent cutoff is mandatory.
  * Raw command/feedback equality is a test hypothesis, not calibration. */
 #include "d2d_timed.h"
 #include "canopen_sdo.h"
 #include "canopen_heartbeat.h"
+#include "canopen_nmt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,7 +33,7 @@
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static uint8_t boot_nmt;
-static bool boot_discovery=true;
+static bool boot_discovery=true, boot_start_pending;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves;
@@ -65,9 +67,12 @@ static bool observe(const D2dRx *r){
             printf("MODE1_STARTUP_NMT,observed=%02X\n",(unsigned)boot_nmt);
             if(!drive_init_observable_nmt(boot_nmt))return fail("BOOT_NMT_UNKNOWN");
         }
-        if(f->data[0]!=(boot_discovery?boot_nmt:5U)){
+        if(boot_start_pending&&!armed&&boot_nmt==0x7FU&&f->data[0]==5U){
+            boot_nmt=5U;boot_start_pending=false;
+        }
+        if(f->data[0]!=boot_nmt){
             printf("MODE1_HEARTBEAT_DETAIL,received=%02X,expected=%02X,armed=%u\n",
-                (unsigned)f->data[0],(unsigned)(boot_discovery?boot_nmt:5U),(unsigned)armed);
+                (unsigned)f->data[0],(unsigned)boot_nmt,(unsigned)armed);
             return fail("HEARTBEAT_STATE_CHANGED");
         }
         hb_last=r->us;return true;
@@ -209,6 +214,37 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
     }
     return fail("SETTLE_TIMEOUT");
 }
+/* Normal start of a healthy, already disabled PRE-OP drive only.
+ * No NMT reset and no recovery from HB04. The caller has verified the
+ * mode-specific neutral target/configuration under physical isolation. */
+static bool boot_start_operational(void){
+    if(boot_nmt==5U)return true;
+    if(boot_discovery||armed||boot_nmt!=0x7FU||boot_start_pending||
+       !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x260E,0,2,0U)||!eq(0x60FF,0,4,0U)||
+       !eq(0x607A,0,4,(uint32_t)reference)||!drain()||!fresh())
+        return fail("BOOT_START_GUARD");
+    hb_enabled=true;hb_due=clock_us();
+    if(!service())return false;
+    CanFrame f={0};int64_t done=0;
+    if(!canopen_nmt_build(CANOPEN_NMT_START,NODE,&f))return fail("BOOT_NMT_BUILD");
+    boot_start_pending=true;
+    if(!tx_frame(&f,&done))return false;
+    const int64_t end=clock_us()+2500000LL;
+    while(boot_start_pending&&clock_us()<end){
+        if(!drain()||!fresh()||!service())return false;
+        int64_t wake=clock_us()+10000LL;if(wake>end)wake=end;
+        if(boot_start_pending)(void)d2d_wait(wake);
+    }
+    if(boot_start_pending||boot_nmt!=5U||!drain()||!fresh()||
+       !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x260E,0,2,0U)||!eq(0x607A,0,4,(uint32_t)reference)||
+       !eq(0x6060,0,1,1U)||!eq(0x261C,0,2,0U)||
+       !eq(0x60FF,0,4,0U)||!settle(reference,reference,false,1000U,false))
+        return fail("BOOT_START_READBACK");
+    printf("MODE1_BOOT_START,verified_operational_disabled=1\n");
+    return true;
+}
 static bool entry(void){
     Sample s={0};
     const int64_t end=clock_us()+3500000LL;
@@ -227,15 +263,15 @@ static bool entry(void){
     printf("MODE1_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
         (unsigned)boot_nmt,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
     const uint32_t current=profile.current_limit;
-    if(boot_nmt!=5U)return fail(boot_nmt==4U?"BOOT_WATCHDOG_LOCKOUT":"BOOT_PREOP_NOT_QUALIFIED");
-    boot_discovery=false;
-    const DriveInitClass entry_class=drive_init_classify(5U,&init,&profile,NODE);
+    if(boot_nmt==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
+    const DriveInitClass entry_class=drive_init_classify(boot_nmt,&init,&profile,NODE);
     printf("MODE1_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
     /* Mode1 does not change mode or SYNC. Retain the original
      * mode-specific neutral-cache and configuration preconditions. */
     if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||
        (cache!=0U&&dist(signed_pos(cache),s.pos)>4))
         return fail("COLD_ENTRY_PROFILE");
+    boot_discovery=false;
     consumer_required=consumer!=0U;
     hb_period=producer==100U?300000LL:1500000LL;
     printf("MODE1_ENTRY,cw=%04" PRIX32 ",sw=%04" PRIX32 ",cache=%08" PRIX32 ",actual=%" PRId32 ",current=%" PRIu32 ",consumer=%08" PRIX32 "\n",
@@ -259,7 +295,7 @@ static bool entry(void){
        !eq(0x607A,0,4,(uint32_t)reference)||!eq(0x6040,0,2,0U)||
        !eq(0x2613,0,2,0U)||!settle(reference,reference,false,1000U,false))
         return fail("NEUTRAL_STAGE");
-    return true;
+    return boot_start_operational();
 }
 static bool arm_confirm(void){
     arm_window=true;
@@ -270,7 +306,7 @@ static bool arm_confirm(void){
     const int64_t end=clock_us()+30000000LL;
     unsigned count=0;int first=0;
     while(clock_us()<end){
-        if(!drain()||!fresh())return false;
+        if(!drain()||!fresh()||!service())return false;
         int c=getchar();
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
@@ -286,6 +322,7 @@ static bool arm_confirm(void){
     return fail("ARM_TIMEOUT");
 }
 static bool prepare_active(void){
+    if(boot_nmt!=5U||boot_start_pending)return fail("BOOT_NOT_OPERATIONAL");
     if(!eq(0x6040,0,2,0U)||!eq(0x6060,0,1,1U)||
        !eq(0x261C,0,2,0U)||!eq(0x2613,0,2,0U)||
        !eq(0x607A,0,4,(uint32_t)reference)||
