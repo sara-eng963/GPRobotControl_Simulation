@@ -180,6 +180,12 @@ No motion or state-changing hardware procedure authorized by this update.
 
 Both observed AVATAR families exhibit silence for 6061. Do not replace required mode evidence with an ACK or bypass on timeout. Next resolve vendor-specific commissioning contract using existing J2 evidence and manufacturer clarification; no further identical J1/J2 reads. CAN-03 remains paused.
 
+## CAN-02 J1 fresh baseline (15 Dec 2026)
+
+15 Dec 2026 standalone J1/node1 D05-d: COMPLETE_READ_ONLY 23/23 uploads and 23/23 TX, four 701#05 heartbeats at ~1000 ms; TEC/REC/bus errors/RX drops/callback drops=0. Node 2615=1, CW0002/SW0414/alarm0000, 6060=1, 1017=1000ms, 1016:00=1, 1016:01=007F03E8 (127/1000ms), actual6064=001B774A, target607A=0, 606C=0, current6078=8, 6079=2C16 (11286/327=34.51V drive-reported, not independent supply measurement), 6081=1500, 6083=20000, 60FF=0, 260A/B=32768/8192, 261C=0, RPDO4 ID501/typeFF, TPDO4 ID481/typeFF. Fresh baseline matches historical cold settings; stale/zero cache is not neutral, consumer timing differs from J2/production candidate. No NMT, heartbeat restoration, writes, SYNC or motion. Firmware HEAD not printed. Actual-mode, vendor enable/stop and mode7 261C policy still unresolved. D05 m/t remain J2-only, do not bypass locks or extrapolate J2 enable behavior to J1.
+
+No further identical discovery needed. Use existing vendor-specific J2 register evidence and manufacturer clarification for unresolved semantics; no J1 state-changing selector authorized.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
