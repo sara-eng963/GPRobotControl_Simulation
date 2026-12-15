@@ -2,6 +2,8 @@
 set(TEST "D01" CACHE STRING "ESP32 motor test (D01-D12)")
 if("${TEST}" STREQUAL "DPROD")
     set(TEST_SRCS "DPROD.c")
+elseif("${TEST}" STREQUAL "DINIT")
+    set(TEST_SRCS "DINIT.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DADDR")
     set(TEST_SRCS "DADDR.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DMODESW")
@@ -178,4 +180,8 @@ endif()
 
 if("${TEST}" STREQUAL "DADDR" AND (NOT "${TEST_JOINT}" STREQUAL "3" OR NOT ("${TEST_NODE}" STREQUAL "1" OR "${TEST_NODE}" STREQUAL "3") OR NOT D2D_TX_IDLE_FENCE))
     message(FATAL_ERROR "DADDR requires J3, node1 or node3, and D2D_TX_IDLE_FENCE=ON")
+endif()
+
+if("${TEST}" STREQUAL "DINIT" AND (NOT D2D_TX_IDLE_FENCE OR NOT (("${TEST_JOINT}" STREQUAL "1" AND "${TEST_NODE}" STREQUAL "1") OR ("${TEST_JOINT}" STREQUAL "3" AND "${TEST_NODE}" STREQUAL "3"))))
+    message(FATAL_ERROR "DINIT requires J1/node1 or J3/node3 and D2D_TX_IDLE_FENCE=ON")
 endif()
