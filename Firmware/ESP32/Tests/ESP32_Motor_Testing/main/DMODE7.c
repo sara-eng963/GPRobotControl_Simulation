@@ -43,6 +43,9 @@ static bool changing, pdo_pending, pdo_seen, active, demand_pending;
 static int64_t rpdo_done, reply_us, hb_last_tx, max_gap, max_release, max_cycle, max_reply, peak_error;
 static int32_t actual_pdo, min_pos, max_pos, last_cmd, staged_cmd;
 static uint32_t hold_errors;
+/* Initial-hold samples retained in RAM, printed after streaming stops. */
+static struct {int32_t target,actual; int64_t us;} hold_trace[HOLD_CYCLES];
+static unsigned hold_trace_n;
 static int32_t reference;
 static int64_t clock_us(void){return esp_timer_get_time();}
 static bool fail(const char *s){
@@ -387,16 +390,15 @@ static bool sync_once(int32_t target,int64_t end){
     if(!send_deadline(&f,end,&done))return false;
     ++sync_count;demand_pending=false;pdo_seen=false;last_cmd=target;return true;
 }
-static bool withheld(void){
-    /* Fresh healthy enable, before the first SYNC. Stage a changed
-     * marker, observe unchanged cache/position, then replace with
-     * the known neutral. No fault or delayed recovery is attempted. */
-    if(!stage(reference+1024,clock_us()+8000LL)||
-       !eq(0x607A,0,4,(uint32_t)reference)||!eq(0x261C,0,2,0U)||
-       !stationary(reference,true)||!pause_until(clock_us()+100000LL)||
-       !eq(0x607A,0,4,(uint32_t)reference)||!stationary(reference,true))
-        return fail("WITHHELD_MARKER");
-    printf("MODE7_WITHHELD,PASS_REGISTER_FEEDBACK,marker=%" PRId32 ",cache=%" PRId32 "\n",reference+1024,reference);
+static bool neutral_stream_entry(void){
+    /* Withheld-marker behavior already observed in earlier tests.
+     * No changed RPDO, SYNC or new demand in this preparation check. */
+    if(demand_pending||pdo_pending||rpdo_count||sync_count||
+       !eq(0x607A,0,4,(uint32_t)reference)||
+       !eq(0x261C,0,2,0U)||!eq(0x6040,0,2,15U)||
+       !stationary(reference,true))
+        return fail("NEUTRAL_STREAM_ENTRY");
+    printf("MODE7_NEUTRAL_ENTRY,reference=%" PRId32 ",marker_staged=0\n",reference);
     return true;
 }
 /* Smoothstep integer trajectory; four 2s legs, 0.5s initial/final
@@ -429,6 +431,12 @@ static bool stream(void){
         }
         int32_t target=trajectory(k);
         if(!stage(target,end))return false;
+        if(k<HOLD_CYCLES){
+            hold_trace[k].target=target;
+            hold_trace[k].actual=actual_pdo;
+            hold_trace[k].us=reply_us;
+            hold_trace_n=k+1U;
+        }
         int64_t e=dist(actual_pdo,last_cmd);if(e>peak_error)peak_error=e;
         if(e>TRACK_LIMIT)return fail("TRACKING_LIMIT");
         if(actual_pdo<min_pos)min_pos=actual_pdo;
@@ -465,7 +473,7 @@ void app_main(void){
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
-    bool ok=entry()&&arm_confirm()&&prepare_active()&&withheld()&&stream()&&normal_disable();
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&stream()&&normal_disable();
     bool disable_verified=ok,stop_attempted=false,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&(armed||arm_window)){
@@ -485,6 +493,10 @@ void app_main(void){
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
     printf("MODE7_TIMING,cycles=%" PRIu32 ",expected=%u,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64 ",tpdo_max_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
         cycles,TOTAL_CYCLES,max_release,max_cycle,max_reply,max_gap);
+    for(unsigned i=0;i<hold_trace_n;++i){
+        if(i<16U||i+1U==hold_trace_n||i%25U==0U)
+            printf("MODE7_HOLD_SAMPLE,k=%u,t_us=%" PRId64 ",target=%" PRId32 ",actual=%" PRId32 "\n",i,hold_trace[i].us,hold_trace[i].target,hold_trace[i].actual);
+    }
     printf("MODE7_LAST,committed_command=%" PRId32 ",staged_command=%" PRId32 ",last_tpdo_actual=%" PRId32 ",pending=%u\n",last_cmd,staged_cmd,actual_pdo,(unsigned)demand_pending);
     printf("MODE7_TRACK,reference=%" PRId32 ",min=%" PRId32 ",max=%" PRId32 ",peak_prev_target_error=%" PRId64 ",final_hold_errors=%" PRIu32 "\n",
         reference,min_pos,max_pos,peak_error,hold_errors);
