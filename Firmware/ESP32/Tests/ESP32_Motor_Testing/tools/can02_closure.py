@@ -56,12 +56,13 @@ def main():
     rows.append(("PYTHON", "PASS" if py and py.returncode == 0 else "FAIL", "regression and evidence fixtures"))
     rows.extend((
         ("NMT_WATCHDOG", "VERIFIED_REGISTER", "J1 D04I/L/M/N N10; J2 D05-K/A/O D04H"),
+        ("DISABLE_SETTLE_REFERENCE", "VERIFIED_REGISTER", "J1 F corrected S01-S04 ordering; production adoption pending"),
         ("CACHE", "VERIFIED_REGISTER", "J1 P06 + clean retention; J2 PRE-OP staging"),
-        ("SYNC_CACHE", "VERIFIED_REGISTER", "J1 first changed cache applied after SYNC; J2 AS/AT/AF; not motion proof"),
+        ("SYNC_CACHE", "VERIFIED_REGISTER", "J1 F both markers and restore; J2 AS/AT/AF; not motion proof"),
         ("MODE_DISPLAY_CAPABILITY", "UNAVAILABLE_OBSERVED", "J1/J2 6061 silent; physical BOOT no longer requests it"),
         ("ACTUAL_MODE", "BLOCKED", "P04: independent active-mode evidence still required; no repeat 6061"),
-        ("ENABLE_STATE", "PARTIAL_REGISTER", "J1 C07 and 0006/0007/000F verified; healthy Operational final disable pending"),
-        ("SYNC_POLICY", "BLOCKED", "J1 261C 0->1, retained after alarm/disable; second target restore and recovery policy pending"),
+        ("ENABLE_STATE", "VERIFIED_REGISTER", "J1 F C07/C10-C14 including healthy Operational full-enable disable"),
+        ("SYNC_POLICY", "BLOCKED", "J1 F 261C 0->1 retained after alarm/disable; restore verified; supported recovery policy pending"),
     ))
     for name, verdict, detail in rows:
         print(f"CAN02_CHECK,{name},{verdict},{detail}")

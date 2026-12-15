@@ -1,6 +1,6 @@
 # AVATAR M CANopen — observed finite-state model
 
-**Latest CAN-02 cumulative status (15 Dec 2026):** J1 healthy PRE-OP disable and Operational logical enable sequence verified at register level; first synchronous cache application and watchdog/disable retention of 261C=1 verified in earlier runs; independent active mode BLOCKED (6061 timeout in Operational disabled context as well as earlier contexts); second marker/restore and healthy Operational disable remain incomplete. Latest F stopped on span5 after acknowledged PRE-OP CW0000, before stationary-reference acquisition; no controller heartbeat, RPDO or SYNC transmitted. Corrected ordering is normative in section 2A; implementation at 4fcc0d3 awaits hardware verification. Existing exact disabled PRE-OP resume gate must pass before continuation. See latest evidence entry below.
+**Latest CAN-02 cumulative status (15 Dec 2026):** DCAN02-F COMPLETE_REGISTER_CAMPAIGN, all targeted J1 inhibited register checks passed, including corrected disable–settle–reference ordering, two SYNC markers with original cache restoration, healthy Operational full-enable disable and watchdog terminal verification. 395/395 TX fence, zero errors, span2. Independent active-mode evidence remains BLOCKED: 6061 unavailable observed; vendor clarification pending. Hidden pending-target clearance and supported retained-SYNC recovery contract are not established. Production BOOT remains fail-closed. No further identical F/6061 test warranted.
 
 **Status: PARTIAL / CAN-02 open.** Evidence-driven behavioral model, not a motion authorization or a complete CiA 402 implementation. One shared vendor behavioral model for J1–J3. J1 and J2 provide current physical evidence; J3 is unqualified. J4–J6 outside this campaign. Model the actuator as concurrent NMT, logical drive, and configuration/cache dimensions; physical inhibition and controller authorization are independent constraints.
 
@@ -55,7 +55,7 @@ stateDiagram-v2
 
 ## 2. Logical drive register observations (not physical torque)
 
-These are exact observed CW/SW pairs, not canonical CiA 402 state names or a sequence to execute. Do not use these arrows to enable hardware. Evidence from J2 D05-t is mode1-specific; J1 mode7 remains incomplete.
+These are exact observed CW/SW pairs, not canonical CiA 402 state names or a sequence to execute. Do not use these arrows to enable hardware. Evidence from J2 D05-t is mode1-specific; J1 requested-mode7 register transitions C07/C10–C14 are verified under inhibited DCAN02-F. Independent active-mode qualification remains blocked.
 
 ```mermaid
 stateDiagram-v2
@@ -79,9 +79,24 @@ stateDiagram-v2
     state "Alarm 0020 / HB 04 / CW 0000 / SW 0414" as WF
     WB --> WC: N10 heartbeat recovery observed
     WC --> WF: N10 watchdog recurrence observed
+    state "J1 healthy PRE-OP / CW 0002 / SW 0414" as J1A
+    state "J1 healthy PRE-OP / CW 0000 / SW 0414" as J1B
+    state "J1 Operational / CW 0000 / SW 0414" as J1C
+    state "J1 Operational / CW 0006 / SW 0434" as J1D
+    state "J1 Operational / CW 0007 / SW 0437" as J1E
+    state "J1 Operational / CW 000F / SW 0437 or 0037" as J1F
+    state "J1 Operational / CW 0000 / SW 0434" as J1G
+    state "J1 HB04 / alarm0020 / CW0000 / SW0434" as J1H
+    J1A --> J1B: C07 disabled register edge
+    J1B --> J1C: S01-S05 and N11
+    J1C --> J1D: C10 observed
+    J1D --> J1E: C11 observed
+    J1E --> J1F: C12 observed
+    J1F --> J1G: C13 healthy disable observed
+    J1G --> J1H: C14 watchdog retention observed
 ```
 
-J2 audit records six ACK/readback pairs and final watchdog04/0020, not physical stop/enable qualification. J1 D05-b stopped before a controlword write because signed velocity raw FFFF differed from exact zero. Follow-up D04M verified its terminal HB04/0020, CW0002/SW0414, requested mode7. J1 disable transition remains OPEN; do not relax the guard without review. Identical CW/SW can coexist with healthy PRE-OP and watchdog alarm.
+J2 audit records six ACK/readback pairs and final watchdog04/0020, not physical stop/enable qualification. J1 D05-b stopped before a controlword write because signed velocity raw FFFF differed from exact zero. Follow-up D04M verified its terminal HB04/0020, CW0002/SW0414, requested mode7. That early failure remains historical evidence; C07 and subsequent healthy Operational disable now verified in DCAN02-F. Do not relax the guard without review. Identical CW/SW can coexist with healthy PRE-OP and watchdog alarm.
 
 ## 2A. Controller commissioning sub-FSM: disable, settle, then acquire reference (normative)
 
@@ -111,16 +126,16 @@ stateDiagram-v2
 
 | ID | Required ordering / acceptance | Evidence and disposition |
 |---|---|---|
-| S01 | Verify C07 disabled register edge first: in the F PRE-OP context, CW0000 readback, accepted disabled SW, alarm0, requested7, cache0, 261C0, PWM0 and configuration/transport checks. Position at this edge is an observation, not a stationary-reference pass. | C07 register edge verified in earlier B/F logs; latest F ACK/readback only before abort. |
-| S02 | Invalidate the pre-disable position anchor after the acknowledged disable. Do not compare post-disable samples against the obsolete anchor or demand stationary feedback before settling. No heartbeat, PDO, SYNC or target staging during this phase. | Ordering defect reproduced at 0129e1d (span5 before settling); F correction 4fcc0d3. Hardware verification pending. |
-| S03 | Acquire a new reference from the disabled-state read-only settling window, with all existing bounded sample, velocity, span and transport checks. The current F diagnostic uses five consecutive accepted raw velocity samples and a four-count position span within the bounded window. These are diagnostic criteria, not calibrated motion limits. | Existing settling implementation reused; corrected cold-path order pending hardware verification. |
+| S01 | Verify C07 disabled register edge first: in the F PRE-OP context, CW0000 readback, accepted disabled SW, alarm0, requested7, cache0, 261C0, PWM0 and configuration/transport checks. Position at this edge is an observation, not a stationary-reference pass. | VERIFIED in complete F: CW0000/SW0414, alarm0, PWM0, zero cache and 261C0. |
+| S02 | Invalidate the pre-disable position anchor after the acknowledged disable. Do not compare post-disable samples against the obsolete anchor or demand stationary feedback before settling. No heartbeat, PDO, SYNC or target staging during this phase. | Ordering defect reproduced at 0129e1d (span5 before settling); F correction 4fcc0d3 VERIFIED in complete F. |
+| S03 | Acquire a new reference from the disabled-state read-only settling window, with all existing bounded sample, velocity, span and transport checks. The current F diagnostic uses five consecutive accepted raw velocity samples and a four-count position span within the bounded window. These are diagnostic criteria, not calibrated motion limits. | VERIFIED in complete F: initial velocity0005 then five accepted samples, span1, anchor001B773D. |
 | S04 | Only after S03 passes may the fresh reference be used in the existing neutral-cache validation. Failure or stale feedback blocks target staging; never reset the reference mid-active test to hide a span violation. | Existing inhibited neutral-cache evidence verified in earlier B/F runs; not physical tracking proof. |
 | S05 | Operational and later test prerequisites remain separate from stationarity; mode, register, transport, independent inhibition and authorization requirements must still be satisfied. | No change to production active-mode gate or active test limits. |
 | S06 | Resume only from independently established and exactly verified disabled PRE-OP checkpoint, with zero cache, zero SYNC control, no alarm, no pending traffic and expected configuration. Run S03 again; do not restore heartbeat from an unknown retained state. Resume eligibility expires if HB7F changes to HB04 during interruption, flashing or reset; reject entry rather than automatically recovering. | Existing resume guard; not a general recovery or automatic rearm transition. |
 
 **Regression invariant:** a disabled-edge observation may succeed while stationarity remains pending. It must not fail merely because the obsolete pre-disable reference differs from a post-disable sample. Conversely, a successful disabled-edge observation never substitutes for settling or permits a target write. A later active position-span rejection remains a rejection. Preserve register, feedback, transport and physical qualification verdicts separately.
 
-This ordering is implemented in the F diagnostic at 4fcc0d3, not yet a qualified production BOOT implementation. Any future production commissioning refactor must preserve the same dependency ordering and add regression coverage before release.
+This ordering is implemented at 4fcc0d3 and hardware-verified in the completed inhibited F diagnostic, not yet a qualified production BOOT implementation. Any future production commissioning refactor must preserve the same dependency ordering and add regression coverage before release.
 
 ## 3. Configuration and retained register dimensions
 
@@ -174,18 +189,21 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
 | N10 | Watchdog recovery with CW0000 retained | VERIFIED D05-h register-only | Review D08-B exact context | Not run |
 | C01–C06 | Logical CW/SW observations in mode 1 | Not run in mode1; mode7 CW0006/0007/000F separately verified in B | Verified register-only D05-t | Not run |
-| C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | VERIFIED register-only in earlier B/F; S01–S03 ordering correction pending hardware verification | Review exact context | Not run |
+| C07 | CW0000 response from healthy PRE-OP requested7 CW0002/SW0414 | VERIFIED F, S01–S03 corrected ordering also verified | Review exact context | Not run |
+| C10–C12 | Operational CW0006/0434 → CW0007/0437 → CW000F/0437 | VERIFIED F register-only | Mode1 C01–C06 separate | Not run |
+| C13 | Healthy Operational full-enable CW000F/0437 → CW0000/0434, alarm0/PWM0 | VERIFIED F register-only | Review exact context | Not run |
+| C14 | Disabled Operational to HB04/alarm0020, CW0000/0434 and cache/261C retained | VERIFIED F register-only | Review exact context | Not run |
 | C08 | CW0000 response while watchdog alarm04/0020 remains active | VERIFIED register-only D05-q: CW0000, SW0414 or0434, HB04/alarm0020 retained | Review | Not run |
 | P01 | Requested mode1 to mode7 | Verified D04J | Observed historical mode changes | Not run |
 | P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
 | P04 | Actual-mode verification | BLOCKED; 6061 unavailable observed, vendor clarification pending | BLOCKED; 6061 unavailable observed | Not run |
-| P05 | SYNC/cache behavior, 261C semantics | First changed-cache SYNC and watchdog/disable retention verified; second restore pending | Partial AS/AT/AF | Not run |
+| P05 | SYNC/cache behavior, 261C semantics | VERIFIED F two markers/restore, 261C0→1 and retained through disable/watchdog; initialization/recovery contract remains open | Partial AS/AT/AF | Not run |
 | P06 | Alarm-state fresh actual-position cache write/readback, CW0000 | VERIFIED register-only D05-f, clean D05-d retention; original transport event not reproduced | PRE-OP cache staging verified, different context | Not run |
 | P07 | RPDO4 observable gating in PRE-OP/Stop | Not run | Verified D05-G/S | Not run |
-| P08 | Changed cache / withheld / replacement / duplicate SYNC | Not run | Verified sampled cache AS/AT/AF; internal 261C semantics partial | Not run |
+| P08 | Changed cache / withheld / replacement / duplicate SYNC | F verified two withheld/applied markers and restore; replacement/duplicate not qualified on J1 | Verified sampled cache AS/AT/AF; internal 261C semantics partial | Not run |
 
-All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Revised D05-b uses five signed-velocity/position samples in each of the alarm-entry, recovered PRE-OP, and post-disable windows, plus the control response sample. Diagnostic raw velocity values restricted to 0/+1/-1 and a total encoder span of at most two counts across the session, based on J1 prior stationary evidence and existing neutral-reference convention. All other inhibition/state/zero-demand checks retained, with rated-voltage readback and explicit RPDO4 type check. This is not a calibrated movement limit or proof of physical inhibition. Revised D05-b stopped at 3 samples with encoder span 3 (bound 2), no heartbeat restoration or write, 19/19 TX. D05-n completed 60 feedback pairs in 04/0020: span4, net delta2, 59/60 near-zero, clean transport. Outlier raw value unavailable in supplied summary. Do not widen C07 guard; C08 is a distinct alarm-state disable-only observation with no heartbeat restoration. Corrected D05-q completed on J1: one CW0000 acknowledged and read back, HB04/alarm0020 retained, 38/38 TX, no errors/drops. Exact final SW omitted from summary (accepted set 0414/0434). Encoder endpoints differ by three counts; not physical stop proof. C07 remains open. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
+All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 was unresolved at the time of the following historical D05 characterization; now verified by F. Revised D05-b uses five signed-velocity/position samples in each of the alarm-entry, recovered PRE-OP, and post-disable windows, plus the control response sample. Diagnostic raw velocity values restricted to 0/+1/-1 and a total encoder span of at most two counts across the session, based on J1 prior stationary evidence and existing neutral-reference convention. All other inhibition/state/zero-demand checks retained, with rated-voltage readback and explicit RPDO4 type check. This is not a calibrated movement limit or proof of physical inhibition. Revised D05-b stopped at 3 samples with encoder span 3 (bound 2), no heartbeat restoration or write, 19/19 TX. D05-n completed 60 feedback pairs in 04/0020: span4, net delta2, 59/60 near-zero, clean transport. Outlier raw value unavailable in supplied summary. Do not widen C07 guard; C08 is a distinct alarm-state disable-only observation with no heartbeat restoration. Corrected D05-q completed on J1: one CW0000 acknowledged and read back, HB04/alarm0020 retained, 38/38 TX, no errors/drops. Exact final SW omitted from summary (accepted set 0414/0434). Encoder endpoints differ by three counts; not physical stop proof. C07 is now verified in F. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
 
 ### J1-CAN-01 transport incident and clean follow-up
 
@@ -210,9 +228,9 @@ This is the consolidated shared model, not a separate tracker. All existing evid
 | N12 NMT Stop and recovery | J2 D04H three cycles Stop silence/SDO timeout, addressed PRE-OP restores 7F | Verified J2 communication; not torque stop |
 | P07 RPDO4 gating | J2 D05-G/S no observed cache effect or TPDO4 in PRE-OP/Stop, cache unchanged after recovery | Verified sampled register behavior; hidden pending-buffer invalidation unknown, CAN-03/CAN-07 |
 | N08 application traffic and watchdog | J2 G no alarm under continued SDOs for 2.976s; GP application silence alarm after 2.131s from HB, retained CW000F/SW0437 | Partial; do not rely on vendor timeout as safety-rated stop; CAN-03 fault handling, CAN-07 stop validation |
-| C07 / C01–06 mode7 enable semantics | J1 healthy PRE-OP disable attempt stopped on diagnostic span; J2 mode1 observed 0007/0437 | CAN-02 blocker: vendor-supported state/enable interpretation or reviewed equivalent; never classify 0414/0434 as safe from raw status alone |
+| C07 / C10–C14 requested7 logical transitions | J1 complete F: PRE-OP disable, full logical enable, healthy Operational disable and watchdog retention verified | Register campaign complete; production mapping/qualification and physical stop distinct; never classify 0414/0434 as safe from raw status alone |
 | P04 actual mode | 6060 requested7 confirmed; 6061 silent on both families | CAN-02 blocker: manufacturer evidence of active-mode indication or reviewed equivalent; keep BOOT fail-closed |
-| P05 / P08 SYNC control | J2 AS/AT/AF cache staging, 5000 cycles, withheld/replacement/duplicate; 261C=1 after SYNC without explicit write; J1 261C0 retained before SYNC | CAN-02 conservative startup gate 261C=0; exact 261C transition/reset policy remains open. No arbitrary write or mode proof. CAN-03 strict cyclic transport, CAN-06 per-unit |
+| P05 / P08 SYNC control | J1 F both withheld/applied markers and restore; 261C0→1 retained at healthy disable and HB04. J2 AS/AT/AF 5000 cycles, withheld/replacement/duplicate | Register markers complete; conservative startup gate 261C=0 retained. Supported initialization/recovery and hidden pending-buffer invalidation still open. No arbitrary write or mode proof. CAN-03 strict cyclic transport, CAN-06 per-unit |
 | P06 cache initialization | J1 alarm-state write/readback, clean retention; J2 PRE-OP cache staging | Register verified in stated contexts; physical command/feedback equivalence and calibration CAN-07 |
 | N09 / C09 fault recovery authorization | Drive can clear alarm when heartbeat returns | Block autonomous rearm; controller latch independent of drive. Actual enabled recovery not authorized; CAN-03/CAN-07 |
 | G01 physical conversion / stopping | Nominal profiles known; effective gains, zero, travel and independent stop unqualified | CAN-07, no powered motion release |
@@ -326,3 +344,6 @@ Operator transcript from requested 0129e1d: cold HB05, six configuration writes 
 
 ### DCAN02-F resume entry rejected by watchdog state (15 Dec 2026)
 Operator log after requested 4fcc0d3 diagnostic correction / 755676e FSM documentation: passive HB04 stable35, TPDO1/3 each35, TPDO4 zero, application TX0; last TPDO1 data40771B003404, TPDO3 data41771B0000000000. STOPPED B_COLD_ENTRY, all F verdict fields zero, TX fence0/0 fail0, all transport error counters zero. Corrected settling path never reached. Healthy PRE-OP resume prerequisite S06 not satisfied; HB04 consistent with watchdog expiry during the interruption, but exact transition and alarm register not captured in this run. Prior evidence preserved. Resume availability is transient, not guaranteed across flashing/reset/delay; do not treat HB04 as healthy PRE-OP or automatically restore controller heartbeat. Use approved independently inhibited cold commissioning procedure and existing F entry gate. No source change, no new motion authorization. CAN-02 remains open.
+
+### DCAN02-F COMPLETE_REGISTER_CAMPAIGN (15 Dec 2026)
+Operator transcript following requested 4fcc0d3 diagnostic / 252d98d documentation: cold HB05, 261D7003, configuration ACK/readback; C07 before CW0002/SW0414 actual001B773A, after CW0000/SW0414 PWM0 actual001B773C, stationarity PENDING. Settling samples velocity0005 then FFFF/0000/0001/0000/FFFF, span1, anchor001B773D; S01–S04 ordering verified. PRE-OP neutral cache001B773D, addressed Start HB05; 6061 omitted per prior evidence. CW0006/SW0434, CW0007/SW0437, CW000F/SW0437 verified. First RPDO4 marker001B773E: before and withheld cache001B773D/261C0; after SYNC cache001B773E/261C1, SW0037. Second RPDO4 restore001B773D: before/withheld cache001B773E/261C1; after SYNC cache001B773D/261C1, SW0437. Healthy OP before disable CW000F/SW0437/alarm0/PWM0001, after explicit CW0000 ACK/readback CW0000/SW0434/alarm0/PWM0/cache001B773D/261C1/velocity0. Watchdog terminal HB04/alarm0020, same CW/SW/cache/261C/PWM/velocity. F_RESULT sync_restore1 healthy_disable1 terminal1 disable_attempted1 partial_disable0; markers2/rpdo2/sync2/hb9/span2, fence395/395 fail0, TEC/REC/errors/drops/events/trace drops0, quiet1, reasonNONE. B_VERDICT config1 healthy_disable1 logical_enable1 sync_cache1 actual_modeUNAVAILABLE_PREVIOUSLY_OBSERVED final_disable1 terminal1. All targeted J1 inhibited register checks complete; no repeated F or 6061 needed. Corrected S01–S03 sequencing now hardware verified; production BOOT adoption remains separate. No independent active-mode, physical motion/torque removal, hidden pending-target clearance or supported retained-state recovery proof. Current terminal HB04/261C1/nonzero cache is not eligible for automatic recovery; maintain independent inhibition and approved shutdown. CAN-02 remains open for vendor clarification and reviewed production integration/recovery contract. Exact local flashed HEAD not printed. Prior host67/67 reported after 5343739; no production source change in this evidence commit.
