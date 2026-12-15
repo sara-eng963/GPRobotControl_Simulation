@@ -1,6 +1,6 @@
 # AVATAR M CANopen — observed finite-state model
 
-**Latest CAN-02 cumulative status (15 Dec 2026):** J1 healthy PRE-OP disable and Operational logical enable sequence verified at register level; first synchronous cache application and watchdog/disable retention of 261C=1 verified in earlier runs; independent active mode BLOCKED (6061 timeout in Operational disabled context as well as earlier contexts); second marker/restore and healthy Operational disable remain incomplete. Latest B stopped on sampled position span5 after one RPDO4 with no SYNC. No further powered command authorized from interrupted state. See latest evidence entry below.
+**Latest CAN-02 cumulative status (15 Dec 2026):** J1 healthy PRE-OP disable and Operational logical enable sequence verified at register level; first synchronous cache application and watchdog/disable retention of 261C=1 verified in earlier runs; independent active mode BLOCKED (6061 timeout in Operational disabled context as well as earlier contexts); second marker/restore and healthy Operational disable remain incomplete. Latest F stopped on span5 after acknowledged PRE-OP CW0000, before stationary-reference acquisition; no controller heartbeat, RPDO or SYNC transmitted. Corrected ordering is normative in section 2A; implementation at 4fcc0d3 awaits hardware verification. Existing exact disabled PRE-OP resume gate must pass before continuation. See latest evidence entry below.
 
 **Status: PARTIAL / CAN-02 open.** Evidence-driven behavioral model, not a motion authorization or a complete CiA 402 implementation. One shared vendor behavioral model for J1–J3. J1 and J2 provide current physical evidence; J3 is unqualified. J4–J6 outside this campaign. Model the actuator as concurrent NMT, logical drive, and configuration/cache dimensions; physical inhibition and controller authorization are independent constraints.
 
@@ -83,6 +83,45 @@ stateDiagram-v2
 
 J2 audit records six ACK/readback pairs and final watchdog04/0020, not physical stop/enable qualification. J1 D05-b stopped before a controlword write because signed velocity raw FFFF differed from exact zero. Follow-up D04M verified its terminal HB04/0020, CW0002/SW0414, requested mode7. J1 disable transition remains OPEN; do not relax the guard without review. Identical CW/SW can coexist with healthy PRE-OP and watchdog alarm.
 
+## 2A. Controller commissioning sub-FSM: disable, settle, then acquire reference (normative)
+
+This is a controller-side ordering invariant, not an additional vendor drive state or a claim that CW0000 establishes physical torque removal. Independent physical inhibition remains mandatory for the inhibited bench campaign. A pre-disable position reference must never be used to judge the post-disable stationary settling window.
+
+```mermaid
+stateDiagram-v2
+    state "Pre-disable reference / not valid for later settling" as OLD
+    state "Disabled register edge verified / stationarity pending" as DIS
+    state "Read-only stationary settling" as SET
+    state "Fresh stationary reference acquired" as REF
+    state "Neutral cache verified" as CACHE
+    state "Inhibited Operational prerequisites" as OP
+    state "Blocked / no further demand" as BLOCK
+    OLD --> DIS: S01 CW0000 ACK/readback + disabled context
+    DIS --> SET: S02 invalidate obsolete reference
+    SET --> REF: S03 bounded stationary window passes
+    REF --> CACHE: S04 fresh actual-position cache verification
+    CACHE --> OP: S05 reviewed entry prerequisites only
+    OLD --> BLOCK: register or transport failure
+    DIS --> BLOCK: disabled context mismatch
+    SET --> BLOCK: settling or transport failure
+    REF --> BLOCK: stale or inconsistent feedback
+    CACHE --> BLOCK: cache or configuration mismatch
+    BLOCK --> DIS: S06 independently established exact disabled PRE-OP resume
+```
+
+| ID | Required ordering / acceptance | Evidence and disposition |
+|---|---|---|
+| S01 | Verify C07 disabled register edge first: in the F PRE-OP context, CW0000 readback, accepted disabled SW, alarm0, requested7, cache0, 261C0, PWM0 and configuration/transport checks. Position at this edge is an observation, not a stationary-reference pass. | C07 register edge verified in earlier B/F logs; latest F ACK/readback only before abort. |
+| S02 | Invalidate the pre-disable position anchor after the acknowledged disable. Do not compare post-disable samples against the obsolete anchor or demand stationary feedback before settling. No heartbeat, PDO, SYNC or target staging during this phase. | Ordering defect reproduced at 0129e1d (span5 before settling); F correction 4fcc0d3. Hardware verification pending. |
+| S03 | Acquire a new reference from the disabled-state read-only settling window, with all existing bounded sample, velocity, span and transport checks. The current F diagnostic uses five consecutive accepted raw velocity samples and a four-count position span within the bounded window. These are diagnostic criteria, not calibrated motion limits. | Existing settling implementation reused; corrected cold-path order pending hardware verification. |
+| S04 | Only after S03 passes may the fresh reference be used in the existing neutral-cache validation. Failure or stale feedback blocks target staging; never reset the reference mid-active test to hide a span violation. | Existing inhibited neutral-cache evidence verified in earlier B/F runs; not physical tracking proof. |
+| S05 | Operational and later test prerequisites remain separate from stationarity; mode, register, transport, independent inhibition and authorization requirements must still be satisfied. | No change to production active-mode gate or active test limits. |
+| S06 | Resume only from independently established and exactly verified disabled PRE-OP checkpoint, with zero cache, zero SYNC control, no alarm, no pending traffic and expected configuration. Run S03 again; do not restore heartbeat from an unknown retained state. | Existing resume guard; not a general recovery or automatic rearm transition. |
+
+**Regression invariant:** a disabled-edge observation may succeed while stationarity remains pending. It must not fail merely because the obsolete pre-disable reference differs from a post-disable sample. Conversely, a successful disabled-edge observation never substitutes for settling or permits a target write. A later active position-span rejection remains a rejection. Preserve register, feedback, transport and physical qualification verdicts separately.
+
+This ordering is implemented in the F diagnostic at 4fcc0d3, not yet a qualified production BOOT implementation. Any future production commissioning refactor must preserve the same dependency ordering and add regression coverage before release.
+
 ## 3. Configuration and retained register dimensions
 
 ```mermaid
@@ -129,19 +168,19 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N04 | Watchdog recovery to PRE-OP | Verified D04N | Review exact context | Not run |
 | N06 | Alternate watchdog recovery to Operational | Not run in this context | Observed D08-B | Not run |
 | N07 | NMT reset and retention | Open | Verified D05-K/A | Not run |
-| N11 | NMT Start | Not run | Verified D05-O | Not run |
+| N11 | NMT Start | Verified B/F inhibited register context | Verified D05-O | Not run |
 | N12 | NMT Stop and PRE-OP recovery | Not run | Verified D04H | Not run |
 | N08 | Watchdog with ongoing application traffic | Open | Partial D08-G/GP | Not run |
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
 | N10 | Watchdog recovery with CW0000 retained | VERIFIED D05-h register-only | Review D08-B exact context | Not run |
-| C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
-| C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | OPEN: STOPPED before write; D05-n span4, 59/60 near-zero | Review exact context | Not run |
+| C01–C06 | Logical CW/SW observations in mode 1 | Not run in mode1; mode7 CW0006/0007/000F separately verified in B | Verified register-only D05-t | Not run |
+| C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | VERIFIED register-only in earlier B/F; S01–S03 ordering correction pending hardware verification | Review exact context | Not run |
 | C08 | CW0000 response while watchdog alarm04/0020 remains active | VERIFIED register-only D05-q: CW0000, SW0414 or0434, HB04/alarm0020 retained | Review | Not run |
 | P01 | Requested mode1 to mode7 | Verified D04J | Observed historical mode changes | Not run |
 | P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
-| P04 | Actual-mode verification | Open, 6061 timeout | Open, 6061 timeout | Not run |
-| P05 | SYNC/cache behavior, 261C semantics | 261C=0 retained post-N10; functional SYNC open | Partial AS/AT/AF | Not run |
+| P04 | Actual-mode verification | BLOCKED; 6061 unavailable observed, vendor clarification pending | BLOCKED; 6061 unavailable observed | Not run |
+| P05 | SYNC/cache behavior, 261C semantics | First changed-cache SYNC and watchdog/disable retention verified; second restore pending | Partial AS/AT/AF | Not run |
 | P06 | Alarm-state fresh actual-position cache write/readback, CW0000 | VERIFIED register-only D05-f, clean D05-d retention; original transport event not reproduced | PRE-OP cache staging verified, different context | Not run |
 | P07 | RPDO4 observable gating in PRE-OP/Stop | Not run | Verified D05-G/S | Not run |
 | P08 | Changed cache / withheld / replacement / duplicate SYNC | Not run | Verified sampled cache AS/AT/AF; internal 261C semantics partial | Not run |
