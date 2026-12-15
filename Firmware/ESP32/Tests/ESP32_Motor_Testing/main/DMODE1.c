@@ -570,10 +570,12 @@ static int mode1_choice(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if(TEST_JOINT!=1U&&TEST_JOINT!=2U){printf("DMODE1_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+    if(TEST_JOINT!=1U&&TEST_JOINT!=2U&&!(TEST_JOINT==3U&&TEST_NODE==3U)){printf("DMODE1_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
 #ifdef DMODE1_CONFIG_IMAGE
     if(!J2_CONFIG_ONLY){printf("DMODE1_END,BLOCKED,reason=CONFIG_JOINT\n");return;}
 #endif
+    if(TEST_JOINT==3U)
+        printf("J3 Mode1 candidate: J1 raw-count campaign, not calibrated travel. Independently verify J3 physical travel/stopping envelope for the full profile, known clean command history, secured fixture and independent fault containment before arming. No production release.\n");
     if(TEST_JOINT==2U&&!J2_CONFIG_ONLY)
         printf("J2 Mode1 candidate: same raw-count campaign as J1, not calibrated travel. Local authorization requires independently verified physical travel/stopping envelope for the full raw profile, known clean command history, and reviewed independent fault containment for prior moving CAN/driver faults. No production release.\n");
     if(J2_CONFIG_ONLY)printf("J2 configuration-only: a audits; r verifies known clean entry and independently maintained physical torque isolation, disables with CW0 if required, sets 1016:01 to node127/1000ms, verifies readback. No motion, HB restoration or persistent save.\n");
@@ -581,6 +583,9 @@ void app_main(void){
     if(!J2_CONFIG_ONLY)printf("a = upload-only audit; r = normal isolated preparation; b = J2 interrupted absolute SDO fault: one CW0 and readback ONLY, independent continuous torque isolation required; c = clean SDO-only shutdown watchdog restart ONLY with independently established completed clean history and pending-demand clearance, then separate arm. b completion does NOT qualify c. 0 cancels.\n");
     const int choice=mode1_choice();
     if(!choice){printf("DMODE1_END,CANCELLED\n");return;}
+    if(TEST_JOINT==3U&&choice!='a'&&choice!='r'){
+        printf("DMODE1_END,BLOCKED,reason=J3_RECOVERY_NOT_QUALIFIED\n");return;
+    }
     boot_audit_only=choice=='a';boot_fault_disable=choice=='b';boot_clean_restart=choice=='c';
     if(!d2d_bus_init()){printf("DMODE1_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
