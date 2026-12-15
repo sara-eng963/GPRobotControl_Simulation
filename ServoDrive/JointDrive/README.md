@@ -75,6 +75,48 @@ implicitly; reject missing responses, wrong widths and mismatched values. This
 implements the configuration contract, not the physical proof of mode 7 or SYNC
 latching. Existing operator authorization remains mandatory before drive enable.
 
+### AVATAR mode evidence (F11)
+
+BOOT separately verifies the one-byte requested-mode readback (6060) and
+active-mode display (6061). D04J demonstrated the former on J2 but no reply
+for the latter. A missing response is not proof that an object is unsupported.
+D08-AS/AT verify inhibited cache staging and SYNC behavior, not powered mode
+execution. No alternative active-mode acceptance mechanism is yet qualified;
+6061 timeout or any other failed active-mode verification remains a motion
+release blocker. Requested-mode failure has its own BOOT error and cannot be
+converted into a successful mode check. No automatic fallback or motion
+permission is introduced.
+
+### AVATAR statusword discrepancy (F04)
+
+Inhibited J2 tests observed 0000/0414, 0006/0434, 0007/0437,
+000F/0437, 0002/0434 and 0000/0434. The generic CiA-402 decoder is
+unchanged: 0414 and 0434 are unknown and 0437 decodes as operation
+enabled. BOOT rejects ambiguous pre-enable states and rejects an enabled
+indication unless the last acknowledged command was explicitly enable
+operation. A 0007/0437 observation is a fault, not successful commissioning.
+Do not use generic switch-on as a validated AVATAR disable command.
+Register observations do not qualify torque inhibition, braking, physical
+stop, or an alternative AVATAR enable sequence. No powered motion approval
+or vendor-specific state remapping is introduced.
+
+### Position conversion (P09 candidate)
+
+Raw RPDO4/TPDO4 use signed two's-complement 32-bit little-endian counts.
+The nominal 32768 counts/motor revolution times reducer ratio is a model,
+not an installed calibration. D06 c on J2 observed 260A=32768 and
+260B=8192, but the electronic ratio 4 is not the mechanical reduction.
+The stationary 6064 readings do not establish physical gain or zero.
+The calibrated-scale constructor accepts an independently measured
+effective joint gain, direction and raw mechanical-zero offset; it does
+not infer those values from electronic gearing. Invalid/overflowing
+scales and unrepresentable targets are rejected without changing outputs.
+Command and feedback gain may differ: characterize 607A and 6064 separately.
+Existing application states assume a common scale and neutral-cache
+equality; verify that equivalence for every installed axis before using
+them for powered motion. No per-axis calibration or physical limit is
+invented, and no motion authorization is granted by this constructor.
+
 ## Regression checks
 
 The root CMake project registers standalone fake-drive tests for BOOT,

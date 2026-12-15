@@ -40,10 +40,24 @@ typedef struct
 /*
  * Initialize the scale with the manual encoder scale and caller-supplied
  * reducer ratio. Direction defaults to +1 and zero offset to 0.
+ * This is a nominal model, not evidence of installed joint calibration.
  */
 bool avatar_m_position_scale_default(
     AvatarMPositionScale *scale,
     double reduction_ratio
+);
+
+/* Construct a scale from independently measured effective counts per
+ * output revolution, with explicit reducer, direction and zero. The measured
+ * gain incorporates any electronic scaling; do not multiply by the vendor
+ * electronic gear ratio again. Construct command and feedback scales
+ * separately if their physical gains differ. This does not authorize motion. */
+bool avatar_m_position_scale_from_calibration(
+    AvatarMPositionScale *scale,
+    double reduction_ratio,
+    double measured_units_per_joint_rev,
+    int direction,
+    int32_t zero_offset_units
 );
 
 bool avatar_m_position_scale_valid(

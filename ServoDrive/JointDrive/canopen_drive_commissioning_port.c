@@ -91,6 +91,8 @@ static bool begin_operation(void *context, DriveCommissionOperation operation,
             return canopen_master_begin_read_heartbeat_consumer(master, axis, now_ms);
         case DRIVE_COMMISSION_SET_INTERPOLATION_MODE:
             return canopen_master_begin_set_interpolation_mode(master, axis, now_ms);
+        case DRIVE_COMMISSION_READ_REQUESTED_MODE:
+            return canopen_master_begin_read_work_mode(master, axis, now_ms);
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
             return canopen_master_begin_read_mode_display(master, axis, now_ms);
         case DRIVE_COMMISSION_READ_STATUSWORD:

@@ -502,7 +502,7 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_VERIFY_INTERPOLATION_MODE,
+                    BOOT_PHASE_VERIFY_REQUESTED_MODE,
                     now_ms
                 );
 
@@ -552,13 +552,19 @@ StateStepResult state_boot_step(
             return STATE_STEP_RUNNING;
         }
 
+        case BOOT_PHASE_VERIFY_REQUESTED_MODE:
         case BOOT_PHASE_VERIFY_INTERPOLATION_MODE:
         {
+            /* Requested mode is not independent evidence of the active mode. */
+            const bool requested = boot->phase == BOOT_PHASE_VERIFY_REQUESTED_MODE;
+            const BootError error = requested ? BOOT_ERROR_REQUESTED_MODE
+                                              : BOOT_ERROR_MODE_VERIFICATION;
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_CONFIGURE_RPDO4,
+                    requested ? BOOT_PHASE_VERIFY_INTERPOLATION_MODE
+                              : BOOT_PHASE_CONFIGURE_RPDO4,
                     now_ms
                 );
 
@@ -568,11 +574,13 @@ StateStepResult state_boot_step(
             if (!boot->transaction_started)
             {
                 if (!drive_commissioning_port_begin(commissioning,
-                        DRIVE_COMMISSION_READ_MODE_DISPLAY, boot->axis_index, 0U, now_ms))
+                        requested ? DRIVE_COMMISSION_READ_REQUESTED_MODE
+                                  : DRIVE_COMMISSION_READ_MODE_DISPLAY,
+                        boot->axis_index, 0U, now_ms))
                 {
                     return boot_fail(
                         boot,
-                        BOOT_ERROR_MODE_VERIFICATION,
+                        error,
                         (int)boot->axis_index + 1
                     );
                 }
@@ -599,12 +607,16 @@ StateStepResult state_boot_step(
 
             if (
                 sdo == BOOT_SDO_FAILED ||
-                (uint8_t)value != (uint8_t)commissioning->expected_mode_display
+                value != (uint32_t)commissioning->expected_mode_display
             )
             {
+                printf("BOOT: %s verification failed axis=%u value=%lu\n",
+                       requested ? "requested mode" : "active mode display",
+                       (unsigned)boot->axis_index + 1U,
+                       (unsigned long)value);
                 return boot_fail(
                     boot,
-                    BOOT_ERROR_MODE_VERIFICATION,
+                    error,
                     (int)boot->axis_index + 1
                 );
             }
@@ -691,11 +703,15 @@ StateStepResult state_boot_step(
                                  (int)boot->axis_index + 1);
             const uint16_t drive_state = cia402_get_state(
                 (uint16_t)raw_statusword);
-            if (cia402_is_fault(drive_state) ||
-                cia402_is_quick_stop(drive_state) ||
-                drive_state == CIA402_STATE_OPERATION_ENABLED)
+            /* Noncanonical AVATAR observations (e.g. 0414/0434) are
+             * not independently verified disabled states. Never open the
+             * authorization window for unknown or already enabled states. */
+            if (!boot_disabled_state(drive_state)) {
+                printf("BOOT: pre-enable state rejected axis=%u sw=0x%04X\n",
+                       (unsigned)boot->axis_index + 1U, (unsigned)raw_statusword);
                 return boot_fail(boot, BOOT_ERROR_DRIVE_STATE,
                                  (int)boot->axis_index + 1);
+            }
             boot->axis_index++;
             return STATE_STEP_RUNNING;
         }
@@ -856,10 +872,20 @@ StateStepResult state_boot_step(
 
                 if (drive_state == CIA402_STATE_OPERATION_ENABLED)
                 {
-                    if (boot->drive_enable_attempts == 0U)
+                    /* F04: J2 reported 0437 after 0007. Do not silently
+                     * promote a switch-on command into an enable command,
+                     * or accept an already-enabled drive on restart. */
+                    if (boot->drive_enable_attempts == 0U ||
+                        boot->pending_controlword != CIA402_CONTROLWORD_ENABLE_OPERATION) {
+                        printf("BOOT: unexpected enabled state axis=%u cw=0x%04X sw=0x%04X\n",
+                               (unsigned)boot->axis_index + 1U,
+                               (unsigned)boot->pending_controlword,
+                               (unsigned)raw_statusword);
                         return boot_fail(boot, BOOT_ERROR_DRIVE_STATE, (int)boot->axis_index+1);
+                    }
                     boot->axis_index++;
                     boot->drive_enable_attempts = 0U;
+                    boot->pending_controlword = 0U;
                     return STATE_STEP_RUNNING;
                 }
 

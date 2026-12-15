@@ -22,18 +22,35 @@ bool avatar_m_position_scale_default(
         return false;
     }
 
-    scale->units_per_motor_rev =
-        AVATAR_M_MANUAL_UNITS_PER_MOTOR_REV;
+    const AvatarMPositionScale candidate = {
+        .units_per_motor_rev = AVATAR_M_MANUAL_UNITS_PER_MOTOR_REV,
+        .reduction_ratio = reduction_ratio,
+        .direction = 1,
+        .zero_offset_units = 0
+    };
+    if (!avatar_m_position_scale_valid(&candidate)) return false;
+    *scale = candidate;
+    return true;
+}
 
-    scale->reduction_ratio =
-        reduction_ratio;
+bool avatar_m_position_scale_from_calibration(
+    AvatarMPositionScale *scale, double reduction_ratio,
+    double measured_units_per_joint_rev, int direction,
+    int32_t zero_offset_units)
+{
+    if (scale == NULL || !isfinite(reduction_ratio) ||
+        reduction_ratio <= 0.0 || !isfinite(measured_units_per_joint_rev) ||
+        measured_units_per_joint_rev <= 0.0)
+        return false;
 
-    scale->direction =
-        1;
-
-    scale->zero_offset_units =
-        0;
-
+    const AvatarMPositionScale candidate = {
+        .units_per_motor_rev = measured_units_per_joint_rev / reduction_ratio,
+        .reduction_ratio = reduction_ratio,
+        .direction = direction,
+        .zero_offset_units = zero_offset_units
+    };
+    if (!avatar_m_position_scale_valid(&candidate)) return false;
+    *scale = candidate;
     return true;
 }
 
@@ -47,6 +64,8 @@ bool avatar_m_position_scale_valid(
         scale->units_per_motor_rev > 0.0 &&
         isfinite(scale->reduction_ratio) &&
         scale->reduction_ratio > 0.0 &&
+        isfinite(scale->units_per_motor_rev * scale->reduction_ratio) &&
+        scale->units_per_motor_rev * scale->reduction_ratio > 0.0 &&
         (
             scale->direction == 1 ||
             scale->direction == -1
@@ -123,14 +142,10 @@ bool avatar_m_position_units_to_joint_rad(
         (double)position_units -
         (double)scale->zero_offset_units;
 
-    *joint_rad =
-        (
-            delta_units /
-            units_per_joint_rev
-        ) *
-        (2.0 * M_PI) *
-        (double)scale->direction;
-
-    return
-        isfinite(*joint_rad);
+    const double angle =
+        (delta_units / units_per_joint_rev) *
+        (2.0 * M_PI) * (double)scale->direction;
+    if (!isfinite(angle)) return false;
+    *joint_rad = angle;
+    return true;
 }

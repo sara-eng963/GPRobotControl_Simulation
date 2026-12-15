@@ -23,6 +23,8 @@ typedef struct {
     unsigned rpdo4_writes;
     uint16_t heartbeat_period[JOINT_DRIVE_AXES];
     uint8_t rpdo4_type[JOINT_DRIVE_AXES];
+    unsigned requested_mode_case, requested_mode_reads;
+    uint8_t requested_mode[JOINT_DRIVE_AXES];
     unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
     bool faulted_statusword;
     bool feedback_valid;
@@ -30,6 +32,8 @@ typedef struct {
     unsigned transactions;
     unsigned commands;
     unsigned controlword_writes;
+    uint16_t premature_enable_controlword;
+    unsigned explicit_enable_writes;
     unsigned neutral_writes,neutral_reads,neutral_failure;
     uint32_t actual_raw[JOINT_DRIVE_AXES],target_raw[JOINT_DRIVE_AXES];
     uint16_t statusword[JOINT_DRIVE_AXES];
@@ -166,6 +170,12 @@ static DriveOperationResult result(void *ctx)
         r.abort_code=0x06020000U;
         return r;
     }
+    if(f->operation==DRIVE_COMMISSION_READ_REQUESTED_MODE && f->operation_axis==1U &&
+       (f->requested_mode_case==1U || f->requested_mode_case==4U || f->requested_mode_case==5U)) {
+        r.status=f->requested_mode_case==1U ? DRIVE_OPERATION_TIMEOUT :
+                 f->requested_mode_case==4U ? DRIVE_OPERATION_ABORT : DRIVE_OPERATION_TRANSPORT_ERROR;
+        return r;
+    }
     if(f->operation==DRIVE_COMMISSION_READ_MODE_DISPLAY && f->operation_axis==1U && f->mode_display_case==1U){
         r.status=DRIVE_OPERATION_TIMEOUT;
         return r;
@@ -195,6 +205,7 @@ static DriveOperationResult result(void *ctx)
             /* Deliberate mock side effect: verify final configuration after mode
              * selection even if a future firmware changes its PDO defaults. */
             f->rpdo4_type[f->operation_axis]=255U;
+            f->requested_mode[f->operation_axis]=7U;
             r.is_write_ok=true;
             break;
         case DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS:
@@ -224,6 +235,13 @@ static DriveOperationResult result(void *ctx)
             }
             break;
         }
+        case DRIVE_COMMISSION_READ_REQUESTED_MODE:
+            ++f->requested_mode_reads;
+            r.is_read=true;
+            r.data_size=(f->operation_axis==1U && f->requested_mode_case==3U)?2U:1U;
+            r.value=(f->operation_axis==1U && f->requested_mode_case==2U)?1U:
+                f->requested_mode[f->operation_axis];
+            break;
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
             r.is_read=true; r.data_size=(f->operation_axis==1U && f->mode_display_case==3U)?2U:1U;
             r.value=(f->operation_axis==1U && f->mode_display_case==2U)?1U:7U;
@@ -236,7 +254,10 @@ static DriveOperationResult result(void *ctx)
             /* Test-only CiA-402 transitions on actual requested controlword.
              * An invalid order is rejected, never silently enabled. */
             uint16_t *status=&f->statusword[f->operation_axis];
-            if(*status==0x0040U && f->operation_arg==0x0006U) *status=0x0021U;
+            if(f->operation_arg==0x000FU) ++f->explicit_enable_writes;
+            if(f->operation_axis==1U && f->premature_enable_controlword!=0U &&
+               f->operation_arg==f->premature_enable_controlword) *status=0x0437U;
+            else if(*status==0x0040U && f->operation_arg==0x0006U) *status=0x0021U;
             else if(*status==0x0021U && f->operation_arg==0x0007U) *status=0x0023U;
             else if(*status==0x0023U && f->operation_arg==0x000FU) *status=0x0027U;
             else { r.status=DRIVE_OPERATION_ABORT; break; }
@@ -371,6 +392,8 @@ int main(void)
     CHECK(fake.rpdo4_writes==JOINT_DRIVE_AXES &&
           fake.startup_reads==JOINT_DRIVE_AXES*AVATAR_M_STARTUP_CHECK_COUNT,
           "BOOT configures all RPDO4 types and verifies all startup checks");
+    CHECK(fake.requested_mode_reads==JOINT_DRIVE_AXES,
+          "BOOT independently reads back every requested mode");
     CHECK(fake.transactions>=50U,
           "BOOT performs per-drive identities, heartbeat and mode transactions");
 
@@ -425,6 +448,43 @@ int main(void)
           fake.controlword_writes==0U && fake.commands==0U,
           "BOOT rejects an already-enabled axis before authorization");
 
+    /* F04: observed raw states are not canonical disabled evidence. */
+    const uint16_t ambiguous_status[]={0x0414U,0x0434U,0xFFFFU,0x0000U};
+    for(unsigned i=0U;i<sizeof ambiguous_status/sizeof ambiguous_status[0];++i){
+        fake_init(&fake);
+        fake.statusword[1]=ambiguous_status[i];
+        state_boot_enter(&boot);
+        CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+              boot.error==BOOT_ERROR_DRIVE_STATE && boot.failed_axis==2 &&
+              !boot.preenable_status_checked && fake.neutral_writes==0U &&
+              fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT refuses ambiguous pre-enable state before authorization");
+    }
+    /* Replay J2's 0007/0437 anomaly and early enable after shutdown.
+     * Axis 1 may already have finished its canonical sequence; axis 2
+     * must not be accepted and no PDO cycle may start. */
+    const uint16_t premature[]={0x0006U,0x0007U};
+    for(unsigned i=0U;i<sizeof premature/sizeof premature[0];++i){
+        fake_init(&fake);
+        fake.premature_enable_controlword=premature[i];
+        state_boot_enter(&boot);
+        now=0U; status=STATE_STEP_RUNNING;
+        while(now<1000U && status==STATE_STEP_RUNNING && boot.phase!=BOOT_PHASE_WAIT_AUTHORIZATION)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_RUNNING && boot.phase==BOOT_PHASE_WAIT_AUTHORIZATION,
+              "F04 fixture reaches explicit authorization gate");
+        boot.drive_enable_authorized=true;
+        while(now<2000U && status==STATE_STEP_RUNNING)
+            status=state_boot_step(&boot,&commissioning,&motion,now++);
+        CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_DRIVE_STATE &&
+              boot.failed_axis==2 && fake.explicit_enable_writes==1U &&
+              fake.controlword_writes==4U+i && fake.commands==0U,
+              "BOOT rejects enabled status after a non-enable controlword");
+        CHECK(state_boot_step(&boot,&commissioning,&motion,2001U)==STATE_STEP_FAILED &&
+              fake.commands==0U && fake.explicit_enable_writes==1U,
+              "Unexpected enabled state cannot automatically advance or retry");
+    }
+
     fake_init(&fake);
     state_boot_enter(&boot);
     now=0U; status=STATE_STEP_RUNNING;
@@ -458,6 +518,16 @@ int main(void)
         }
     }
 
+    for(unsigned c=1U;c<=5U;++c){
+        fake_init(&fake);
+        fake.requested_mode_case=c;
+        state_boot_enter(&boot);
+        CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+              boot.error==BOOT_ERROR_REQUESTED_MODE && boot.failed_axis==2 &&
+              !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U,
+              "BOOT rejects requested-mode timeout/mismatch/width/abort/transport failure");
+    }
+
     /* Hardware audit F11: node 2 mode-display failure must stop commissioning
      * before any NMT Start, enable controlword or target cycle. */
     const char *mode_cases[]={"6061 timeout","6061 wrong mode","6061 wrong width"};
@@ -467,6 +537,7 @@ int main(void)
         state_boot_enter(&boot);
         bool rejected=simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
             boot.error==BOOT_ERROR_MODE_VERIFICATION && boot.failed_axis==2 &&
+            fake.requested_mode_reads==JOINT_DRIVE_AXES &&
             !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U;
         printf("MODE_AUDIT,%s,axis=%d,error=%d,controlwords=%u,targets=%u\n",
                mode_cases[c-1],boot.failed_axis,(int)boot.error,fake.controlword_writes,fake.commands);
