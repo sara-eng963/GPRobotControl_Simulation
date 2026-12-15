@@ -154,6 +154,26 @@ timestamps. First compile existing DPROD image on installed Windows ESP-IDF,
 without flash; check actual local SDK implementation. Keep production motion
 veto, prior hardware evidence and open TWAI failure investigations intact.
 
+## Current work order (15 Dec 2026)
+
+Operator requires CAN-02 closure before CAN-03 resumes. CAN-02 IN PROGRESS;
+CAN-03 PAUSED. Preserve existing commits and verified host results.
+Windows DPROD build at f8f182c was interrupted by dependency-file/path-length
+failure; retry deferred.
+
+Closure order:
+1. Resolve mode verification (6060 vs silent 6061), vendor control/status
+   semantics (0414/0434, 0007/0437), and mode-7 261C initialization/retention
+   using manufacturer clarification or independently reviewed equivalent
+   evidence. Preserve prior J2 D04J/D05-t/AS/AT/AF observations; do not repeat
+   accepted tests solely for counts.
+2. Implement and regress the supported commissioning contract without
+   converting silence to success or weakening motion authorization.
+3. Review closure evidence and remaining per-unit commissioning, calibration,
+   and stop dependencies. Preserve CAN-06/CAN-07 scope; do not silently waive
+   or reassign unmet CAN-02 criteria.
+No motion or state-changing hardware procedure authorized by this update.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
