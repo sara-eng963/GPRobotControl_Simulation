@@ -187,8 +187,8 @@ if("${TEST}" STREQUAL "DINIT" AND (NOT D2D_TX_IDLE_FENCE OR NOT (("${TEST_JOINT}
 endif()
 
 if("${TEST}" STREQUAL "DSTOP")
-    if(NOT "${TEST_JOINT}" STREQUAL "3" OR NOT "${TEST_NODE}" STREQUAL "3" OR NOT D2D_TX_IDLE_FENCE)
-        message(FATAL_ERROR "DSTOP requires fenced J3/node3")
+    if(NOT D2D_TX_IDLE_FENCE OR NOT (("${TEST_JOINT}" STREQUAL "1" AND "${TEST_NODE}" STREQUAL "1") OR ("${TEST_JOINT}" STREQUAL "3" AND "${TEST_NODE}" STREQUAL "3")))
+        message(FATAL_ERROR "DSTOP requires fenced J1/node1 or J3/node3")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DSTOP_IMAGE=1)
 endif()
