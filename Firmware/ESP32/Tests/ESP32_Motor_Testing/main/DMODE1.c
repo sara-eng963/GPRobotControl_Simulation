@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "test_console.h"
+#include "drive_init.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -194,7 +195,7 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
     return fail("SETTLE_TIMEOUT");
 }
 static bool entry(void){
-    uint32_t cw,producer,consumer=0,current,cache,v,cur,startup_pwm;
+    uint32_t cw,producer,consumer=0,current,cache,v,cur,startup_pwm,node,mode,sync,velocity;
     Sample s={0};
     const int64_t end=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<end){
@@ -202,27 +203,25 @@ static bool entry(void){
         if(d2d_pop(&r)){if(!observe(&r))return false;}
         else (void)d2d_wait(end);
     }
-    if(!fresh()||!eq(0x2615,0,2,NODE)||!eq(0x6060,0,1,1U)||
-       !eq(0x261C,0,2,0U)||!rd(0x2613,0,2,&startup_pwm)||
-       !eq(0x60FF,0,4,0U)||!rd(0x6040,0,2,&cw)||
+    if(!fresh()||!rd(0x2615,0,2,&node)||!rd(0x6060,0,1,&mode)||
+       !rd(0x261C,0,2,&sync)||!rd(0x2613,0,2,&startup_pwm)||
+       !rd(0x60FF,0,4,&velocity)||!rd(0x6040,0,2,&cw)||
        !rd(0x607A,0,4,&cache)||!sample(&s)||
        !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
        !rd(0x261D,0,2,&current)||!rd(0x6079,0,2,&v)||
        !rd(0x6078,0,2,&cur))return false;
     printf("MODE1_STARTUP_PWM,cw=%04" PRIX32 ",sw=%04" PRIX32 ",raw=%04" PRIX32 "\n",cw,s.sw,startup_pwm);
-    /* Prior J1 cold-entry evidence: CW0002/SW0414 can report signed
-     * PWM even before any controller write. This is not physical
-     * torque-off evidence. Only the observed cold CW0002/SW0414
-     * pair may reach the existing explicit disable with independent
-     * torque inhibition active. CW0000 with nonzero PWM is rejected. */
-    if(startup_pwm!=0U&&(cw!=2U||s.sw!=0x0414U))
-        return fail("UNEXPECTED_STARTUP_PWM");
-    if((cw!=0U&&cw!=2U)||!disabled(s.sw)||!idle(s.vel)||
-       (cache!=0U&&dist(signed_pos(cache),s.pos)>4)||
-       (producer!=100U&&producer!=1000U)||
-       (consumer!=0U&&consumer!=0x007F07D0U&&consumer!=0x007F03E8U)||
-       (current!=7003U&&current!=CURRENT_CANDIDATE)||
-       v*10U<324U*327U||v*10U>396U*327U||cur>100U)
+    const DriveInitSnapshot init={.cw=cw,.sw=s.sw,.pwm=startup_pwm,.alarm=s.alarm,
+        .mode=mode,.sync=sync,.cache=cache,.velocity_target=velocity,.position=(uint32_t)s.pos,
+        .velocity=s.vel,.current=cur};
+    const DriveInitProfile profile={.node=node,.producer=producer,.consumer=consumer,
+        .current_limit=current,.voltage=v};
+    const DriveInitClass entry_class=drive_init_classify(5U,&init,&profile,NODE);
+    printf("MODE1_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
+    /* Mode1 does not change mode or SYNC. Retain the original
+     * mode-specific neutral-cache and configuration preconditions. */
+    if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||
+       (cache!=0U&&dist(signed_pos(cache),s.pos)>4))
         return fail("COLD_ENTRY_PROFILE");
     consumer_required=consumer!=0U;
     hb_period=producer==100U?300000LL:1500000LL;
@@ -253,7 +252,7 @@ static bool arm_confirm(void){
     arm_window=true;
     printf("MODE1_PREPARED,reference=%" PRId32 ",step=%" PRId32 ",rpm=%u,accel=%u\n",
            reference,(int32_t)STEP_COUNTS,PROFILE_RPM,PROFILE_ACCEL);
-    printf("Only if unloaded secured fixture, full shaft/cable clearance, verified independent cutoff and known cold entry: release independent torque inhibition and enter r within 30 s. 0 stops/cancels. No person near moving parts.\n");
+    printf("Only if unloaded secured fixture, full shaft/cable clearance, verified independent cutoff, qualified entry and independently qualified pending-target clearance after any preceding fault: release independent torque inhibition and enter r within 30 s. 0 stops/cancels. No person near moving parts.\n");
     fflush(stdout);
     const int64_t end=clock_us()+30000000LL;
     unsigned count=0;int first=0;
@@ -335,7 +334,7 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE1_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode1 only. Confirm known cold entry, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
+    printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
     if(!test_confirm_run()){printf("DMODE1_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE1_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
