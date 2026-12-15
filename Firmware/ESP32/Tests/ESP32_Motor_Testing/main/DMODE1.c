@@ -31,6 +31,10 @@
 /* J2 gets a longer bounded moving-target observation window; keep
  * the original position tolerance, all guards and session deadline. */
 #define MOVE_SETTLE_TIMEOUT_MS ((TEST_JOINT==2U)?20000U:12000U)
+/* J3 first campaign settled, then failed the next absolute entry.
+ * Require a longer uninterrupted run of the existing strict settled
+ * predicate for actual moves. No relaxation of velocity or position. */
+#define MOVE_SETTLE_SAMPLES ((TEST_JOINT==3U)?8U:3U)
 #define OVERSHOOT INT64_C(4096)
 #define TRAVEL_COUNTS INT64_C(135168)
 #define PROFILE_RPM 100U
@@ -233,6 +237,7 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
     /* For an unchanged target, require stationary raw feedback rather
      * than the wider moving interval. */
     const int64_t margin=start==target?TOLERANCE:OVERSHOOT;
+    const unsigned required=(drive_enabled&&start!=target)?MOVE_SETTLE_SAMPLES:3U;
     unsigned consecutive=0;int64_t peak=0,next_print=0;
     while(clock_us()<end){
         Sample s={0};
@@ -248,8 +253,8 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
             next_print=clock_us()+200000LL;
         }
         if(error<=TOLERANCE&&idle(s.vel)&&(!drive_enabled||start==target||(s.sw&0x0400U))){
-            if(++consecutive>=3U){
-                printf("MODE1_SETTLED,target=%" PRId32 ",actual=%" PRId32 ",peak_error=%" PRId64 "\n",target,s.pos,peak);
+            if(++consecutive>=required){
+                printf("MODE1_SETTLED,target=%" PRId32 ",actual=%" PRId32 ",peak_error=%" PRId64 ",consecutive=%u\n",target,s.pos,peak,consecutive);
                 return true;
             }
         }else consecutive=0;
@@ -460,7 +465,7 @@ static bool entry(void){
 static bool arm_confirm(void){
     if(boot_fault_disable||(boot_clean_restart&&!clean_restart_verified))return fail("RECOVERY_NO_ARM");
     arm_window=true;
-    printf("MODE1_TOLERANCE,moving=%" PRId64 ",stationary=%" PRId64 ",move_timeout_ms=%u\n",TOLERANCE,TOLERANCE,MOVE_SETTLE_TIMEOUT_MS);
+    printf("MODE1_TOLERANCE,moving=%" PRId64 ",stationary=%" PRId64 ",move_timeout_ms=%u,move_settle_samples=%u\n",TOLERANCE,TOLERANCE,MOVE_SETTLE_TIMEOUT_MS,MOVE_SETTLE_SAMPLES);
     printf("MODE1_PREPARED,reference=%" PRId32 ",step=%" PRId32 ",rpm=%u,accel=%u\n",
            reference,(int32_t)STEP_COUNTS,PROFILE_RPM,PROFILE_ACCEL);
     printf("Only if unloaded secured fixture, full shaft/cable clearance, verified independent cutoff, qualified entry and independently qualified pending-target clearance after any preceding fault: release independent torque inhibition and enter r within 30 s. 0 stops/cancels. No person near moving parts.\n");
@@ -501,9 +506,16 @@ static bool prepare_active(void){
 }
 static bool absolute_move(int32_t target){
     Sample s={0};
-    if(!serial_stop()||!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
-       dist(target,reference)>STEP_COUNTS||dist(s.pos,reference)>TRAVEL_COUNTS||
-       !eq(0x6040,0,2,47U)||!eq(0x6060,0,1,1U))return fail("ABS_ENTRY");
+    if(!serial_stop()||!sample(&s))return false;
+    const bool status_ok=enabled(s.sw),velocity_ok=idle(s.vel);
+    const bool target_ok=dist(target,reference)<=STEP_COUNTS;
+    const bool position_ok=dist(s.pos,reference)<=TRAVEL_COUNTS;
+    if(!status_ok||!velocity_ok||!target_ok||!position_ok){
+        printf("MODE1_ABS_ENTRY_DETAIL,actual=%" PRId32 ",target=%" PRId32 ",reference=%" PRId32 ",sw=%04" PRIX32 ",vel=%04" PRIX32 ",status_ok=%u,velocity_ok=%u,target_ok=%u,position_ok=%u\n",
+            s.pos,target,reference,s.sw,s.vel,(unsigned)status_ok,(unsigned)velocity_ok,(unsigned)target_ok,(unsigned)position_ok);
+        return fail("ABS_ENTRY");
+    }
+    if(!eq(0x6040,0,2,47U)||!eq(0x6060,0,1,1U))return false;
     printf("MODE1_MOVE,kind=ABS,start=%" PRId32 ",target=%" PRId32 "\n",s.pos,target);
     fflush(stdout);
     if(!wr(0x607A,4,(uint32_t)target)||!eq(0x607A,0,4,(uint32_t)target)||
@@ -512,8 +524,11 @@ static bool absolute_move(int32_t target){
 }
 static bool relative_move(int32_t delta,bool first){
     Sample s={0};
-    if(!serial_stop()||!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
-       dist(s.pos,reference)>TRAVEL_COUNTS)return fail("REL_ENTRY");
+    if(!serial_stop()||!sample(&s))return false;
+    if(!enabled(s.sw)||!idle(s.vel)||dist(s.pos,reference)>TRAVEL_COUNTS){
+        printf("MODE1_REL_ENTRY_DETAIL,actual=%" PRId32 ",reference=%" PRId32 ",sw=%04" PRIX32 ",vel=%04" PRIX32 "\n",s.pos,reference,s.sw,s.vel);
+        return fail("REL_ENTRY");
+    }
     const int64_t target=(int64_t)s.pos+delta;
     if(target<INT32_MIN||target>INT32_MAX||
        dist((int32_t)target,reference)>STEP_COUNTS+TOLERANCE)return fail("REL_TARGET");
