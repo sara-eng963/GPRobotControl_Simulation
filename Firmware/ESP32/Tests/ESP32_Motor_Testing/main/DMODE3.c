@@ -49,6 +49,39 @@ static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves, zero_stops;
 static int32_t reference;
 static int64_t clock_us(void){return esp_timer_get_time();}
+#ifdef DSTOP_IMAGE
+/* Diagnostics only: RAM trace, printed after existing cleanup and bus quiet.
+ * Oldest records are overwritten if capacity is exceeded; report that fact.
+ * No change to the transport, fault decisions, or physical safety gates. */
+#define STOP_TRACE_CAP 1024U
+typedef struct {
+    int64_t t0,t1;
+    int32_t p,v,anchor;
+    uint16_t sw;
+    uint8_t phase,kind;
+} StopTrace;
+static StopTrace stop_trace[STOP_TRACE_CAP];
+static uint32_t stop_total;
+static uint8_t stop_phase;
+static void stop_record(uint8_t kind,int64_t t0,int64_t t1,int32_t p,int32_t v,uint16_t sw,int32_t anchor){
+    stop_trace[stop_total%STOP_TRACE_CAP]=(StopTrace){t0,t1,p,v,anchor,sw,stop_phase,kind};
+    ++stop_total;
+}
+static void stop_mark(uint8_t phase,int32_t anchor,int32_t command){
+    stop_phase=phase;
+    const int64_t t=clock_us();
+    stop_record(1U,t,t,anchor,command,0U,anchor);
+}
+static void stop_dump(void){
+    const uint32_t first=stop_total>STOP_TRACE_CAP?stop_total-STOP_TRACE_CAP:0U;
+    printf("DSTOP_TRACE,records=%" PRIu32 ",overwritten=%" PRIu32 "\n",stop_total-first,first);
+    puts("DSTOP_SCHEMA,kind=0:feedback_1:phase_2:zero_anchor_3:zero_drift_guard_4:write_begin_5:write_ack_6:write_failed_7:stationary_guard; phase=0:entry_1:disabled_2:enabled_3:moving_4:zero_demand_5:pre_disable_6:post_disable; sample_t0=position_read_complete,sample_t1=velocity_read_complete; sample_anchor_not_used");
+    for(uint32_t k=first;k<stop_total;++k){
+        const StopTrace *x=&stop_trace[k%STOP_TRACE_CAP];
+        printf("DSTOP_TRACE_ROW,k=%" PRIu32 ",phase=%u,kind=%u,t0=%" PRId64 ",t1=%" PRId64 ",p=%" PRId32 ",v=%" PRId32 ",sw=%04X,anchor=%" PRId32 "\n",k,(unsigned)x->phase,(unsigned)x->kind,x->t0,x->t1,x->p,x->v,(unsigned)x->sw,x->anchor);
+    }
+}
+#endif
 static bool fail(const char *s){
     if(!strcmp(why,"NONE")){
         why=s;
@@ -181,6 +214,16 @@ static bool wr(uint16_t idx,uint8_t width,uint32_t v){
     bool built=width==1U?canopen_sdo_build_write_u8(NODE,idx,0,(uint8_t)v,&f):
         width==2U?canopen_sdo_build_write_u16(NODE,idx,0,(uint16_t)v,&f):
         width==4U?canopen_sdo_build_write_u32(NODE,idx,0,v,&f):false;
+#ifdef DSTOP_IMAGE
+    if(idx==0x60FFU||idx==0x6040U){
+        const int64_t t=clock_us();
+        stop_record(4U,t,t,(int32_t)idx,(int32_t)v,0U,0);
+        const bool ok=built&&exchange(&f,idx,0,width,true,NULL);
+        const int64_t done=clock_us();
+        stop_record(ok?5U:6U,t,done,(int32_t)idx,(int32_t)v,0U,0);
+        return ok;
+    }
+#endif
     return built&&exchange(&f,idx,0,width,true,NULL);
 }
 static int32_t signed_pos(uint32_t raw){int32_t p;memcpy(&p,&raw,sizeof p);return p;}
@@ -188,9 +231,20 @@ static int64_t dist(int32_t a,int32_t b){int64_t d=(int64_t)a-b;return d<0?-d:d;
 typedef struct{int32_t pos;uint32_t sw,vel,alarm;} Sample;
 static bool sample(Sample *s){
     uint32_t raw;
+#ifdef DSTOP_IMAGE
+    if(!rd(0x6064,0,4,&raw))return false;
+    const int64_t pt=clock_us();
+    if(!rd(0x6041,0,2,&s->sw)||!rd(0x606C,0,2,&s->vel))return false;
+    const int64_t vt=clock_us();
+    s->pos=signed_pos(raw);
+    const int32_t vel=(s->vel&0x8000U)?(int32_t)(s->vel&0xffffU)-65536:(int32_t)s->vel;
+    stop_record(0U,pt,vt,s->pos,vel,(uint16_t)s->sw,0);
+    if(!rd(0x260E,0,2,&s->alarm))return false;
+#else
     if(!rd(0x6064,0,4,&raw)||!rd(0x6041,0,2,&s->sw)||
        !rd(0x606C,0,2,&s->vel)||!rd(0x260E,0,2,&s->alarm))return false;
     s->pos=signed_pos(raw);
+#endif
     if(s->alarm)return fail("DRIVE_ALARM");
     return true;
 }
@@ -225,6 +279,9 @@ static bool electrical(void){
     return fail("ELECTRICAL_GUARD");
 }
 static bool stationary(int32_t anchor,bool active){
+#ifdef DSTOP_IMAGE
+    stop_mark(active?2U:(final_disable_started?6U:1U),anchor,0);
+#endif
     const int64_t until=clock_us()+STATIONARY_SETTLE_US;
     unsigned consecutive=0,transients=0;
     while(clock_us()<until){
@@ -232,6 +289,13 @@ static bool stationary(int32_t anchor,bool active){
         if(!serial_stop()||!sample(&s)||!electrical())return false;
         const int64_t displacement=dist(s.pos,anchor);
         const int32_t velocity=speed_signed(s.vel);
+#ifdef DSTOP_IMAGE
+        if(!(active?enabled(s.sw):disabled(s.sw))||displacement>TOLERANCE||
+           (!idle(s.vel)&&(active||velocity< -3||velocity>3))){
+            const int64_t t=clock_us();
+            stop_record(7U,t,t,s.pos,velocity,(uint16_t)s.sw,anchor);
+        }
+#endif
         if(!(active?enabled(s.sw):disabled(s.sw))||
            displacement>TOLERANCE){
             printf("MODE3_STATIONARY_DETAIL,active=%u,sw=%04" PRIX32 ",velocity_raw=%" PRId32 ",anchor=%" PRId32 ",actual=%" PRId32 ",delta=%" PRId64 "\n",
@@ -489,6 +553,9 @@ static bool prepare_active(void){
         eq(0x60FF,0,4,0U)&&stationary(reference,true);
 }
 static bool segment(int32_t demand){
+#ifdef DSTOP_IMAGE
+    stop_mark(demand?3U:4U,reference,demand);
+#endif
     Sample s={0};
     if(!serial_stop()||!sample(&s)||!enabled(s.sw)||
        !eq(0x6040,0,2,15U)||!eq(0x6060,0,1,3U)||
@@ -522,12 +589,20 @@ static bool segment(int32_t demand){
         if(!demand)tol=3;
         bool reached=err<=tol;
         if(reached){
-            if(!steady){steady=t;stop_anchor=s.pos;min=v;max=v;n=0;}
+            if(!steady){steady=t;stop_anchor=s.pos;min=v;max=v;n=0;
+#ifdef DSTOP_IMAGE
+                if(!demand)stop_record(2U,t,t,s.pos,v,(uint16_t)s.sw,stop_anchor);
+#endif
+            }
             if(v<min)min=v;
             if(v>max)max=v;
             ++n;
-            if(!demand&&dist(s.pos,stop_anchor)>TOLERANCE)
+            if(!demand&&dist(s.pos,stop_anchor)>TOLERANCE){
+#ifdef DSTOP_IMAGE
+                stop_record(3U,t,t,s.pos,v,(uint16_t)s.sw,stop_anchor);
+#endif
                 return fail("ZERO_POSITION_DRIFT");
+            }
         }else{steady=0;n=0;}
         if(t>=next_print){
             printf("MODE3_SAMPLE,t_us=%" PRId64 ",target_raw=%" PRId32 ",speed_raw=%" PRId32 ",position=%" PRId32 ",sw=%04" PRIX32 "\n",
@@ -551,17 +626,28 @@ static bool segment(int32_t demand){
  * between demands. The reference and travel envelope are never reset.
  * Retain the original live speed-change sequence once at the end. */
 static bool extended_campaign(void){
+#ifdef DSTOP_IMAGE
+    /* Subset of the previously demonstrated signed and live-change profile.
+     * No extra repetitions, no increased demand or movement envelope. */
+    return segment(30)&&segment(0)&&segment(-30)&&segment(0)&&
+        segment(30)&&segment(50)&&segment(30)&&segment(0)&&
+        ((moves==5U&&zero_stops==3U)||fail("SEGMENT_COUNT"));
+#else
     for(unsigned round=0;round<BIDIRECTIONAL_ROUNDS;++round){
         printf("MODE3_ROUND,%u,expected=%u\n",round+1U,BIDIRECTIONAL_ROUNDS);
         if(!segment(30)||!segment(0)||!segment(-30)||!segment(0))return false;
     }
     return segment(30)&&segment(50)&&segment(30)&&segment(0)&&
         ((moves==EXPECTED_MOVES&&zero_stops==EXPECTED_ZERO_STOPS)||fail("SEGMENT_COUNT"));
+#endif
 }
 /* J3: confirm the last zero command has reached a continuously idle
  * state before releasing torque. Keep the original pre-disable anchor
  * for the subsequent disabled check; never extend the travel envelope. */
 static bool j3_pre_disable_dwell(int32_t anchor){
+#ifdef DSTOP_IMAGE
+    stop_mark(5U,anchor,0);
+#endif
     const int64_t end=clock_us()+STATIONARY_SETTLE_US;
     int64_t steady=0;
     unsigned n=0;
@@ -610,7 +696,13 @@ void app_main(void){
     if(TEST_JOINT==2U)printf("J2 candidate: unchanged J1 raw velocity profile; independent physical travel/stopping envelope and reviewed independent fault containment for prior moving CAN/driver faults required before local authorization. No production release.\n");
     printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. c = same qualified restart preparation followed by a separate arm decision in the SAME session. b/c require verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered during preparation. 0 cancels.\n");
+#ifdef DSTOP_IMAGE
+    puts("DSTOP_READY,J3 only; a=audit, r=qualified cold preparation, separate r=arm. b/c not admitted. Record independent physical position/motion continuously through stopping and torque removal. No automatic continuation after fault.");
+#endif
     const int choice=mode3_boot_choice();
+#ifdef DSTOP_IMAGE
+    if(TEST_JOINT!=3U||TEST_NODE!=3U||(choice!='a'&&choice!='r')){puts("DSTOP_END,CANCELLED_OR_BLOCKED");return;}
+#endif
     if(!choice){printf("DMODE3_END,CANCELLED\n");return;}
     boot_audit_only=choice=='a';boot_restart_only=choice=='b';boot_restart_motion=choice=='c';
     if(!d2d_bus_init()){printf("DMODE3_END,BLOCKED,reason=BUS_INIT\n");return;}
@@ -661,5 +753,9 @@ void app_main(void){
         (unsigned)disable_verified,(unsigned)stop_attempted,(unsigned)fault_cw0_readback,
         (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
     printf("Establish independent safe condition. Record physical direction, speed and stop. No automatic rearm or safety certification.\n");
+#ifdef DSTOP_IMAGE
+    stop_dump();
+    printf("DSTOP_END,%s,moves=%" PRIu32 ",zero_stops=%" PRIu32 ",disable_verified=%u,reason=%s\n",ok?"COMPLETE_REVIEW_REQUIRED":"STOPPED",moves,zero_stops,(unsigned)disable_verified,why);
+#endif
     fflush(stdout);
 }
