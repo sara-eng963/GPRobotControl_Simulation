@@ -242,23 +242,33 @@ static int32_t speed_signed(uint32_t raw){
     return raw&0x8000U?(int32_t)(raw&0xFFFFU)-65536:(int32_t)(raw&0xFFFFU);
 }
 static bool electrical(void){
-    uint32_t current,voltage;
-    return (rd(0x6078,0,2,&current)&&rd(0x6079,0,2,&voltage)&&
-        current<=3503U&&voltage*10U>=324U*327U&&voltage*10U<=396U*327U)
-        ||fail("ELECTRICAL_GUARD");
+    uint32_t current=0,voltage=0;
+    if(!rd(0x6078,0,2,&current)||!rd(0x6079,0,2,&voltage))return false;
+    if(current<=3503U&&voltage*10U>=324U*327U&&voltage*10U<=396U*327U)return true;
+    printf("MODE7_ELECTRICAL_DETAIL,state=%02X,armed=%u,current_raw=%" PRIu32 ",voltage_raw=%" PRIu32 ",current_limit_raw=3503,voltage_min_deciv=324,voltage_max_deciv=396\n",
+        (unsigned)state,(unsigned)armed,current,voltage);
+    return fail("ELECTRICAL_GUARD");
 }
 static bool stationary(int32_t anchor,bool active){
+    static unsigned check_id;
+    unsigned id=++check_id;
     int64_t until=clock_us()+1200000LL;
     unsigned consecutive=0;
     while(clock_us()<until){
         Sample s={0};
-        if(!serial_stop()||!sample(&s)||!electrical()||
-           !(active?enabled(s.sw):disabled(s.sw))||
-           dist(s.pos,anchor)>TOLERANCE||!idle(s.vel))
-            return fail("STATIONARY_GUARD");
+        if(!serial_stop()||!sample(&s)||!electrical())return false;
+        bool state_ok=active?enabled(s.sw):disabled(s.sw);
+        bool position_ok=dist(s.pos,anchor)<=TOLERANCE;
+        bool velocity_ok=idle(s.vel);
+        if(!state_ok||!position_ok||!velocity_ok){
+            printf("MODE7_STATIONARY_DETAIL,check=%u,sample=%u,nmt=%02X,armed=%u,expected_active=%u,sw=%04" PRIX32 ",anchor=%" PRId32 ",actual=%" PRId32 ",deviation=%" PRId64 ",velocity_raw=%04" PRIX32 ",velocity_signed=%" PRId32 ",alarm=%04" PRIX32 ",state_ok=%u,position_ok=%u,velocity_ok=%u,tx=%" PRIu32 "\n",
+                id,consecutive+1U,(unsigned)state,(unsigned)armed,(unsigned)active,s.sw,anchor,s.pos,dist(s.pos,anchor),s.vel,speed_signed(s.vel),s.alarm,(unsigned)state_ok,(unsigned)position_ok,(unsigned)velocity_ok,tx);
+            return fail(!state_ok?"STATIONARY_STATUS":!position_ok?"STATIONARY_POSITION":"STATIONARY_VELOCITY");
+        }
         if(++consecutive==3U)return true;
         if(!pause_until(clock_us()+20000LL))return false;
     }
+    printf("MODE7_STATIONARY_TIMEOUT_DETAIL,check=%u,consecutive=%u,nmt=%02X,armed=%u\n",id,consecutive,(unsigned)state,(unsigned)armed);
     return fail("STATIONARY_TIMEOUT");
 }
 
