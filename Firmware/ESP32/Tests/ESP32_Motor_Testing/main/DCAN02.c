@@ -15,6 +15,8 @@
 #include <string.h>
 #define NODE TEST_NODE
 static const char *why="NONE";
+static bool read_only_session=false;
+static unsigned audit_reads=0;
 static uint8_t state=4U, next_state=4U;
 static bool changing=false, position_valid=false, pdo_pending=false,pdo_seen=false;
 static unsigned hb_count=0,hb_sent=0,rpdo_sent=0,sync_sent=0;
@@ -74,6 +76,9 @@ static bool drain(void){
     return clean();
 }
 static bool send_frame(const CanFrame *f,int64_t deadline,int64_t *done){
+    /* Diagnostic selections are upload-only even if a future caller is wrong. */
+    if(read_only_session&&(f->id!=0x600U+NODE||f->dlc!=8U||f->data[0]!=0x40U||
+       f->data[4]||f->data[5]||f->data[6]||f->data[7]))return fail("READ_ONLY_TX_GUARD");
     return (clean()&&fresh()&&d2d_send(f,deadline,done)&&clean())||fail("TX_FAILURE");
 }
 static bool service(void){
@@ -181,6 +186,37 @@ static bool current_limit_read(uint32_t *value){
     printf("DCAN02_CURRENT_LIMIT,raw=%" PRIu32 ",hex=%04" PRIX32 ",candidate_min=10,candidate_max=3509\n",*value,*value);
     return true;
 }
+/* Manual v1.6 pp12-15. Observe values, including values outside the
+ * stated range. 2601 is a setting, not independently verified torque
+ * feedback. No writes, mode changes, heartbeat recovery or stimulus. */
+static bool manual_audit(void){
+    if(!entry_heartbeat())return false;
+    static const struct {uint16_t idx;uint8_t width;const char *name;} checks[]={
+        {0x2601,2,"drive_output_setting"},
+        {0x2613,2,"output_pwm_raw"},
+        {0x2618,2,"stationary_output_setting"},
+        {0x2619,2,"special_mode_setting"},
+        {0x60FD,2,"input_port_state"},
+        {0x6040,2,"controlword"},
+        {0x6041,2,"statusword"},
+        {0x260E,2,"alarm"},
+        {0x6060,1,"work_mode_readback"},
+        {0x261C,2,"sync_control"},
+        {0x6078,2,"actual_current_raw"},
+        {0x6079,2,"voltage_raw"}
+    };
+    for(unsigned i=0;i<sizeof checks/sizeof checks[0];++i){
+        uint32_t value=0;
+        if(!read_obj(checks[i].idx,0,checks[i].width,&value)){
+            printf("DCAN02_AUDIT_STOP,index=%04X,name=%s\n",(unsigned)checks[i].idx,checks[i].name);
+            return false;
+        }
+        ++audit_reads;
+        printf("DCAN02_AUDIT,%04X,0,%u,%s,hex=%08" PRIX32 ",raw=%" PRIu32 "\n",
+            (unsigned)checks[i].idx,(unsigned)checks[i].width,checks[i].name,value,value);
+    }
+    return state==4U&&hb_sent==0U&&rpdo_sent==0U&&sync_sent==0U&&drain()&&fresh();
+}
 static bool run_batch(void){
     if(!entry_heartbeat())return false;
     uint32_t current_limit=0;
@@ -238,23 +274,29 @@ static bool run_batch(void){
 }
 void app_main(void){
     printf("DCAN02 J1/node1: first-SYNC register characterization only. No enable, changed target or SDO writes.\n");
-    printf("r = read-only current-limit diagnostic (existing HB04, no heartbeat restoration). G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter r or G then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic. a = read-only manual OD audit (12 uploads). G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r or G then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
     for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
-    if(n!=1U||(first!='G'&&first!='r')){printf("DCAN02_END,CANCELLED\n");return;}
+    if(n!=1U||(first!='G'&&first!='r'&&first!='a')){printf("DCAN02_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
     session_end=now()+18000000LL;
-    bool readonly=first=='r';
+    read_only_session=first=='r'||first=='a';
     uint32_t limit=0;
-    bool ok=readonly?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
+    bool ok=first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
     hb_due=0;
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||bus.tec||bus.rec||bus.errors||bus.drops||bus.state!=0||!d2d_transport_ok()||!d2d_no_error_events())ok=fail("TERMINAL_TRANSPORT");
     d2d_print_errors();
-    if(readonly){
+    if(first=='a'){
+        printf("DCAN02_AUDIT_END,%s,reads=%u,expected=12,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+            ok?"COMPLETE_READ_ONLY":"STOPPED",audit_reads,hb_sent,rpdo_sent,sync_sent,
+            (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+        printf("No heartbeat restoration, downloads, NMT, RPDO or SYNC. Readback is not proof of physical torque or active mode.\n");return;
+    }
+    if(first=='r'){
         printf("DCAN02_LIMIT_END,%s,raw=%" PRIu32 ",within_candidate=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",ok?"COMPLETE_READ_ONLY":"STOPPED",limit,(unsigned)(ok&&limit>=10U&&limit<=3509U),(unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
         printf("No heartbeat restoration, writes, NMT, RPDO or SYNC. Maintain independent inhibition.\n");return;
     }
