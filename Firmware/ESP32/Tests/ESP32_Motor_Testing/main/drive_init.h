@@ -61,6 +61,29 @@ static inline bool drive_init_profile_ok(const DriveInitProfile *p,
         p->voltage*10U>=324U*327U&&p->voltage*10U<=396U*327U&&
         s->current<=100U;
 }
+/* Eligibility signature for a separately authorized, known-clean
+ * SDO-only shutdown followed by watchdog expiry. This is NOT evidence
+ * of command history or hidden-buffer clearance. The caller must
+ * establish those independently and keep physical torque isolated.
+ * Deliberately excludes interpolation / retained SYNC and other alarms. */
+static inline bool drive_init_sdo_watchdog_signature(uint8_t nmt,
+    const DriveInitSnapshot *s,const DriveInitProfile *p,uint8_t node)
+{
+    return nmt==4U&&drive_init_profile_ok(p,s,node)&&drive_init_idle(s)&&
+        s->cw==0U&&(s->sw==0x0414U||s->sw==0x0434U)&&s->pwm==0U&&
+        s->alarm==0x0020U&&(s->mode==1U||s->mode==3U)&&
+        s->sync==0U&&s->velocity_target==0U&&p->producer==1000U&&
+        p->consumer==0x007F03E8U&&p->current_limit==3503U;
+}
+static inline bool drive_init_same_sdo_restart_profile(
+    const DriveInitSnapshot *a,const DriveInitSnapshot *b,
+    const DriveInitProfile *p,const DriveInitProfile *q)
+{
+    return a->mode==b->mode&&a->sync==b->sync&&a->cache==b->cache&&
+        a->velocity_target==b->velocity_target&&p->node==q->node&&
+        p->producer==q->producer&&p->consumer==q->consumer&&
+        p->current_limit==q->current_limit;
+}
 /* Register/electrical classification, with no stationary claim.
  * Full Mode7 separately qualifies its existing bounded stationary window
  * before any write; all other callers use drive_init_classify(). */
