@@ -98,6 +98,22 @@ int main(void)
     s=interrupted;s.cw=0;s.sw=0x0434;s.pwm=0;
     assert(!drive_init_sdo_fault_disable_signature(4,&s,&p,2));
     /* A register signature alone never establishes clean history. */
-    puts("drive_init: 46 assertions passed");
+    const DriveInitSnapshot mode7_clean={.cw=0,.sw=0x0434,.pwm=0,
+        .alarm=0x20,.mode=7,.sync=1,.cache=183630170,.position=183630171,.current=8};
+    const DriveInitProfile mode7_profile={.node=2,.producer=100,.consumer=0x007F07D0,
+        .current_limit=3503,.voltage=11233};
+    s=mode7_clean;p=mode7_profile;
+    assert(drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    assert(!drive_init_mode7_clean_watchdog_signature(5,&s,&p,2));
+    assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,1));
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,2));
+    s.cw=0x0F;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;s.pwm=1;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;s.position=s.cache+33U;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;s.sync=0;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;s.velocity_target=1;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;s.alarm=0x21;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    s=mode7_clean;p.consumer=0x007F03E8;assert(!drive_init_mode7_clean_watchdog_signature(4,&s,&p,2));
+    puts("drive_init: 57 assertions passed");
     return 0;
 }
