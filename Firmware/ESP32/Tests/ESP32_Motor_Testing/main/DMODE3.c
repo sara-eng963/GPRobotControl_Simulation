@@ -37,7 +37,8 @@ static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static uint8_t boot_nmt;
 static bool boot_discovery=true, boot_start_pending, boot_audit_only;
-static bool boot_restart_only, boot_recover_pending, restart_heartbeat_verified;
+static bool boot_restart_only, boot_restart_motion, boot_recover_pending;
+static bool restart_heartbeat_verified, restart_prepared;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves, zero_stops;
@@ -71,7 +72,7 @@ static bool observe(const D2dRx *r){
             printf("MODE3_STARTUP_NMT,observed=%02X\n",(unsigned)boot_nmt);
             if(!drive_init_observable_nmt(boot_nmt))return fail("BOOT_NMT_UNKNOWN");
         }
-        if(boot_restart_only&&boot_recover_pending&&boot_discovery&&!armed&&
+        if((boot_restart_only||boot_restart_motion)&&boot_recover_pending&&boot_discovery&&!armed&&
            boot_nmt==4U&&(f->data[0]==5U||f->data[0]==0x7FU)){
             boot_nmt=f->data[0];boot_recover_pending=false;
             printf("MODE3_RESTART_NMT,observed=%02X\n",(unsigned)boot_nmt);
@@ -146,7 +147,9 @@ static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
 }
 static bool wr(uint16_t idx,uint8_t width,uint32_t v){
     if(boot_discovery)return fail("BOOT_WRITE_GUARD");
-    if(boot_restart_only&&(armed||!restart_heartbeat_verified||
+    if(boot_restart_only&&armed)return fail("RESTART_NO_ARM");
+    if((boot_restart_only||boot_restart_motion)&&!armed&&
+       (!restart_heartbeat_verified||restart_prepared||
        !((idx==0x6081U&&width==4U&&v==PROFILE_RPM)||
          (idx==0x6083U&&width==4U&&v==PROFILE_ACCEL)||
          (idx==0x60FFU&&width==4U&&v==0U)||
@@ -263,7 +266,7 @@ static bool boot_start_operational(void){
  * signature nor a retained readable cache proves history/hidden clearance.
  * No writes while HB04, no reset, no arm in this image path. */
 static bool restart_watchdog(const DriveInitSnapshot *initial,const DriveInitProfile *profile){
-    if(!boot_restart_only||armed||!boot_discovery||
+    if(!(boot_restart_only||boot_restart_motion)||armed||!boot_discovery||
        !drive_init_sdo_watchdog_signature(boot_nmt,initial,profile,NODE))
         return fail("RESTART_SIGNATURE");
     const int32_t anchor=signed_pos(initial->position);
@@ -349,6 +352,7 @@ static bool restart_prepare(const DriveInitSnapshot *initial,const DriveInitProf
        p.consumer!=profile->consumer||!eq(0x6081,0,4,PROFILE_RPM)||
        !eq(0x6083,0,4,PROFILE_ACCEL))
         return fail("RESTART_HEALTHY_HOLD");
+    restart_prepared=true;
     printf("MODE3_RESTART_READY,mode=3,cw=0000,pwm=0000,alarm=0000,sync=0,neutral=%" PRId32 ",velocity_target=0,enable=0\n",reference);
     return true;
 }
@@ -359,7 +363,7 @@ static int mode3_boot_choice(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='a'||first=='b'||first=='r')?first:0;
+            return count==1U&&(first=='a'||first=='b'||first=='c'||first=='r')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -384,7 +388,7 @@ static bool entry(void){
         (unsigned)boot_nmt,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
     const uint32_t current=profile.current_limit,pwm=init.pwm;
     if(boot_audit_only)return true;
-    if(boot_restart_only)return restart_prepare(&init,&profile);
+    if(boot_restart_only||boot_restart_motion)return restart_prepare(&init,&profile);
     if(boot_nmt==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
     const DriveInitClass entry_class=drive_init_classify(boot_nmt,&init,&profile,NODE);
     printf("MODE3_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
@@ -416,6 +420,8 @@ static bool entry(void){
 }
 static bool arm_confirm(void){
     if(boot_restart_only)return fail("RESTART_NO_ARM");
+    if(boot_restart_motion&&(!restart_prepared||!restart_heartbeat_verified||boot_nmt!=5U))
+        return fail("RESTART_NOT_READY");
     arm_window=true;
     printf("MODE3_PREPARED,reference=%" PRId32 ",command_raw=30/50,accel=%u\n",reference,PROFILE_ACCEL);
     printf("Arm only with independent verified physical travel and stopping reserve, full shaft/cable clearance, secured unloaded fixture, rated supply, qualified entry, independently qualified pending-target clearance after any preceding fault and independent cutoff. Enter r within 30 s; 0 cancels. Do not arm if any condition is unverified.\n");
@@ -439,6 +445,8 @@ static bool arm_confirm(void){
 }
 static bool prepare_active(void){
     if(boot_nmt!=5U||boot_start_pending)return fail("BOOT_NOT_OPERATIONAL");
+    if(boot_restart_only||(boot_restart_motion&&(!armed||!restart_prepared||!restart_heartbeat_verified)))
+        return fail("RESTART_ARM_GUARD");
     if(!eq(0x6040,0,2,0U)||!eq(0x6060,0,1,3U)||
        !eq(0x261C,0,2,0U)||!eq(0x2613,0,2,0U)||
        !eq(0x607A,0,4,(uint32_t)reference)||!eq(0x60FF,0,4,0U)||
@@ -534,10 +542,10 @@ void app_main(void){
     printf("DMODE3_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE3_END,BLOCKED,reason=JOINT\n");return;}
     printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
-    printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. b requires verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered. 0 cancels.\n");
+    printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. c = same qualified restart preparation followed by a separate arm decision in the SAME session. b/c require verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered during preparation. 0 cancels.\n");
     const int choice=mode3_boot_choice();
     if(!choice){printf("DMODE3_END,CANCELLED\n");return;}
-    boot_audit_only=choice=='a';boot_restart_only=choice=='b';
+    boot_audit_only=choice=='a';boot_restart_only=choice=='b';boot_restart_motion=choice=='c';
     if(!d2d_bus_init()){printf("DMODE3_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
     const bool entry_ok=entry();
@@ -562,6 +570,8 @@ void app_main(void){
         printf("Maintain independent isolation. Heartbeat stopped on exit; watchdog may recur. No motion or pending-clearance proof.\n");
         return;
     }
+    /* c continues without stopping heartbeat or resetting CAN. The b
+     * diagnostic still exits above and can never enter this path. */
     bool ok=entry_ok&&arm_confirm()&&prepare_active()&&extended_campaign()&&normal_disable();
     bool stop_attempted=false,disable_verified=ok,fault_cw0_readback=false;
     hb_enabled=false;
@@ -577,6 +587,8 @@ void app_main(void){
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
+    if(boot_restart_motion)printf("MODE3_RESTART_CONTINUATION,communication=%u,prepared=%u,motion_complete=%u\n",
+        (unsigned)restart_heartbeat_verified,(unsigned)restart_prepared,(unsigned)ok);
     printf("DMODE3_END,%s,moves=%" PRIu32 ",zero_stops=%" PRIu32 ",tx=%" PRIu32 ",hb=%" PRIu32 ",disable_verified=%u,stop_attempted=%u,fault_cw0_readback=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
         ok?"COMPLETE_REVIEW_REQUIRED":"STOPPED",moves,zero_stops,tx,hb_tx,
         (unsigned)disable_verified,(unsigned)stop_attempted,(unsigned)fault_cw0_readback,
