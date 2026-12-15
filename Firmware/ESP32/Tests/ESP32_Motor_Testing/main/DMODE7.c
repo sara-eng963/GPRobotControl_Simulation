@@ -72,6 +72,11 @@ static int64_t sync_first_us[16];
 #define D3_SYNC_LATE_US INT64_C(100)
 #define D3_SYNC_EARLY_US INT64_C(250)
 static int64_t d3_slot_max_late;
+#ifdef FULL_MODE7_IMAGE
+static int64_t full_slot_poll_max_us,full_slot_check_max_us,full_tx_start_late_max_us;
+static int64_t full_current_slot_us;
+static uint32_t full_tx_start_over100;
+#endif
 #endif
 /* Initial-hold samples retained in RAM, printed after streaming stops. */
 static struct {int32_t target,actual; int64_t us;} hold_trace[HOLD_CYCLES];
@@ -452,7 +457,20 @@ static bool sync_once(int32_t target,int64_t end){
        !fresh()||clock_us()>=end||clock_us()-reply_us>CYCLE_US)
         return fail("SYNC_GUARD");
     avatar_m_build_sync(&f);
+#ifdef FULL_MODE7_IMAGE
+    int64_t guard_done=clock_us();
+    int64_t check_late=guard_done-full_current_slot_us;
+    if(check_late>full_slot_check_max_us)full_slot_check_max_us=check_late;
+#endif
     if(!send_deadline(&f,end,&done))return false;
+#ifdef FULL_MODE7_IMAGE
+    /* Owner-task TX diagnostic, not physical wire start. Keep the
+     * separate callback interval and existing cycle deadline checks. */
+    D2dTxDiagnostic sd=d2d_last_tx();
+    int64_t start_late=sd.start_us-full_current_slot_us;
+    if(start_late>full_tx_start_late_max_us)full_tx_start_late_max_us=start_late;
+    if(start_late>D3_SYNC_LATE_US)++full_tx_start_over100;
+#endif
     if(sync_count<16U)sync_first_us[sync_count]=done;
     if(sync_count){
         int64_t dt=done-sync_last_us, dev=dt-CYCLE_US;
@@ -622,18 +640,33 @@ static bool stream(void){
         /* Wait for the absolute phase, not for a relative delay from TPDO.
          * No heartbeat or new demand inside this wait. Never catch up by
          * sending a late SYNC outside the declared slot budget. */
-        while(clock_us()<sync_slot){
-            if(!serial_stop()||!drain()||!fresh())return false;
 #ifdef FULL_MODE7_IMAGE
-            /* Wake early, then poll only the short final window with
-             * interrupts enabled. Keep serial/RX/freshness checks and
-             * the existing late-slot guard; no late-SYNC override. */
+        full_current_slot_us=sync_slot;
+        /* Drain/validate before the short final clock wait. The previous
+         * loop repeatedly ran serial and TWAI queries right at the
+         * phase boundary, so its last iteration could overshoot.
+         * Interrupts remain enabled. sync_once() repeats the operator,
+         * RX, transport and freshness checks immediately before TX.
+         * No command or recovery is issued inside this wait. */
+        while(clock_us()<sync_slot-D3_SYNC_EARLY_US){
+            int64_t t=clock_us();
+            if(!serial_stop()||!drain()||!fresh())return false;
+            int64_t elapsed=clock_us()-t;
+            if(elapsed>full_slot_poll_max_us)full_slot_poll_max_us=elapsed;
             if(clock_us()<sync_slot-D3_SYNC_EARLY_US)
                 (void)d2d_wait(sync_slot-D3_SYNC_EARLY_US);
-#else
-            if(clock_us()<sync_slot)(void)d2d_wait(sync_slot);
-#endif
         }
+        int64_t poll_begin=clock_us();
+        if(!serial_stop()||!drain()||!fresh())return false;
+        int64_t poll_elapsed=clock_us()-poll_begin;
+        if(poll_elapsed>full_slot_poll_max_us)full_slot_poll_max_us=poll_elapsed;
+        while(clock_us()<sync_slot){}
+#else
+        while(clock_us()<sync_slot){
+            if(!serial_stop()||!drain()||!fresh())return false;
+            if(clock_us()<sync_slot)(void)d2d_wait(sync_slot);
+        }
+#endif
         int64_t slot_late=clock_us()-sync_slot;
         if(slot_late>d3_slot_max_late)d3_slot_max_late=slot_late;
         if(slot_late>D3_SYNC_LATE_US)return fail("D3_SYNC_SLOT_LATE");
@@ -748,6 +781,8 @@ void app_main(void){
 #ifdef FULL_MODE7_IMAGE
     printf("MODE7_FULL_RESULT,trajectory_complete=%u,cw0_pwm0_readback=%u,expected_cycles=%u,pending=%u\n",
         (unsigned)full_stream_complete,(unsigned)full_disable_readback,TOTAL_CYCLES,(unsigned)demand_pending);
+    printf("MODE7_LIVE_PHASE,poll_max_us=%" PRId64 ",post_guard_late_max_us=%" PRId64 ",tx_start_late_max_us=%" PRId64 ",tx_start_over100=%" PRIu32 ",source=SOFTWARE\n",
+        full_slot_poll_max_us,full_slot_check_max_us,full_tx_start_late_max_us,full_tx_start_over100);
 #endif
 #ifdef DM7DN_IMAGE
     printf("MODE7_NEUTRAL_RESULT,stream_complete=%u,cw0_pwm0_readback=%u,position_guard_counts=32,changed_target=0\n",
