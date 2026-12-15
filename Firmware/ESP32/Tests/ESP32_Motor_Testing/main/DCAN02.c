@@ -17,6 +17,15 @@
 #define NODE TEST_NODE
 static const char *why="NONE";
 static bool read_only_session=false, protection_only_session=false, disable_only_session=false;
+/* B is a separate operator-authorized, physically inhibited experiment.
+ * Existing C/D/G guards are unchanged. Never release physical inhibition. */
+static bool batch_session=false,batch_enable_window=false,batch_hb_allowed=false;
+static bool batch_permit=false,batch_config_ok=false,batch_c07_ok=false,batch_fsm_ok=false;
+static bool batch_sync_ok=false,batch_disable_ok=false,batch_terminal_ok=false;
+static CanFrame batch_permitted;
+static int64_t batch_hb_limit=1500000LL;
+static const char *batch_mode_verdict="NOT_RUN";
+static unsigned batch_markers=0;
 static bool disable_attempted=false,disable_acked=false;
 static uint32_t disable_readback=UINT32_MAX,disable_sw=UINT32_MAX;
 static bool protection_attempted=false,protection_acked=false;
@@ -41,7 +50,7 @@ static bool clean(void){
     return (now()<session_end&&d2d_transport_ok()&&d2d_no_error_events()&&d2d_info(&v)&&
         !v.tec&&!v.rec&&!v.errors&&!v.drops&&v.state==0)||fail("BUS_OR_SESSION");
 }
-static bool fresh(void){return (hb_last&&now()-hb_last<=300000LL)||fail("HB_STALE");}
+static bool fresh(void){return (hb_last&&now()-hb_last<=(batch_session?batch_hb_limit:300000LL))||fail("HB_STALE");}
 static uint32_t le32(const uint8_t *v){return (uint32_t)v[0]|((uint32_t)v[1]<<8)|((uint32_t)v[2]<<16)|((uint32_t)v[3]<<24);}
 static int64_t s32(uint32_t v){return v&0x80000000U?(int64_t)v-4294967296LL:(int64_t)v;}
 static bool sw_ok(uint32_t sw){return sw==0x0414U||sw==0x0434U;}
@@ -50,7 +59,7 @@ static bool near_pos(uint32_t raw){
     if(!position_valid)return fail("POSITION_REFERENCE_MISSING");
     if(v<pos_min)pos_min=v;
     if(v>pos_max)pos_max=v;
-    return pos_max-pos_min<=2LL||fail("POSITION_SPAN");
+    return pos_max-pos_min<=(batch_session?4LL:2LL)||fail("POSITION_SPAN");
 }
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
@@ -65,11 +74,13 @@ static bool observe(const D2dRx *r){
                 return fail("AUDIT_HB_STATE");
             }
             if(!hb_count||seen!=state){
+                if(batch_session&&audit_state_locked&&(!changing||seen!=next_state))return fail("B_HB_STATE");
                 printf("DCAN02_AUDIT_HB,state=%02X,t_us=%" PRId64 "\n",(unsigned)seen,r->us);
                 if(hb_count)++audit_hb_changes;
                 state=seen;
                 audit_hb_consecutive=0;
-                if(audit_state_locked)return fail("AUDIT_STATE_CHANGED");
+                if(audit_state_locked&&!batch_session)return fail("AUDIT_STATE_CHANGED");
+                if(batch_session&&changing&&seen==next_state)changing=false;
             }
             ++audit_hb_consecutive;++hb_count;hb_last=r->us;
             return true;
@@ -79,6 +90,25 @@ static bool observe(const D2dRx *r){
         else if(f->id==0x380U+NODE&&f->dlc==8U)slot=1U;
         else if(f->id==0x480U+NODE&&f->dlc==6U)slot=2U;
         if(slot<3U){
+            if(batch_session){
+                if(slot==2U){
+                    AvatarMFeedback fb={0};
+                    if(!pdo_pending||pdo_seen||r->us<=rpdo_done||
+                       !avatar_m_parse_tpdo4(NODE,f,&fb))return fail("B_TPDO4_MATCH");
+                    if(fb.statusword!=0x0437U)return fail("B_TPDO4_STATUS");
+                    if(position_valid&&!near_pos(le32(f->data)))return false;
+                    pdo_seen=true;
+                }else if(position_valid){
+                    if(!near_pos(le32(f->data)))return false;
+                    if(slot==0U){
+                        uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+                        if(!sw_ok(sw)&&!(batch_enable_window&&sw==0x0437U))return fail("B_TPDO1_STATUS");
+                    }else{
+                        uint32_t v=le32(f->data+4);
+                        if(v!=0U&&v!=1U&&v!=UINT32_MAX&&v!=65535U)return fail("B_TPDO3_VELOCITY");
+                    }
+                }
+            }
             ++audit_pdo_count[slot];
             audit_pdo_last[slot]=*r;
             return true;
@@ -118,6 +148,16 @@ static bool drain(void){
     return clean();
 }
 static bool send_frame(const CanFrame *f,int64_t deadline,int64_t *done){
+    if(batch_session){
+        const bool upload=f->id==0x601U&&f->dlc==8U&&f->data[0]==0x40U&&
+            !f->data[4]&&!f->data[5]&&!f->data[6]&&!f->data[7];
+        const bool heartbeat=batch_hb_allowed&&hb_due&&f->id==0x77FU&&
+            f->dlc==1U&&f->data[0]==5U;
+        const bool permitted=batch_permit&&f->id==batch_permitted.id&&
+            f->dlc==batch_permitted.dlc&&!memcmp(f->data,batch_permitted.data,f->dlc);
+        if(!upload&&!heartbeat&&!permitted)return fail("B_TX_GUARD");
+        if(permitted)batch_permit=false;
+    }
     /* All diagnostic/configuration traffic is upload-only except the
      * one exact J1 protection download. No heartbeat, NMT, PDO or SYNC
      * may leave the C path. A failed/ambiguous download is never retried. */
@@ -510,27 +550,265 @@ static bool run_batch(void){
     if(!transition(4U,now()+3500000LL)||!snapshot(5,0x20U))return false;
     return clean();
 }
+
+/* B: one bounded cold-to-terminal qualification. All potentially
+ * actuating traffic is explicitly authorized by the local B selection;
+ * continuous independently verified physical torque inhibition is
+ * mandatory, including during the logical enable and cache markers.
+ * Never infer physical inhibition from sampled registers. */
+static bool b_send(const CanFrame *f,int64_t end,int64_t *done){
+    if(!batch_session||batch_permit||f->dlc>8U)return fail("B_PERMIT");
+    batch_permitted=*f;batch_permit=true;
+    const bool ok=send_frame(f,end,done);
+    batch_permit=false;
+    return ok;
+}
+static bool b_write(uint16_t idx,uint8_t sub,uint8_t width,uint32_t value){
+    CanFrame tx={0};int64_t done=0;
+    /* Exact allowlist for this one experiment. No save, reset, RPDO
+     * mapping change, arbitrary demand, or enable in PRE-OP. */
+    const bool configuration=state==0x7FU&&!batch_enable_window&&
+        ((idx==0x6060U&&sub==0&&width==1&&value==7U)||
+         (idx==0x6081U&&sub==0&&width==4&&value==0U)||
+         (idx==0x1016U&&sub==1&&width==4&&value==0x007F07D0U)||
+         (idx==0x1017U&&sub==0&&width==2&&value==100U)||
+         (idx==0x1403U&&sub==2&&width==1&&value==1U)||
+         (idx==0x261DU&&sub==0&&width==2&&value==J1_APPROVED_CANDIDATE)||
+         (idx==0x607AU&&sub==0&&width==4&&position_valid&&value==cache)||
+         (idx==0x6040U&&sub==0&&width==2&&value==0U));
+    const bool control=state==5U&&batch_config_ok&&batch_c07_ok&&idx==0x6040U&&
+        sub==0&&width==2&&(value==0U||value==6U||
+        (batch_enable_window&&(value==7U||value==15U)));
+    if(!configuration&&!control)return fail("B_WRITE_GUARD");
+    if(!reserve())return false;
+    if(idx==0x607AU&&(!equal_fresh_position()||!eq(0x6040,0,2,0U)))return false;
+    if(control&&value!=0U&&!equal_fresh_position())return false;
+    bool built=width==1?canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)value,&tx):
+        width==2?canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)value,&tx):
+        width==4?canopen_sdo_build_write_u32(NODE,idx,sub,value,&tx):false;
+    if(!built)return fail("B_BUILD_WRITE");
+    int64_t end=now()+50000LL;
+    if(!b_send(&tx,end,&done))return false;
+    while(now()<end){
+        D2dRx r;CanopenSdoResponse v={0};
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id==0x581U){
+            if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
+               v.index!=idx||v.subindex!=sub)return fail("B_ACK_MATCH");
+            if(v.type==CANOPEN_SDO_RESPONSE_ABORT){
+                printf("B_ABORT,%04X,%u,%08" PRIX32 "\n",(unsigned)idx,(unsigned)sub,v.abort_code);
+                return fail("B_ACK_ABORT");
+            }
+            if(v.type!=CANOPEN_SDO_RESPONSE_WRITE_OK)return fail("B_ACK_TYPE");
+            if(!drain()||!fresh()||!service()||!eq(idx,sub,width,value))return false;
+            printf("B_WRITE,%04X,%u,value=%08" PRIX32 ",ACK_READBACK\n",(unsigned)idx,(unsigned)sub,value);
+            return true;
+        }
+        if(!observe(&r))return false;
+    }
+    return fail("B_WRITE_TIMEOUT");
+}
+static bool b_nmt(CanopenNmtCommand cmd,uint8_t expected){
+    CanFrame f={0};int64_t done=0;
+    if(!((cmd==CANOPEN_NMT_PRE_OPERATIONAL&&state==5U&&expected==0x7FU)||
+        (cmd==CANOPEN_NMT_START&&state==0x7FU&&expected==5U&&batch_config_ok&&batch_c07_ok&&
+         !batch_enable_window&&batch_hb_allowed)))return fail("B_NMT_GUARD");
+    if(!reserve()||!canopen_nmt_build(cmd,NODE,&f))return false;
+    if(cmd==CANOPEN_NMT_START&&(!eq(0x6040,0,2,0U)||!equal_fresh_position()))return false;
+    if(!b_send(&f,now()+8000LL,&done))return false;
+    return transition(expected,now()+(batch_hb_limit==1500000LL?2500000LL:400000LL));
+}
+/* sw_expected==UINT32_MAX means either observed disabled raw status;
+ * cw_expected==UINT32_MAX means only the two explicitly enabled patterns
+ * 000F/002F, not permission to accept enable from disabled state. */
+static bool b_snapshot(const char *phase,uint32_t cw_expected,uint32_t sw_expected,
+                       uint32_t expected_cache,uint32_t expected_sync,uint32_t expected_alarm){
+    uint32_t cw=0,sw=0,alarm=0,mode=0,target=0,sync=0,pwm=0,cur=0,voltage=0,pos=0;
+    if(!read_obj(0x6040,0,2,&cw)||!read_obj(0x6041,0,2,&sw)||
+       !read_obj(0x260E,0,2,&alarm)||!read_obj(0x6060,0,1,&mode)||
+       !read_obj(0x607A,0,4,&target)||!read_obj(0x261C,0,2,&sync)||
+       !read_obj(0x2613,0,2,&pwm)||!read_obj(0x6078,0,2,&cur)||
+       !read_obj(0x6079,0,2,&voltage)||!feedback(&pos))return false;
+    printf("B_SNAPSHOT,%s,state=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",mode=%" PRIu32 ",cache=%08" PRIX32 ",actual=%08" PRIX32 ",sync=%" PRIu32 ",pwm=%04" PRIX32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
+        phase,(unsigned)state,cw,sw,alarm,mode,target,pos,sync,pwm,cur,voltage);
+    if(!(cw_expected==UINT32_MAX?(cw==15U||cw==47U):cw==cw_expected)||
+       !(sw_expected==UINT32_MAX?sw_ok(sw):sw==sw_expected)||
+       alarm!=expected_alarm||mode!=7U||target!=expected_cache||
+       !(expected_sync==UINT32_MAX?sync<=1U:sync==expected_sync)||
+       cur>100U||voltage*10U<324U*327U||voltage*10U>396U*327U||
+       (cw_expected==0U&&pwm!=0U))
+        return fail("B_SNAPSHOT_MISMATCH");
+    return eq(0x261D,0,2,J1_APPROVED_CANDIDATE)&&eq(0x6081,0,4,0U)&&
+        eq(0x60FF,0,4,0U)&&eq(0x1403,2,1,1U)&&clean();
+}
+static bool b_prepare(void){
+    uint32_t lim=0,v=0,cur=0,vel=0,anchor=0;
+    if(!audit_passive_entry()||state!=5U||
+       !eq(0x2615,0,2,1U)||!eq(0x6040,0,2,2U)||!eq(0x6041,0,2,0x0414U)||
+       !eq(0x260E,0,2,0U)||!eq(0x6060,0,1,1U)||!eq(0x1017,0,2,1000U)||
+       !eq(0x1016,1,4,0x007F03E8U)||!eq(0x1403,2,1,255U)||
+       !eq(0x261C,0,2,0U)||!eq(0x607A,0,4,0U)||!eq(0x60FF,0,4,0U)||
+       !read_obj(0x261D,0,2,&lim)||(lim!=7003U&&lim!=J1_APPROVED_CANDIDATE)||
+       !read_obj(0x6079,0,2,&v)||v*10U<324U*327U||v*10U>396U*327U||
+       !read_obj(0x6078,0,2,&cur)||cur>100U||!read_obj(0x606C,0,2,&vel)||
+       (vel!=0U&&vel!=1U&&vel!=65535U))return fail("B_COLD_ENTRY");
+    printf("B_COLD_LIMIT,%" PRIu32 "\n",lim);
+    if(!b_nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
+       !eq(0x6040,0,2,2U)||!eq(0x6041,0,2,0x0414U)||!eq(0x260E,0,2,0U)||
+       !eq(0x6060,0,1,1U)||!eq(0x607A,0,4,0U))return fail("B_PREOP_ENTRY");
+    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} map[]={
+        {0x1005,0,4,0x80U},{0x1403,1,4,0x501U},{0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
+        {0x1803,1,4,0x481U},{0x1803,2,1,255U},{0x1A03,0,1,2U},
+        {0x1A03,1,4,0x60640020U},{0x1A03,2,4,0x60410010U},
+        {0x1800,1,4,0x181U},{0x1A00,0,1,2U},{0x1A00,1,4,0x60640020U},{0x1A00,2,4,0x60410010U},
+        {0x1802,1,4,0x381U},{0x1A02,0,1,2U},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
+    };
+    for(unsigned i=0;i<sizeof map/sizeof map[0];++i)
+        if(!eq(map[i].idx,map[i].sub,map[i].width,map[i].value))return false;
+    if(!b_write(0x6060,0,1,7U)||!b_write(0x6081,0,4,0U)||
+       !b_write(0x1016,1,4,0x007F07D0U)||!b_write(0x1017,0,2,100U)||
+       !b_write(0x1403,2,1,1U))return false;
+    unsigned old_hb=hb_count;
+    if(!wait_to(now()+1200000LL)||hb_count-old_hb<3U)return fail("B_PRODUCER_OBSERVATION");
+    batch_hb_limit=300000LL;
+    if(!fresh()||!eq(0x6040,0,2,2U)||!eq(0x6041,0,2,0x0414U)||!eq(0x260E,0,2,0U))return false;
+    if(lim==7003U&&!b_write(0x261D,0,2,J1_APPROVED_CANDIDATE))return false;
+    if(!eq(0x261D,0,2,J1_APPROVED_CANDIDATE)||!eq(0x261C,0,2,0U)||
+       !eq(0x607A,0,4,0U)||!eq(0x60FF,0,4,0U)||!eq(0x6040,0,2,2U)||
+       !read_obj(0x6064,0,4,&anchor))return false;
+    cache=anchor;position_valid=true;pos_min=pos_max=s32(anchor);
+    batch_config_ok=true;
+    printf("B_CONFIGURATION,VERIFIED_REGISTER,anchor=%08" PRIX32 "\n",cache);
+    if(!b_snapshot("C07_BEFORE",2U,0x0414U,0U,0U,0U)||
+       !b_write(0x6040,0,2,0U)||!b_snapshot("C07_AFTER",0U,UINT32_MAX,0U,0U,0U))return false;
+    batch_c07_ok=true;
+    if(!b_write(0x607A,0,4,cache)||!b_snapshot("PREOP_NEUTRAL",0U,UINT32_MAX,cache,0U,0U)||
+       !equal_fresh_position())return false;
+    batch_hb_allowed=true;hb_due=now();
+    if(!wait_to(now()+350000LL)||!b_snapshot("PREOP_HB",0U,UINT32_MAX,cache,0U,0U))return false;
+    return b_nmt(CANOPEN_NMT_START,5U)&&b_snapshot("OP_DISABLED",0U,UINT32_MAX,cache,0U,0U);
+}
+static bool b_marker(uint32_t old,uint32_t target,uint32_t sync_before){
+    CanFrame f={0};int32_t signed_target=0;memcpy(&signed_target,&target,4);
+    if(!batch_enable_window||!batch_fsm_ok||state!=5U||old==target||
+       s32(target)-s32(cache)<-1LL||s32(target)-s32(cache)>1LL||
+       !b_snapshot("BEFORE_RPDO",UINT32_MAX,0x0437U,old,sync_before,0U)||
+       !reserve()||!equal_fresh_position()||!avatar_m_build_rpdo4(NODE,signed_target,&f))
+        return fail("B_MARKER_GUARD");
+    pdo_seen=false;pdo_pending=true;
+    if(!b_send(&f,now()+8000LL,&rpdo_done))return false;
+    ++rpdo_sent;
+    int64_t end=rpdo_done+8000LL;
+    while(!pdo_seen&&now()<end){
+        if(!drain())return false;
+        if(!pdo_seen)(void)d2d_wait(end);
+    }
+    if(!pdo_seen||now()>=end||!drain())return fail("B_TPDO4_MISSING");
+    pdo_pending=false;
+    /* Unlike G, this test intentionally establishes logical enable
+     * first. 002F is only accepted within that explicit enable window.
+     * Changed cache before SYNC fails; no SYNC follows a failed guard. */
+    if(!b_snapshot("WITHHELD_SYNC",UINT32_MAX,0x0437U,old,sync_before,0U)||
+       !reserve()||!equal_fresh_position())return false;
+    avatar_m_build_sync(&f);int64_t done=0;
+    if(!b_send(&f,now()+8000LL,&done))return false;
+    ++sync_sent;
+    if(!b_snapshot("AFTER_SYNC",UINT32_MAX,0x0437U,target,1U,0U))return false;
+    ++batch_markers;return true;
+}
+/* Optional 6061 evidence in a NEW context: Operational, mode7 requested,
+ * explicit disable and neutral cache restored. No inferred mode from
+ * cache behavior. A timeout permits only a bounded receive quarantine;
+ * late/orphan SDO is fatal. Heartbeats are serviced independently. */
+static bool b_mode_probe(void){
+    CanFrame f={0};int64_t done=0;
+    if(!batch_disable_ok||!reserve()||!canopen_sdo_build_read(NODE,0x6061,0,&f)||
+       !b_send(&f,now()+8000LL,&done))return false;
+    int64_t end=done+250000LL;
+    batch_mode_verdict="TIMEOUT_BLOCKED";
+    while(now()<end){
+        D2dRx r;CanopenSdoResponse v={0};
+        if(!d2d_pop(&r)){
+            if(!clean()||!fresh()||!service())return false;
+            int64_t wake=end;if(hb_due&&hb_due<wake)wake=hb_due;
+            if(now()<wake)(void)d2d_wait(wake);
+            continue;
+        }
+        if(r.frame.id==0x581U){
+            if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
+               v.index!=0x6061U||v.subindex!=0U)return fail("B_MODE_MATCH");
+            if(v.type==CANOPEN_SDO_RESPONSE_ABORT){
+                batch_mode_verdict="ABORT_BLOCKED";
+                printf("B_MODE_ABORT,%08" PRIX32 "\n",v.abort_code);
+            }else if(v.type==CANOPEN_SDO_RESPONSE_READ&&v.data_size==1U){
+                batch_mode_verdict=v.value==7U?"DISPLAY_7":"DISPLAY_MISMATCH";
+                printf("B_MODE_DISPLAY,%" PRIu32 "\n",v.value);
+            }else return fail("B_MODE_WIDTH");
+            break;
+        }
+        if(!observe(&r))return false;
+    }
+    printf("B_ACTUAL_MODE,%s\n",batch_mode_verdict);
+    /* No subsequent SDO until a receive-only SDO quarantine with
+     * continuing controller HB; no late response accepted. */
+    return wait_to(now()+350000LL);
+}
+static bool b_run(void){
+    if(!b_prepare())return false;
+    /* Logical state characterization: no physical movement authorized.
+     * These expected pairs are candidate J2-derived observations;
+     * mismatch is a result, never a forced state adaptation. */
+    if(!b_write(0x6040,0,2,6U)||!b_snapshot("CW0006",6U,0x0434U,cache,0U,0U))return false;
+    batch_enable_window=true;
+    if(!b_write(0x6040,0,2,7U)||!b_snapshot("CW0007",7U,0x0437U,cache,0U,0U)||
+       !b_write(0x6040,0,2,15U)||!b_snapshot("CW000F",15U,0x0437U,cache,0U,0U))return false;
+    batch_fsm_ok=true;
+    uint32_t marker=s32(cache)==INT32_MAX?cache-1U:cache+1U;
+    if(!b_marker(cache,marker,0U)||!b_marker(marker,cache,1U))return false;
+    batch_sync_ok=true;
+    if(!b_write(0x6040,0,2,0U)||!b_snapshot("OP_DISABLE",0U,UINT32_MAX,cache,1U,0U))return false;
+    batch_enable_window=false;batch_disable_ok=true;
+    if(!b_mode_probe()||!b_nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
+       !b_snapshot("PREOP_FINAL",0U,UINT32_MAX,cache,UINT32_MAX,0U))return false;
+    hb_due=0;batch_hb_allowed=false;
+    if(!transition(4U,now()+3500000LL)||
+       !b_snapshot("WATCHDOG_FINAL",0U,UINT32_MAX,cache,UINT32_MAX,0x20U))return false;
+    batch_terminal_ok=true;
+    return clean();
+}
+
 void app_main(void){
-    printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download. D: single alarm-state disable download. G: first-SYNC, no SDO downloads. No enable or changed target.\n");
-    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r, C, D or G then Enter; otherwise cancel.\n");
+    printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download. D: single alarm-state disable download. G: first-SYNC, no SDO downloads. B: separate logical enable and one-count cache-marker qualification.\n");
+    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. Enter a, r, C, D, G or B then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
     for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
-    if(n!=1U||(first!='G'&&first!='r'&&first!='a'&&first!='C'&&first!='D')){printf("DCAN02_END,CANCELLED\n");return;}
+    if(n!=1U||(first!='G'&&first!='r'&&first!='a'&&first!='C'&&first!='D'&&first!='B')){printf("DCAN02_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
-    session_end=now()+18000000LL;
+    batch_session=first=='B';
+    session_end=now()+(batch_session?45000000LL:18000000LL);
     read_only_session=first=='r'||first=='a';
     disable_only_session=first=='D';
-    audit_session=first=='a'||disable_only_session;
+    audit_session=first=='a'||disable_only_session||batch_session;
     protection_only_session=first=='C';
     uint32_t limit=0;
-    bool ok=first=='D'?alarm_disable():first=='C'?configure_protection():first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
+    bool ok=first=='B'?b_run():first=='D'?alarm_disable():first=='C'?configure_protection():first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
     hb_due=0;
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||bus.tec||bus.rec||bus.errors||bus.drops||bus.state!=0||!d2d_transport_ok()||!d2d_no_error_events())ok=fail("TERMINAL_TRANSPORT");
     d2d_print_errors();
+    if(first=='B'){
+        print_audit_rx();
+        printf("B_VERDICT,configuration=%u,healthy_disable=%u,logical_enable=%u,sync_cache=%u,actual_mode=%s,final_disable=%u,terminal=%u\n",
+            (unsigned)batch_config_ok,(unsigned)batch_c07_ok,(unsigned)batch_fsm_ok,(unsigned)batch_sync_ok,
+            batch_mode_verdict,(unsigned)batch_disable_ok,(unsigned)batch_terminal_ok);
+        printf("DCAN02_BATCH_END,%s,markers=%u,rpdo=%u,sync=%u,hb=%u,span=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+            ok?"COMPLETE_REGISTER_CAMPAIGN":"STOPPED",batch_markers,rpdo_sent,sync_sent,hb_sent,pos_max-pos_min,
+            (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+        printf("Maintain independent hardware inhibition and independently establish safe condition. No further commands, automatic recovery, or physical motion qualification.\n");return;
+    }
     if(first=='D'){
         print_audit_rx();
         printf("DCAN02_DISABLE_END,%s,attempted=%u,acked=%u,cw=%04" PRIX32 ",sw=%04" PRIX32 ",hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
