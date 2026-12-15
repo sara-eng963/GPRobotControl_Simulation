@@ -13,9 +13,9 @@
 | Item | Observed / recorded | Interpretation |
 |---|---|---|
 | Physical joint / CAN node | J1 / 1 | D04E raw HB `0x701`, D05-d `2615=1`; SDO `601/581` |
-| Model | M8010B | Operator nameplate entry, not independently verified from a photograph |
-| Supply | 34 V | Operator-entered; model-rated range not recorded in runner profile |
-| Profile recognition | `nameplate_matches_profile=false` | Profile only accepts `M8010`; review M8010B variant and rating before state changes |
+| Model | M8010BE17B100L | Exact variant operator-confirmed 15 Dec 2026; catalogue p. 6: 101:1, 36 V ±10%, 3.5 A, 51 Nm rated reducer, 70 Nm peak, 0–15 output rpm; not independent photo evidence |
+| Supply | 34 V | Historical operator entry; catalogue range 32.4–39.6 V now recorded in runner profile |
+| Profile recognition | Historical `nameplate_matches_profile=false` | Corrected profile accepts confirmed variant and legacy family aliases; historical verdict unchanged |
 | Device identity | 1018:01 `0x331`; :02 `0x1`; :03 `0x100`; :04 `0x237` | Same reported serial as J2; not unique physical identity |
 | Cold NMT / control / status / alarm | `05` / `0002` / `0414` / `0000` | Register observation, not torque verification |
 | Requested mode | 6060 = 1 | Actual mode 6061 not reached |
@@ -57,7 +57,7 @@ Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do 
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.
-2. Confirm the actual M8010B variant/rated supply and profile limits. Extend `tools/motor_profiles.py` without inheriting J2's reduction, rating, identity uniqueness, or permitted state-changing profile. Resolve planned versus actual actuator ratio from authoritative unit evidence.
+2. Confirm measured supply and independent physical limits before state changes. Exact variant and catalogue ratio/rating are now recorded; per-unit identity, calibration and permitted state-changing profile remain independent of J2.
 3. Finish only missing Batch 1 checks with an independently inhibited bench: 6061, 2620/no-response and recovery criteria, D04 freshness/controlled observations, external nameplate/config record. Establish per-J1 evidence before granting any vendor-specific exception.
 4. Implement/review J1's inhibited commissioning entry and sequence before running Batch 2; verify 100 ms producer, type 1 RPDO4 and approved consumer configuration, profile speed/acceleration, NMT, mode and watchdog response, readbacks, persistence and safe terminal state. Do not force a J2 sequence onto J1. Then qualify Batch 3 selected-node read-only timing/stress without repeating accepted J2-only evidence as J1 evidence.
 5. Batch 4 remains deferred until transport disposition, calibrated fixture, per-unit profile and independent stop/restart measurements are approved. Position, reversal, continuous/live velocity and moving 500 Hz PDO/SYNC are not tested on J1. No autonomous movement or restart.

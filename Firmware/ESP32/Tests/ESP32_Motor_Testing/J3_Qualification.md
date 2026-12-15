@@ -10,7 +10,7 @@
 **Procedure:** [REGRESSION_RUNBOOK.md](REGRESSION_RUNBOOK.md), [CAN_HARDWARE_AUDIT.md](CAN_HARDWARE_AUDIT.md), [ESP32_TWAI_BACKEND_AUDIT.md](ESP32_TWAI_BACKEND_AUDIT.md).
 
 ## Identity
-- Planned model: M8010 family; exact suffix TBD.
+- Operator-confirmed model (15 Dec 2026): M8010BE17B100L. AVATAR catalogue p. 6: 101:1, 36 V ±10%, 3.5 A, 51 Nm rated reducer, 70 Nm peak, 0–15 output rpm. Independent label photo, node, identity and calibration not yet recorded.
 - Do not assume physical identity, node assignment, rated voltage, firmware, calibration or configuration from the joint number or other actuators. Confirm against physical label and raw readback.
 
 ## Existing evidence

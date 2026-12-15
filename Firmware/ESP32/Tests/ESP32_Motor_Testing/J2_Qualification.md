@@ -13,10 +13,10 @@
 | Item | Observed / recorded | Qualification limit |
 |---|---|---|
 | Physical joint / node | J2 / 2 | SDO `602/582`, HB `702`, RPDO4 `502`, TPDO4 `482` |
-| Model | M8025B; runner profile variant M8025BE25B100L | Exact suffix/ratio still to verify against nameplate; do not substitute J1 data |
+| Model | M8025BE25B100L | Exact variant operator-confirmed 15 Dec 2026; catalogue p. 9: 101:1, 36 V ±10%, 7 A, 87 Nm rated reducer, 204 Nm peak, 0–10 output rpm; not independent photo evidence |
 | Supply | 34 V operator entry | Reviewed runner profile 32.4–39.6 V; independent mechanical release not implied |
 | Identity | `0x331`, `1`, `0x100`, `0x237` | Duplicate serial observed; joint assignment + verified node identify bench unit |
-| Electronic gear | 32768 / 8192 | Raw 4:1; not physical scaling. Profile reduction 101, old plan 81:1; reconcile actual label. |
+| Electronic gear | 32768 / 8192 | Raw 4:1; not physical scaling. Catalogue reduction 101:1 matches operator-confirmed variant. |
 | Cold baseline | NMT05, CW0002/SW0414, alarm0, requested mode1; 1017=1000 ms, RPDO4 type255 | Production commissioned targets differ |
 | Commissioned baseline | 1017=100 ms, 1016:01=007F07D0 (127/2000 ms), RPDO4 type1, SYNC080 | 11-field configuration readback verified; actual mode/physical motion not established |
 | RPDO4 / TPDO4 | 502: 607A:00 32 bits; 482: 6064:00 32 + 6041:00 16, DLC6 | Mapping, inhibited target cache and read-only/nominal timing evidence; moving 500 Hz pending |

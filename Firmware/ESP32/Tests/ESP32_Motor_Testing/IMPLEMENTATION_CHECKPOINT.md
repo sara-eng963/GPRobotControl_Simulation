@@ -56,6 +56,10 @@ Exact J1–J3 nameplates, 6061 behavior, 261C disposition, physical calibration
 and appropriate supply remain open. Do not assume the J2 101:1 provisional
 profile is correct or waive active-mode and safe-state checks.
 
+## CAN-02 actuator variant update (15 Dec 2026)
+
+Operator confirmed J1/J3 M8010BE17B100L and J2 M8025BE25B100L. AVATAR catalogue pp. 6 and 9 specify 101:1 mechanical reduction for all three, 36 V ±10%, 3.5 A for J1/J3 and 7 A for J2. J1/J3 Python profiles now record these ratings and accept the exact suffix; J2 ratio remains unchanged. Added regression coverage for profile recognition and supply bounds. Historical aliases and verdicts preserved. Exact label information is operator-reported, not independent photographic evidence. The ratio is nominal, not measured command/feedback calibration. No motion limits or new physical authorization inferred. Specifications table left to operator. Python regression verification pending; CAN-02 stays IN PROGRESS for vendor commissioning and qualification gates.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

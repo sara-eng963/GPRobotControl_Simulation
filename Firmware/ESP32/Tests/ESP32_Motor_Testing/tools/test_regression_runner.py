@@ -524,6 +524,25 @@ class QualificationEvidenceTests(unittest.TestCase):
             PROFILES[2].record("M8025B",24.0)
         self.assertIsNone(PROFILES[2].calibrated_travel_raw)
 
+    def test_confirmed_j1_j3_variant_ratings(self):
+        from motor_profiles import PROFILES
+        for joint in (1, 3):
+            with self.subTest(joint=joint):
+                p = PROFILES[joint]
+                self.assertEqual(p.variant, "M8010BE17B100L")
+                self.assertEqual((p.reduction, p.rated_current_a, p.max_motor_rpm), (101, 3.5, 2000))
+                self.assertTrue(p.matches_nameplate("m8010BE17B100L"))
+                self.assertTrue(p.matches_nameplate("M8010B"))
+                self.assertFalse(p.matches_nameplate("M8010BE17B80L"))
+                for voltage in (32.4, 39.6):
+                    self.assertTrue(p.record(p.variant, voltage)["nameplate_matches_profile"])
+                for voltage in (30.0, 40.0):
+                    with self.assertRaises(ValueError):
+                        p.record(p.variant, voltage)
+                self.assertIsNone(p.identity)
+                self.assertIsNone(p.calibrated_travel_raw)
+                self.assertFalse(p.is_j2_reference(joint, p.variant))
+
     def test_report_evidence_hash_and_missing_log(self):
         import json
         from pathlib import Path

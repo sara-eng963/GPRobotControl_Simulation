@@ -20,6 +20,8 @@ class MotorProfile:
 
     def matches_nameplate(self, nameplate):
         accepted = {self.family, self.variant}
+        if self.joint in (1, 3):
+            accepted.add("M8010B")
         if self.joint == 2:
             accepted.add("M8025B")
             accepted.discard("M8025")
@@ -38,13 +40,18 @@ class MotorProfile:
                 "nameplate_matches_profile": known_model}
 
 
-# The audit has assigned model families for all joints. Exact ratings and
-# 1018 values below apply only to the observed J2 unit, never another node.
+# J1-J3 variants confirmed by operator on 15 Dec 2026; ratings from AVATAR
+# 20260730 catalogue pp. 6 and 9. Nominal ratio is not physical calibration.
+# max_motor_rpm is a catalogue motor ceiling, not an approved motion speed.
+# J2 reference node/1018 observations apply only to that unit. J1/J3 identity
+# and calibration stay unset; family aliases preserve historical evidence.
 PROFILES = {
-    1: MotorProfile(1, "M8010"),
+    1: MotorProfile(1, "M8010", "M8010BE17B100L", supply_range_v=(32.4, 39.6),
+                    rated_current_a=3.5, reduction=101, max_motor_rpm=2000),
     2: MotorProfile(2, "M8025", "M8025BE25B100L", 2, (32.4, 39.6), 7.0, 101, 1500,
                     (0x331, 1, 0x100, 0x237)),
-    3: MotorProfile(3, "M8010"),
+    3: MotorProfile(3, "M8010", "M8010BE17B100L", supply_range_v=(32.4, 39.6),
+                    rated_current_a=3.5, reduction=101, max_motor_rpm=2000),
     4: MotorProfile(4, "M6030G9"),
     5: MotorProfile(5, "M6030G9"),
     6: MotorProfile(6, "M6030G9"),
