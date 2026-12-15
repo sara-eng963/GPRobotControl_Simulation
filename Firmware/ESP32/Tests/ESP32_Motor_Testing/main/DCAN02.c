@@ -1044,7 +1044,25 @@ static bool b_run(void){
         return final_batch?f_finish(cache,false):false;
     batch_fsm_ok=true;
     uint32_t marker=s32(cache)==INT32_MAX?cache-1U:cache+1U;
-    if(r01_disable_session)return r01_disable_run(marker);
+    if(r01_disable_session){
+        const bool observed=r01_disable_run(marker);
+        /* R01 uses the same reviewed disable-only tail as F if a
+         * feedback guard stops the test BEFORE any target or SYNC TX.
+         * Do not restore heartbeat or attempt a probe after failure.
+         * In particular, no cleanup path is inferred for ambiguous
+         * RPDO submission, pending demand or a failed disable write. */
+        if(!observed&&!rpdo_sent&&!sync_sent&&!pdo_pending&&
+           !r01_post_disable&&!final_disable_only&&
+           (!strcmp(why,"CACHE_NOT_FRESH_EQUAL")||
+            !strcmp(why,"POSITION_SPAN")||
+            !strcmp(why,"VELOCITY")||
+            !strcmp(why,"B_TPDO3_VELOCITY"))){
+            printf("R01_ABORT_CLEANUP,PRE_MARKER_FEEDBACK_REJECTION\n");
+            (void)f_finish(marker,false);
+            r01_terminal_ok=batch_terminal_ok;
+        }
+        return observed;
+    }
     const bool markers_ok=b_marker(cache,marker,0U)&&b_marker(marker,cache,1U);
     batch_sync_ok=markers_ok;
     if(final_batch)return f_finish(marker,markers_ok);
