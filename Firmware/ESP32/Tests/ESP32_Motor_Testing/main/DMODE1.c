@@ -40,6 +40,8 @@ static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static uint8_t boot_nmt;
 static bool boot_discovery=true, boot_start_pending, boot_audit_only;
 static unsigned j2_config_phase,j2_disable_attempts,j2_consumer_attempts;
+static bool boot_fault_disable,boot_clean_restart,boot_recover_pending,clean_restart_verified;
+static unsigned fault_disable_attempts;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves;
@@ -73,6 +75,10 @@ static bool observe(const D2dRx *r){
             printf("MODE1_STARTUP_NMT,observed=%02X\n",(unsigned)boot_nmt);
             if(!drive_init_observable_nmt(boot_nmt))return fail("BOOT_NMT_UNKNOWN");
         }
+        if(boot_clean_restart&&boot_recover_pending&&boot_discovery&&!armed&&
+           boot_nmt==4U&&(f->data[0]==5U||f->data[0]==0x7FU)){
+            boot_nmt=f->data[0];boot_recover_pending=false;
+        }
         if(boot_start_pending&&!armed&&boot_nmt==0x7FU&&f->data[0]==5U){
             boot_nmt=5U;boot_start_pending=false;
         }
@@ -97,6 +103,21 @@ static bool drain(void){
 }
 static bool tx_frame(const CanFrame *f,int64_t *done){
     if((!cleanup&&strcmp(why,"NONE"))||!clean()||!fresh())return false;
+    if(boot_fault_disable){
+        const uint8_t zero[]={0x2B,0x40,0x60,0,0,0,0,0};
+        if(f->id!=0x600U+NODE||f->dlc!=8U)return fail("FAULT_DISABLE_TX_GUARD");
+        if(f->data[0]!=0x40U){
+            if(fault_disable_attempts||memcmp(f->data,zero,8))
+                return fail("FAULT_DISABLE_TX_GUARD");
+            ++fault_disable_attempts;
+        }
+    }
+    if(boot_clean_restart&&boot_discovery){
+        const bool upload=f->id==0x600U+NODE&&f->dlc==8U&&f->data[0]==0x40U;
+        const bool heartbeat=f->id==0x77FU&&f->dlc==1U&&f->data[0]==5U&&
+            hb_enabled&&consumer_required;
+        if(!upload&&!heartbeat)return fail("CLEAN_RESTART_TX_GUARD");
+    }
     if(J2_CONFIG_ONLY){
         if(f->id!=0x600U+NODE||f->dlc!=8U)return fail("J2_CONFIG_TX_GUARD");
         const bool upload=f->data[0]==0x40U;
@@ -311,6 +332,69 @@ static bool j2_consumer_config(const DriveInitSnapshot *s,const DriveInitProfile
     printf("J2_CONSUMER_CONFIG,old=%08" PRIX32 ",new=%08" PRIX32 ",cw=0000,pwm=0000,enable=0\n",p->consumer,after.consumer);
     return true;
 }
+/* Reuse D07-X's alarm-state zero-controlword operation; never follow
+ * an interrupted move with heartbeat restoration or a new target. */
+static bool fault_disable_only(const DriveInitSnapshot *initial,const DriveInitProfile *profile){
+    if(J2_CONFIG_ONLY||TEST_JOINT!=2U||armed||
+       !drive_init_sdo_fault_disable_signature(boot_nmt,initial,profile,NODE))
+        return fail("FAULT_DISABLE_SIGNATURE");
+    const int32_t anchor=signed_pos(initial->position);
+    DriveInitSnapshot s={0};DriveInitProfile p={0};
+    for(unsigned i=0;i<2U;++i){
+        if(!pause_until(clock_us()+20000LL)||!drive_init_read_entry(rd,&s,&p)||
+           !drive_init_sdo_fault_disable_signature(boot_nmt,&s,&p,NODE)||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE)return fail("FAULT_DISABLE_UNSTABLE");
+    }
+    CanFrame f={0};
+    if(!canopen_sdo_build_write_u16(NODE,0x6040U,0U,0U,&f)||
+       !exchange(&f,0x6040U,0U,2U,true,NULL))return fail("FAULT_DISABLE_WRITE");
+    for(unsigned i=0;i<3U;++i){
+        if(!pause_until(clock_us()+20000LL)||!drive_init_read_entry(rd,&s,&p)||
+           boot_nmt!=4U||s.cw||!disabled(s.sw)||s.pwm||s.alarm!=0x0020U||
+           !drive_init_idle(&s)||!drive_init_profile_ok(&p,&s,NODE)||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE)return fail("FAULT_DISABLE_READBACK");
+    }
+    printf("MODE1_FAULT_DISABLE,verified_registers=1,cw=0000,pwm=0000,alarm=0020,cache=%08" PRIX32 ",pending_clearance=NOT_INFERRED\n",s.cache);
+    return true;
+}
+/* D07-Y / DMODE3 clean-shutdown restart contract. Only mode1 here.
+ * The operator must establish clean completed SDO history independently;
+ * an alarm-state CW0 write after interrupted motion is NOT that history. */
+static bool clean_restart(DriveInitSnapshot *initial,DriveInitProfile *profile){
+    if(!boot_clean_restart||armed||initial->mode!=1U||
+       !drive_init_sdo_watchdog_signature(boot_nmt,initial,profile,NODE))
+        return fail("CLEAN_RESTART_SIGNATURE");
+    const int32_t anchor=signed_pos(initial->position);
+    DriveInitSnapshot s={0};DriveInitProfile p={0};
+    for(unsigned i=0;i<2U;++i){
+        if(!pause_until(clock_us()+20000LL)||!drive_init_read_entry(rd,&s,&p)||
+           !drive_init_sdo_watchdog_signature(boot_nmt,&s,&p,NODE)||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE)return fail("CLEAN_RESTART_UNSTABLE");
+    }
+    consumer_required=true;boot_recover_pending=true;hb_enabled=true;hb_due=clock_us();
+    if(!service())return false;
+    const int64_t end=clock_us()+2500000LL;
+    while(boot_recover_pending&&clock_us()<end){
+        if(!drain()||!fresh()||!service())return false;
+        int64_t wake=clock_us()+10000LL;if(wake>end)wake=end;
+        if(boot_recover_pending)(void)d2d_wait(wake);
+    }
+    if(boot_recover_pending||!(boot_nmt==5U||boot_nmt==0x7FU))
+        return fail("CLEAN_RESTART_TRANSITION");
+    for(unsigned i=0;i<3U;++i){
+        if(!drive_init_read_entry(rd,&s,&p)||
+           drive_init_classify(boot_nmt,&s,&p,NODE)!=DRIVE_INIT_DISABLED||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE||
+           !pause_until(clock_us()+20000LL))return fail("CLEAN_RESTART_READBACK");
+    }
+    *initial=s;*profile=p;clean_restart_verified=true;
+    printf("MODE1_CLEAN_RESTART,communication=1,nmt=%02X,cache=%08" PRIX32 ",pending_clearance=NOT_INFERRED\n",(unsigned)boot_nmt,s.cache);
+    return true;
+}
 static bool entry(void){
     Sample s={0};
     const int64_t end=clock_us()+3500000LL;
@@ -331,13 +415,18 @@ static bool entry(void){
     const uint32_t current=profile.current_limit;
     if(boot_audit_only)return true;
     if(J2_CONFIG_ONLY)return j2_consumer_config(&init,&profile);
+    if(boot_fault_disable)return fault_disable_only(&init,&profile);
+    if(boot_clean_restart){
+        if(!clean_restart(&init,&profile))return false;
+        s.pos=signed_pos(init.position);s.sw=init.sw;s.vel=init.velocity;s.alarm=init.alarm;
+    }
     if(boot_nmt==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
     const DriveInitClass entry_class=drive_init_classify(boot_nmt,&init,&profile,NODE);
     printf("MODE1_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
     /* Mode1 does not change mode or SYNC. Retain the original
      * mode-specific neutral-cache and configuration preconditions. */
     if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||
-       (cache!=0U&&dist(signed_pos(cache),s.pos)>4))
+       (!clean_restart_verified&&cache!=0U&&dist(signed_pos(cache),s.pos)>4))
         return fail("COLD_ENTRY_PROFILE");
     boot_discovery=false;
     consumer_required=consumer!=0U;
@@ -366,6 +455,7 @@ static bool entry(void){
     return boot_start_operational();
 }
 static bool arm_confirm(void){
+    if(boot_fault_disable||(boot_clean_restart&&!clean_restart_verified))return fail("RECOVERY_NO_ARM");
     arm_window=true;
     printf("MODE1_PREPARED,reference=%" PRId32 ",step=%" PRId32 ",rpm=%u,accel=%u\n",
            reference,(int32_t)STEP_COUNTS,PROFILE_RPM,PROFILE_ACCEL);
@@ -459,6 +549,20 @@ static bool normal_disable(void){
     armed=false;arm_window=false;hb_enabled=false;
     return true;
 }
+static int mode1_choice(void){
+    unsigned count=0;int first=0;
+    fflush(stdout);
+    for(;;){
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){
+            if(!count)continue;
+            return count==1U&&(first=='a'||first=='r'||(!J2_CONFIG_ONLY&&(first=='b'||first=='c')))?first:0;
+        }
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
@@ -470,13 +574,23 @@ void app_main(void){
         printf("J2 Mode1 candidate: same raw-count campaign as J1, not calibrated travel. Local authorization requires independently verified physical travel/stopping envelope for the full raw profile, known clean command history, and reviewed independent fault containment for prior moving CAN/driver faults. No production release.\n");
     if(J2_CONFIG_ONLY)printf("J2 configuration-only: a audits; r verifies known clean entry and independently maintained physical torque isolation, disables with CW0 if required, sets 1016:01 to node127/1000ms, verifies readback. No motion, HB restoration or persistent save.\n");
     else printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. Verify rated repeated-duty and thermal conditions. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
-    if(!J2_CONFIG_ONLY)printf("a = upload-only boot audit; r = qualified isolated preparation.\n");
-    const int choice=test_confirm_boot();
+    if(!J2_CONFIG_ONLY)printf("a = upload-only audit; r = normal isolated preparation; b = J2 interrupted absolute SDO fault: one CW0 and readback ONLY, independent continuous torque isolation required; c = clean SDO-only shutdown watchdog restart ONLY with independently established completed clean history and pending-demand clearance, then separate arm. b completion does NOT qualify c. 0 cancels.\n");
+    const int choice=mode1_choice();
     if(!choice){printf("DMODE1_END,CANCELLED\n");return;}
-    boot_audit_only=choice=='a';
+    boot_audit_only=choice=='a';boot_fault_disable=choice=='b';boot_clean_restart=choice=='c';
     if(!d2d_bus_init()){printf("DMODE1_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
     const bool entry_ok=entry();
+    if(boot_fault_disable){
+        D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
+        d2d_print_errors();d2d_print_arbitration();
+        const bool ok=entry_ok&&info&&quiet&&bus.state==0&&!bus.tec&&!bus.rec&&
+            !bus.errors&&!bus.drops&&d2d_no_error_events()&&!hb_tx&&!armed&&fault_disable_attempts==1U;
+        printf("MODE1_FAULT_DISABLE_END,%s,attempts=%u,tx=%" PRIu32 ",hb=%" PRIu32 ",quiet=%u,reason=%s\n",
+            ok?"COMPLETE_REGISTER_ONLY":"STOPPED",fault_disable_attempts,tx,hb_tx,(unsigned)quiet,why);
+        printf("Maintain independent isolation. No restart or arm authorization.\n");
+        return;
+    }
     if(boot_audit_only){
         D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
         d2d_print_errors();d2d_print_arbitration();
