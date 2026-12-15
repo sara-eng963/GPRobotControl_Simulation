@@ -1286,6 +1286,34 @@ static void test_f06_supervisor_containment(void)
     puts("PASS: F06 Supervisor containment using real master health predicate");
 }
 
+static void test_can02_physical_lockout(void)
+{
+    const SupervisorEventType faults[]={SUPERVISOR_EVENT_FAULT_DETECTED,
+        SUPERVISOR_EVENT_STATE_FAILED,SUPERVISOR_EVENT_PROTECTIVE_STOP_ASSERTED,
+        SUPERVISOR_EVENT_ESTOP_ASSERTED};
+    for (unsigned i=0;i<sizeof faults/sizeof faults[0];++i) {
+        setup(ROBOT_STATE_IDLE);
+        p02_motion_ready_master(100U);
+        master.commissioning_hold=true;
+        policy(faults[i]);
+        CHECK(master.confirmed_cycle_fault && !master.drive_command_permission &&
+              ctx.restart_gate.inhibited && !ctx.boot.drive_enable_authorized);
+        const RobotStateId state=ctx.machine.activeState;
+        const uint32_t rejects=ctx.machine.rejectedEventCount;
+        policy(SUPERVISOR_EVENT_RESET);
+        policy(SUPERVISOR_EVENT_HOME);
+        CHECK(ctx.machine.activeState==state &&
+              ctx.machine.rejectedEventCount==rejects+2U);
+        p02_motion_ready_master(101U);
+        CHECK(!supervisor_restart_system_sample(&ctx,101U).communication_ready);
+        canopen_master_set_drive_permission(&master,true);
+        CHECK(!master.drive_command_permission && master.confirmed_cycle_fault);
+        canopen_master_clear_runtime(&master);
+        CHECK(master.confirmed_cycle_fault && master.commissioning_hold);
+    }
+    puts("PASS: CAN02 physical Supervisor sticky lockout and reset/home rejection");
+}
+
 int main(void)
 {
     robot_config_init_ur5(&robot);
@@ -1305,6 +1333,7 @@ int main(void)
     test_p02_queue_and_board_failure();
     test_p03_fault_evidence();
     test_f06_supervisor_containment();
+    test_can02_physical_lockout();
     puts("PASS: exact production Supervisor behavioral regressions (mock scheduling)");
     return 0;
 }

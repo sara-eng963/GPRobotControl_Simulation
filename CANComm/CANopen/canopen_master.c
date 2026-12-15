@@ -94,7 +94,7 @@ static bool send_frame(
 {
     if (master && (master->commissioning_hold || master->confirmed_cycle_fault)) {
         /* No automatic heartbeat, NMT Start/reset, configuration or demand.
-         * Preserve existing explicit disable/quick-stop and NMT Stop
+         * Preserve explicit CW0000 and NMT Stop
          * attempts; they do not establish physical safety. */
         if (!frame) return false;
         const bool sdo=frame->id>=0x601U && frame->id<=0x67FU && frame->dlc==8U;
@@ -102,7 +102,7 @@ static bool send_frame(
             !frame->data[4] && !frame->data[5] && !frame->data[6] && !frame->data[7];
         const bool disable=sdo && frame->data[0]==0x2BU &&
             frame->data[1]==0x40U && frame->data[2]==0x60U && !frame->data[3] &&
-            (frame->data[4]==0U || (frame->data[4]==2U && !master->confirmed_cycle_fault)) &&
+            frame->data[4]==0U &&
             !frame->data[5] && !frame->data[6] && !frame->data[7];
         const bool stop=frame->id==0U && frame->dlc==2U && frame->data[0]==2U;
         if (!upload && !disable && !stop) return false;

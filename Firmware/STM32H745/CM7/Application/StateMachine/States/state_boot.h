@@ -61,7 +61,8 @@ typedef enum
     BOOT_ERROR_SAFETY,
     BOOT_ERROR_STARTUP_CONFIGURATION,
     BOOT_ERROR_NEUTRAL_TARGET,
-    BOOT_ERROR_REQUESTED_MODE
+    BOOT_ERROR_REQUESTED_MODE,
+    BOOT_ERROR_COMMISSIONING_HOLD
 } BootError;
 
 typedef enum
@@ -91,6 +92,7 @@ typedef struct
     uint8_t neutral_stage;
     uint8_t observation_field;
     uint8_t observed_reference_mask;
+    uint32_t observed_reference_raw[JOINT_DRIVE_AXES]; /* candidates only */
     AvatarMObservedSnapshot observation;
     AvatarMReferenceObservation reference_observation;
 

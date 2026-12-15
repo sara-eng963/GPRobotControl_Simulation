@@ -921,6 +921,9 @@ static DriveRestartSystemSample supervisor_restart_system_sample(
     const bool boot = context->machine.activeState == ROBOT_STATE_BOOT;
     const DriveRestartSystemSample sample = {
         .communication_ready =
+            context->config.canopen_master != NULL &&
+            !context->config.canopen_master->commissioning_hold &&
+            !context->config.canopen_master->confirmed_cycle_fault &&
             canopen_master_healthy(context->config.canopen_master, now_ms) &&
             s->communicationHealthy,
         .state_ready = context->machine.initialized &&
@@ -1676,9 +1679,17 @@ static void supervisor_task_entry(void *argument)
                 &context->restart_gate, &context->config.reset_diagnostics,
                 &context->config.drive_restart_board, &input);
         }
-        context->boot.drive_enable_authorized = drive_permission;
         canopen_master_set_drive_permission(context->config.canopen_master,
                                            drive_permission);
+        /* The master is the final veto; local BOOT permission cannot
+         * disagree with it after a physical hold or coherence fault. */
+        drive_permission = drive_permission &&
+            context->config.canopen_master->drive_command_permission;
+        context->boot.drive_enable_authorized = drive_permission;
+        if (!drive_permission &&
+            (context->config.canopen_master->commissioning_hold ||
+             context->config.canopen_master->confirmed_cycle_fault))
+            drive_restart_gate_inhibit(&context->restart_gate);
         if (was_authorized && !drive_permission &&
             context->machine.activeState != ROBOT_STATE_FAULT &&
             context->machine.activeState != ROBOT_STATE_EMERGENCY_STOP)

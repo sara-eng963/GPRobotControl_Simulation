@@ -108,6 +108,42 @@ static inline AvatarMReferenceState avatar_m_reference_sample(
     return o->state;
 }
 
+/* Vendor-reported 6060 contract, scoped to tested profile. These
+ * are offline evidence predicates, never permission or hardware output.
+ * The exact observed healthy mode-7 CW/SW pairs are not generic CiA402. */
+static inline bool avatar_m_mode7_observed_step(const AvatarMObservedSnapshot *s,
+        uint16_t expected_cw, uint32_t expected_cache)
+{
+    if (!s || s->heartbeat!=5U || s->requested_mode!=7U || s->alarm!=0U ||
+        s->sync_control!=0U || s->target!=expected_cache || s->cw!=expected_cw)
+        return false;
+    switch (expected_cw) {
+        case 0U: return (s->sw==0x0414U || s->sw==0x0434U) && s->pwm==0U;
+        case 6U: return s->sw==0x0434U;
+        case 7U: case 15U: return s->sw==0x0437U;
+        default: return false;
+    }
+}
+
+/* S04: a settled reference and independently observed exact target
+ * readback are required. A candidate reference alone is never a pass.
+ * This checks recorded/synthetic evidence; it does not transmit a write
+ * or establish hidden pending-buffer coherence. */
+static inline bool avatar_m_observed_neutral_cache(
+        const AvatarMReferenceObservation *o,
+        const AvatarMObservedSnapshot *s, bool fresh_configuration_transport)
+{
+    if (!o || !s || !fresh_configuration_transport ||
+        o->state!=AVATAR_M_REFERENCE_OBSERVED || s->target!=o->reference_raw ||
+        s->heartbeat!=0x7FU || s->requested_mode!=7U || s->cw!=0U ||
+        (s->sw!=0x0414U && s->sw!=0x0434U) || s->alarm || s->sync_control || s->pwm ||
+        (s->velocity!=0U && s->velocity!=1U && s->velocity!=UINT16_MAX))
+        return false;
+    const int64_t delta=avatar_m_observed_signed_position(s->actual)-
+        avatar_m_observed_signed_position(o->reference_raw);
+    return delta>=-1 && delta<=1;
+}
+
 /* P05/P08: evaluate sampled cache/261C transitions only. A cache value
  * alone cannot establish internal buffer invalidation or active mode. */
 static inline bool avatar_m_observed_sync_marker(uint32_t old_cache,

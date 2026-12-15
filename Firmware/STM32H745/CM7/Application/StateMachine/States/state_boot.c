@@ -179,6 +179,26 @@ StateStepResult state_boot_step(
         boot->phase!=BOOT_PHASE_FAILED &&
         !commissioning->all_preop_fresh(commissioning->context,now_ms))
         return boot_fail(boot,BOOT_ERROR_HEARTBEAT_TIMEOUT,0);
+    /* The physical hold is a separate permission boundary, not a mode
+     * capability exception. A stale/incorrect phase cannot enter an
+     * actuation-capable commissioning path. */
+    if (commissioning->commissioning_hold) {
+        boot->drive_enable_authorized=false;
+        boot->neutral_targets_verified=false;
+        switch (boot->phase) {
+            case BOOT_PHASE_INIT:
+            case BOOT_PHASE_WAIT_AVATAR_PREOP:
+            case BOOT_PHASE_VERIFY_IDENTITIES:
+            case BOOT_PHASE_VERIFY_HEARTBEAT_CONSUMER:
+            case BOOT_PHASE_VERIFY_REQUESTED_MODE:
+            case BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION:
+            case BOOT_PHASE_OBSERVE_AVATAR_REFERENCE:
+            case BOOT_PHASE_FAILED:
+                break;
+            default:
+                return boot_fail(boot, BOOT_ERROR_SAFETY, 0);
+        }
+    }
     switch (boot->phase)
     {
         case BOOT_PHASE_INIT:
@@ -661,8 +681,8 @@ StateStepResult state_boot_step(
             if(!commissioning->commissioning_hold)
                 return boot_fail(boot,BOOT_ERROR_SAFETY,0);
             if(boot->axis_index>=JOINT_DRIVE_AXES){
-                printf("BOOT: disabled references observed; 6060 assumption not physical authorization\n");
-                return boot_fail(boot,BOOT_ERROR_MODE_VERIFICATION,0);
+                printf("BOOT: candidate references observed; physical commissioning hold retained\n");
+                return boot_fail(boot,BOOT_ERROR_COMMISSIONING_HOLD,0);
             }
             if(phase_timed_out(boot,now_ms))
                 return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
@@ -715,6 +735,7 @@ StateStepResult state_boot_step(
             if(st==AVATAR_M_REFERENCE_REJECTED)
                 return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
             if(st==AVATAR_M_REFERENCE_OBSERVED){
+                boot->observed_reference_raw[boot->axis_index]=o->reference_raw;
                 boot->observed_reference_mask|=(uint8_t)(1U<<boot->axis_index);
                 printf("BOOT: observed disabled reference axis=%u raw=%08lX\n",
                     (unsigned)boot->axis_index+1U,(unsigned long)o->reference_raw);

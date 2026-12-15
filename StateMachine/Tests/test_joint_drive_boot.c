@@ -440,9 +440,38 @@ static void observed_contract_regression(void)
           "unexpected retained SYNC readback rejected");
 }
 
+static void restricted_vendor_contract_regression(void)
+{
+    AvatarMReferenceObservation o={.state=AVATAR_M_REFERENCE_OBSERVED,
+        .reference_raw=0x001B7742U};
+    AvatarMObservedSnapshot s={.heartbeat=0x7FU,.requested_mode=7U,.cw=0U,
+        .sw=0x0414U,.target=0x001B7742U,.actual=0x001B7741U};
+    CHECK(avatar_m_observed_neutral_cache(&o,&s,true),"S04 exact cache, settled reference and fresh feedback");
+    s.target++;
+    CHECK(!avatar_m_observed_neutral_cache(&o,&s,true),"S04 rejects stale cache");
+    s.target--; s.sync_control=1U;
+    CHECK(!avatar_m_observed_neutral_cache(&o,&s,true),"S04 rejects retained SYNC");
+    s.sync_control=0U;
+    CHECK(!avatar_m_observed_neutral_cache(&o,&s,false),"S04 rejects stale observation");
+    o.state=AVATAR_M_REFERENCE_SETTLING;
+    CHECK(!avatar_m_observed_neutral_cache(&o,&s,true),"S04 rejects unqualified reference");
+    s.heartbeat=5U;
+    const uint16_t cw[]={0U,6U,7U,15U}, sw[]={0x0414U,0x0434U,0x0437U,0x0437U};
+    for (unsigned i=0;i<4U;++i) {
+        s.cw=cw[i]; s.sw=sw[i];
+        CHECK(avatar_m_mode7_observed_step(&s,cw[i],s.target),"C07/C10-C14 exact observed vendor pair");
+        s.requested_mode=1U;
+        CHECK(!avatar_m_mode7_observed_step(&s,cw[i],s.target),"Reject wrong 6060");
+        s.requested_mode=7U;
+    }
+    s.cw=0x002FU;
+    CHECK(!avatar_m_mode7_observed_step(&s,0U,s.target),"R02 unexpected enable is not disabled");
+}
+
 int main(void)
 {
     observed_contract_regression();
+    restricted_vendor_contract_regression();
     FakeSystem fake;
     BootState boot;
 
@@ -685,7 +714,7 @@ int main(void)
         }
         state_boot_enter(&boot);
         CHECK(simulate(&boot,&commissioning,&motion,10000U)==STATE_STEP_FAILED &&
-            boot.error==(scenario==0U?BOOT_ERROR_MODE_VERIFICATION:
+            boot.error==(scenario==0U?BOOT_ERROR_COMMISSIONING_HOLD:
                         scenario==1U?BOOT_ERROR_HEARTBEAT_TIMEOUT:BOOT_ERROR_NEUTRAL_TARGET) &&
             boot.observed_reference_mask==(scenario==0U?0x3FU:0U) &&
             fake.mode_display_requests==0U && fake.network_commands==0U &&
@@ -693,6 +722,17 @@ int main(void)
             fake.neutral_writes==0U && fake.commands==0U,
             "Physical BOOT hold observes only; rejects unknown recovery or active mode");
     }
+    CHECK(!drive_commissioning_port_network_command(&commissioning,DRIVE_NETWORK_START) &&
+          !drive_commissioning_port_network_command(&commissioning,DRIVE_NETWORK_RESET_COMMUNICATION) &&
+          !drive_commissioning_port_begin(&commissioning,DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET,0U,0U,0U) &&
+          !drive_commissioning_port_begin(&commissioning,DRIVE_COMMISSION_WRITE_CONTROLWORD,0U,0x000FU,0U),
+          "Physical commissioning port refuses direct write and network bypass");
+    fake_init(&fake); fake.preop_observed=true;
+    state_boot_enter(&boot); boot.phase=BOOT_PHASE_ENABLE_DRIVES;
+    boot.drive_enable_authorized=true;
+    CHECK(state_boot_step(&boot,&commissioning,&motion,0U)==STATE_STEP_FAILED &&
+          !fake.commands && !fake.controlword_writes && !fake.network_commands,
+          "Physical hold rejects stale actuation-capable BOOT phase");
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;
 }

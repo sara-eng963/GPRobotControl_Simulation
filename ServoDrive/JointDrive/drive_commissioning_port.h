@@ -116,9 +116,22 @@ static inline bool drive_commissioning_port_begin(
     const DriveCommissioningPort *port, DriveCommissionOperation operation,
     size_t axis, uint32_t argument, uint32_t now_ms)
 {
-    return drive_commissioning_port_valid(port) && axis < JOINT_DRIVE_AXES &&
-           !(port->mode_display_unavailable && operation == DRIVE_COMMISSION_READ_MODE_DISPLAY) &&
-           port->begin_operation(port->context, operation, axis, argument, now_ms);
+    if (!drive_commissioning_port_valid(port) || axis >= JOINT_DRIVE_AXES ||
+        (port->mode_display_unavailable && operation == DRIVE_COMMISSION_READ_MODE_DISPLAY))
+        return false;
+    if (port->commissioning_hold) {
+        switch (operation) {
+            case DRIVE_COMMISSION_READ_IDENTITY:
+            case DRIVE_COMMISSION_READ_HEARTBEAT_CONSUMER:
+            case DRIVE_COMMISSION_READ_REQUESTED_MODE:
+            case DRIVE_COMMISSION_READ_STARTUP_CHECK:
+            case DRIVE_COMMISSION_READ_AVATAR_OBSERVATION:
+                break;
+            default:
+                return false;
+        }
+    }
+    return port->begin_operation(port->context, operation, axis, argument, now_ms);
 }
 
 static inline DriveOperationResult drive_commissioning_port_result(
@@ -141,7 +154,7 @@ static inline void drive_commissioning_port_clear(
 static inline bool drive_commissioning_port_network_command(
     const DriveCommissioningPort *port, DriveNetworkCommand command)
 {
-    return drive_commissioning_port_valid(port) &&
+    return drive_commissioning_port_valid(port) && !port->commissioning_hold &&
            port->send_network_command(port->context, command);
 }
 

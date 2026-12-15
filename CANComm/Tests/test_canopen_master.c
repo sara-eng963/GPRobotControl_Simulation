@@ -867,6 +867,7 @@ int main(void)
           !canopen_master_send_nmt_all(&held,CANOPEN_NMT_START) &&
           !canopen_master_send_nmt_all(&held,CANOPEN_NMT_RESET_COMMUNICATION) &&
           !canopen_master_begin_set_interpolation_mode(&held,0U,100U) &&
+          !canopen_master_begin_write_controlword(&held,0U,0x0002U,100U) &&
           !canopen_master_send_sync(&held) && held_bus.tx_count==0U,
           "Hold prevents heartbeat restoration, reset, config and SYNC");
     canopen_master_clear_runtime(&held);
