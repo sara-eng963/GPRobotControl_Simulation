@@ -62,7 +62,7 @@ def main():
         ("MODE_DISPLAY_CAPABILITY", "UNAVAILABLE_OBSERVED", "J1/J2 6061 silent; physical BOOT no longer requests it"),
         ("ACTUAL_MODE", "VENDOR_CONFIRMED_REPORTED", "Operator reports AVATAR approves 6060 readback; original reply not supplied; no repeat 6061"),
         ("ENABLE_STATE", "VERIFIED_REGISTER", "J1 F C07/C10-C14 including healthy Operational full-enable disable"),
-        ("RECOVERY_PENDING_TARGET", "BLOCKED", "R01-A/B/C/D/E verified retention; F application reset restores saved settings but retains readable target and sync; no probe, clearance unproven"),
+        ("RECOVERY_PENDING_TARGET", "BLOCKED", "R01 B-E retention; F clearance unproven; R02 replacement RPDO4 caused CW002F/SW0437 before SYNC, aborted; no qualified recovery"),
         ("SYNC_POLICY", "BLOCKED", "J1 F 261C 0->1 retained after alarm/disable; restore verified; supported recovery policy pending"),
     ))
     for name, verdict, detail in rows:
