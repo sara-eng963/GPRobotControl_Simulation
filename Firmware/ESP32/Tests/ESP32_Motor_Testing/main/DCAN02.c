@@ -25,6 +25,8 @@ static bool r01_disable_session=false,r01_post_disable=false,r01_probe_permitted
 static const char *r01_disable_verdict="NOT_RUN";
 static bool r01_recovery_session=false,r01_restart_permitted=false,r01_restart_attempted=false;
 static bool r01_recovery_transition=false;
+static bool r01_sync_off_session=false,r01_sync_off_permitted=false,r01_sync_off_attempted=false,r01_sync_off_verified=false;
+static const char *r01_sync_off_verdict="NOT_RUN";
 static const char *r01_recovery_verdict="NOT_RUN";
 static bool r01_control_ok=false,r01_terminal_ok=false;
 static bool final_disable_tx_attempted=false,final_partial_disable_ok=false;
@@ -197,16 +199,23 @@ static bool send_frame(const CanFrame *f,int64_t deadline,int64_t *done){
             f->dlc==1U&&f->data[0]==5U;
         const bool permitted=batch_permit&&f->id==batch_permitted.id&&
             f->dlc==batch_permitted.dlc&&!memcmp(f->data,batch_permitted.data,f->dlc);
-        /* R01-B post-disable: no more downloads, RPDOs, NMT or re-enable.
-         * Permit only one explicitly gated disabled-state SYNC probe, plus
-         * reads and already scheduled heartbeat until the terminal observation. */
+        /* R01 post-disable: no new RPDO or enable. Only selector-specific
+         * single-use exact interventions and a disabled-state probe, with
+         * independent physical torque isolation mandatory throughout. */
         if(r01_post_disable&&!upload&&!heartbeat){
-            if(r01_recovery_session&&r01_restart_permitted&&!r01_restart_attempted&&permitted&&
+            if(r01_sync_off_session&&r01_sync_off_permitted&&!r01_sync_off_attempted&&permitted&&
+               state==5U&&!changing&&!batch_enable_window&&f->id==0x601U&&f->dlc==8U&&
+               f->data[0]==0x2BU&&f->data[1]==0x1CU&&f->data[2]==0x26U&&
+               f->data[3]==0U&&f->data[4]==0U&&f->data[5]==0U&&
+               f->data[6]==0U&&f->data[7]==0U){
+                r01_sync_off_attempted=true;
+            }else if(r01_recovery_session&&r01_restart_permitted&&!r01_restart_attempted&&permitted&&
                state==0x7FU&&!changing&&f->id==0U&&f->dlc==2U&&
                f->data[0]==1U&&f->data[1]==NODE){
                 r01_restart_attempted=true;
             }else{
                 if(!r01_probe_permitted||r01_probe_attempted||!permitted||state!=5U||changing||
+                   (r01_sync_off_session&&!r01_sync_off_verified)||
                    f->id!=0x80U||f->dlc!=0U)return fail("R01_POST_DISABLE_TX_GUARD");
                 r01_probe_attempted=true;
             }
@@ -677,10 +686,17 @@ static bool b_write(uint16_t idx,uint8_t sub,uint8_t width,uint32_t value){
     const bool control=state==5U&&batch_config_ok&&batch_c07_ok&&idx==0x6040U&&
         sub==0&&width==2&&(value==0U||value==6U||
         (batch_enable_window&&(value==7U||value==15U)));
-    if(!configuration&&!control)return fail("B_WRITE_GUARD");
+    const bool sync_off=r01_sync_off_session&&r01_post_disable&&
+        r01_sync_off_permitted&&!r01_sync_off_attempted&&!batch_enable_window&&
+        state==5U&&!changing&&batch_config_ok&&batch_c07_ok&&
+        idx==0x261CU&&sub==0U&&width==2U&&value==0U;
+    if(!configuration&&!control&&!sync_off)return fail("B_WRITE_GUARD");
     if(!reserve())return false;
     if(idx==0x607AU&&(!equal_fresh_position()||!eq(0x6040,0,2,0U)))return false;
     if(control&&value!=0U&&!equal_fresh_position())return false;
+    if(sync_off&&(!eq(0x6040,0,2,0U)||!eq(0x260E,0,2,0U)||
+                 !eq(0x2613,0,2,0U)||!eq(0x261C,0,2,1U)||
+                 !eq(0x607A,0,4,cache)))return false;
     bool built=width==1?canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)value,&tx):
         width==2?canopen_sdo_build_write_u16(NODE,idx,sub,(uint16_t)value,&tx):
         width==4?canopen_sdo_build_write_u32(NODE,idx,sub,value,&tx):false;
@@ -1120,6 +1136,53 @@ static bool r01_c_run(uint32_t marker){
     r01_terminal_ok=batch_terminal_ok=true;
     return clean();
 }
+/* D: isolate 261C=0 while logically disabled and independently
+ * physically torque isolated. No watchdog recovery, NMT reset, new
+ * RPDO or nonzero CW after disable. A negative probe cannot distinguish
+ * a discarded marker from a marker gated by synchronization state. */
+static bool r01_d_run(uint32_t marker){
+    uint32_t target=0U,sync=0U;
+    if(!r01_sync_off_session||!r01_post_disable||batch_enable_window||
+       state!=5U||changing||!b_snapshot("D_BEFORE_SYNC_OFF",0U,UINT32_MAX,cache,1U,0U)||
+       !marker_feedback())return fail("R01_D_BASELINE");
+    r01_sync_off_permitted=true;
+    const bool wrote=b_write(0x261C,0,2,0U);
+    r01_sync_off_permitted=false;
+    if(!wrote||!r01_sync_off_attempted)return false;
+    r01_sync_off_verified=true;
+    if(!read_obj(0x607A,0,4,&target)||!read_obj(0x261C,0,2,&sync)||
+       (target!=cache&&target!=marker)||sync!=0U||
+       !b_snapshot("D_AFTER_SYNC_OFF",0U,UINT32_MAX,target,0U,0U))
+        return fail("R01_D_AFTER_WRITE");
+    printf("R01_D,AFTER_SYNC_OFF,cache=%08" PRIX32 ",sync=%" PRIu32 "\n",target,sync);
+    if(target==marker){
+        r01_sync_off_verdict="MARKER_APPLIED_BY_SYNC_OFF_CHECKPOINT";
+    }else{
+        if(!reserve()||!marker_feedback()||!eq(0x6040,0,2,0U)||
+           !eq(0x260E,0,2,0U)||!eq(0x2613,0,2,0U)||
+           !eq(0x261C,0,2,0U)||!eq(0x607A,0,4,cache))return false;
+        CanFrame f={0};avatar_m_build_sync(&f);int64_t done=0;
+        r01_probe_permitted=true;
+        const bool sent=b_send(&f,now()+8000LL,&done);
+        r01_probe_permitted=false;
+        if(!sent)return false;
+        ++sync_sent;
+        if(!read_obj(0x607A,0,4,&target)||!read_obj(0x261C,0,2,&sync)||
+           (target!=cache&&target!=marker)||sync>1U||
+           !b_snapshot("D_AFTER_DISABLED_SYNC",0U,UINT32_MAX,target,sync,0U))
+            return fail("R01_D_AFTER_PROBE");
+        printf("R01_D,AFTER_DISABLED_SYNC,cache=%08" PRIX32 ",old=%08" PRIX32
+               ",marker=%08" PRIX32 ",sync=%" PRIu32 "\n",target,cache,marker,sync);
+        r01_sync_off_verdict=target==marker?"RETAINED_AND_APPLIED_AFTER_SYNC_OFF":
+            "NOT_APPLIED_CLEARANCE_UNPROVEN";
+    }
+    printf("R01_D,OBSERVATION,%s\n",r01_sync_off_verdict);
+    hb_due=0;batch_hb_allowed=false;final_disable_only=true;
+    if(!transition(4U,now()+3500000LL)||
+       !f_terminal_snapshot("D_WATCHDOG_FINAL",target,sync,true,0x20U))return false;
+    r01_terminal_ok=batch_terminal_ok=true;
+    return clean();
+}
 static bool r01_disable_run(uint32_t marker){
     if(!r01_disable_session||!batch_fsm_ok||!batch_enable_window||
        !b_marker(cache,marker,0U)||!b_marker(marker,cache,1U))return false;
@@ -1138,8 +1201,10 @@ static bool r01_disable_run(uint32_t marker){
     if(!f_terminal_snapshot("R01_DISABLED",observed,1U,true,0U))return false;
     batch_disable_ok=true;
     if(r01_recovery_session&&observed==cache)return r01_c_run(marker);
+    if(r01_sync_off_session&&observed==cache)return r01_d_run(marker);
     if(observed==marker){
         if(r01_recovery_session)r01_recovery_verdict="CONFOUNDED_MARKER_APPLIED_DURING_DISABLE";
+        if(r01_sync_off_session)r01_sync_off_verdict="CONFOUNDED_MARKER_APPLIED_DURING_DISABLE";
         r01_disable_verdict="MARKER_APPLIED_DURING_DISABLE";
     }else{
         /* One explicitly selected inhibited probe, no new RPDO and
@@ -1231,16 +1296,17 @@ static bool b_run(void){
 
 void app_main(void){
     printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download. D: single alarm-state disable download. G: first-SYNC, no SDO downloads. B: separate logical enable and one-count cache-marker qualification.\n");
-    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (17 uploads including 1017). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start or verified disabled PRE-OP resume batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. T = terminal-only disable after interrupted first SYNC, exact alarm/marker context, no recovery. F = targeted remaining register checks (two one-count markers, restore, isolated final disable; no 6061). Same independent hardware inhibition required. R = R01-A/B positive control and one pending-marker disable observation, one disabled-state SYNC probe, no re-enable or recovery. Independent physical torque inhibition with CAN logic powered is mandatory throughout R; no physical motion. H = R01-C isolated watchdog/heartbeat recovery with disabled register checks, one addressed NMT Start and one disabled-state SYNC only if qualified; continuous independent hardware torque isolation mandatory, no physical movement or re-enable. Enter a, r, C, D, G, B, T, F, R or H then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (17 uploads including 1017). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start or verified disabled PRE-OP resume batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. T = terminal-only disable after interrupted first SYNC, exact alarm/marker context, no recovery. F = targeted remaining register checks (two one-count markers, restore, isolated final disable; no 6061). Same independent hardware inhibition required. R = R01-A/B positive control and one pending-marker disable observation, one disabled-state SYNC probe, no re-enable or recovery. Independent physical torque inhibition with CAN logic powered is mandatory throughout R; no physical motion. H = R01-C isolated watchdog/heartbeat recovery with disabled register checks, one addressed NMT Start and one disabled-state SYNC only if qualified; continuous independent hardware torque isolation mandatory, no physical movement or re-enable. Y = R01-D isolated 261C zero write and one disabled-state SYNC observation, no recovery or re-enable; independent physical torque inhibition mandatory. Enter a, r, C, D, G, B, T, F, R, H or Y then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
     for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
-    if(n!=1U||(first!='G'&&first!='r'&&first!='a'&&first!='C'&&first!='D'&&first!='B'&&first!='T'&&first!='F'&&first!='R'&&first!='H')){printf("DCAN02_END,CANCELLED\n");return;}
+    if(n!=1U||(first!='G'&&first!='r'&&first!='a'&&first!='C'&&first!='D'&&first!='B'&&first!='T'&&first!='F'&&first!='R'&&first!='H'&&first!='Y')){printf("DCAN02_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
     r01_recovery_session=first=='H';
-    r01_disable_session=first=='R'||r01_recovery_session;
+    r01_sync_off_session=first=='Y';
+    r01_disable_session=first=='R'||r01_recovery_session||r01_sync_off_session;
     final_batch=first=='F'||r01_disable_session;
     batch_session=first=='B'||final_batch;
     session_end=now()+(batch_session?45000000LL:18000000LL);
@@ -1261,11 +1327,11 @@ void app_main(void){
             (unsigned)batch_config_ok,(unsigned)batch_c07_ok,(unsigned)batch_fsm_ok,(unsigned)batch_sync_ok,
             batch_mode_verdict,(unsigned)batch_disable_ok,(unsigned)batch_terminal_ok);
         printf("DCAN02_BATCH_END,%s,markers=%u,rpdo=%u,sync=%u,hb=%u,span=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
-            ok?(r01_recovery_session?"COMPLETE_R01_C_OBSERVATION":r01_disable_session?"COMPLETE_R01_AB_OBSERVATION":"COMPLETE_REGISTER_CAMPAIGN"):"STOPPED",batch_markers,rpdo_sent,sync_sent,hb_sent,pos_max-pos_min,
+            ok?(r01_sync_off_session?"COMPLETE_R01_D_OBSERVATION":r01_recovery_session?"COMPLETE_R01_C_OBSERVATION":r01_disable_session?"COMPLETE_R01_AB_OBSERVATION":"COMPLETE_REGISTER_CAMPAIGN"):"STOPPED",batch_markers,rpdo_sent,sync_sent,hb_sent,pos_max-pos_min,
             (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
         if(r01_disable_session){
-            printf("R01_RESULT,A=%s,B=%s,probe_attempted=%u,terminal=%u,transport=%s,C=%s,D=NOT_RUN,E=NOT_RUN,F=NOT_RUN\n",
-                r01_control_ok?"VERIFIED_REGISTER":"NOT_RUN",r01_disable_verdict,(unsigned)r01_probe_attempted,(unsigned)r01_terminal_ok,ok?"CLEAN":"INCOMPLETE",r01_recovery_verdict);
+            printf("R01_RESULT,A=%s,B=%s,probe_attempted=%u,terminal=%u,transport=%s,C=%s,D=%s,E=NOT_RUN,F=NOT_RUN\n",
+                r01_control_ok?"VERIFIED_REGISTER":"NOT_RUN",r01_disable_verdict,(unsigned)r01_probe_attempted,(unsigned)r01_terminal_ok,ok?"CLEAN":"INCOMPLETE",r01_recovery_verdict,r01_sync_off_verdict);
         }else if(final_batch)printf("F_RESULT,sync_restore=%u,healthy_disable=%u,terminal=%u,disable_attempted=%u,partial_disable=%u\n",(unsigned)batch_sync_ok,(unsigned)batch_disable_ok,(unsigned)batch_terminal_ok,(unsigned)final_disable_tx_attempted,(unsigned)final_partial_disable_ok);
         printf("Maintain independent hardware inhibition and independently establish safe condition. No further commands, automatic recovery, or physical motion qualification.\n");return;
     }
