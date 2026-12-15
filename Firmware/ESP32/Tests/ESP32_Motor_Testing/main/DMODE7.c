@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "test_console.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -50,6 +51,67 @@
 #define FULL_MODE7_IMAGE 1
 #define ISOLATED_ONLY 0U
 #define RUN_CYCLES TOTAL_CYCLES
+#endif
+#ifdef FULL_MODE7_IMAGE
+/* The CAN worker is the sole owner of TWAI, all drive state and timing.
+ * The console worker never sends CAN or writes any control register.
+ * Explicit command phases prevent preparation input being reused for arm.
+ * Stop is sticky for the entire image lifetime; no automatic rearm. */
+enum {FULL_INPUT_CLOSED=0U,FULL_INPUT_PREP=1U,FULL_INPUT_ARM=2U,FULL_INPUT_DONE=3U};
+typedef struct {unsigned phase;bool confirm;} FullCommand;
+static QueueHandle_t full_commands;
+static unsigned full_input_phase,full_stop_latched;
+static unsigned full_phase_get(void){return __atomic_load_n(&full_input_phase,__ATOMIC_ACQUIRE);}
+static void full_phase_set(unsigned phase){__atomic_store_n(&full_input_phase,phase,__ATOMIC_RELEASE);}
+static bool full_stop_requested(void){return __atomic_load_n(&full_stop_latched,__ATOMIC_ACQUIRE)!=0U;}
+static void full_latch_stop(void){__atomic_store_n(&full_stop_latched,1U,__ATOMIC_RELEASE);}
+static void full_console_task(void *arg){
+    (void)arg;
+    unsigned phase_seen=FULL_INPUT_CLOSED,count=0;
+    int first=0;
+    bool sent=false;
+    for(;;){
+        unsigned phase=full_phase_get();
+        if(phase==FULL_INPUT_DONE)break;
+        if(phase!=phase_seen){phase_seen=phase;count=0;first=0;sent=false;}
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='0'){full_latch_stop();count=0;continue;}
+        /* A phase change while obtaining input invalidates this byte.
+         * Discard input outside the current explicit confirmation window. */
+        if(phase!=full_phase_get()){count=0;continue;}
+        if((phase!=FULL_INPUT_PREP&&phase!=FULL_INPUT_ARM)||sent)continue;
+        if(c=='\r'||c=='\n'){
+            if(!count)continue;
+            FullCommand cmd={.phase=phase,.confirm=(count==1U&&first=='r')};
+            if(xQueueSend(full_commands,&cmd,0)!=pdTRUE)full_latch_stop();
+            sent=true;count=0;
+        }else{
+            if(!count)first=c;
+            if(count<2U)++count;
+        }
+    }
+    vTaskSuspend(NULL);
+}
+static int full_take_command(unsigned phase){
+    if(full_stop_requested())return -1;
+    FullCommand cmd;
+    for(unsigned i=0;i<4U;++i){
+        if(xQueueReceive(full_commands,&cmd,0)!=pdTRUE)return 0;
+        if(cmd.phase==phase)return cmd.confirm?1:-1;
+    }
+    return 0;
+}
+static bool full_confirm_preparation(void){
+    printf("MODE7_PREP_CONFIRM; enter r only after the drive startup and preparation prerequisites are established. 0 cancels.\n");
+    fflush(stdout);
+    full_phase_set(FULL_INPUT_PREP);
+    for(;;){
+        int cmd=full_take_command(FULL_INPUT_PREP);
+        if(cmd){full_phase_set(FULL_INPUT_CLOSED);return cmd>0&&!full_stop_requested();}
+        vTaskDelay(1);
+    }
+}
 #endif
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
@@ -245,10 +307,14 @@ static bool idle(uint32_t v){return v==0U||v==1U||v==0xFFFFU;}
 static bool disabled(uint32_t sw){return sw==0x0414U||sw==0x0434U;}
 static bool enabled(uint32_t sw){return sw==0x0037U||sw==0x0437U;}
 static bool serial_stop(void){
+#ifdef FULL_MODE7_IMAGE
+    return cleanup||!full_stop_requested()||fail("OPERATOR_STOP");
+#else
     if(!armed||cleanup)return true;
     int c=getchar();
     if(c==EOF){clearerr(stdin);return true;}
     return c!='0'||fail("OPERATOR_STOP");
+#endif
 }
 static bool pause_until(int64_t t){
     while(clock_us()<t){
@@ -397,6 +463,22 @@ static bool arm_confirm(void){
     if(ISOLATED_ONLY)printf("REGISTER DIAGNOSTIC ONLY: maintain continuous independently verified physical torque isolation, including during logical enable and all SYNC. Never release inhibition. Verified cold entry, sole controller, independent cutoff. Separate r within 30 s authorizes isolated observation only; 0 cancels.\n");
     else printf("Only arm with verified cold entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
     fflush(stdout);
+#ifdef FULL_MODE7_IMAGE
+    full_phase_set(FULL_INPUT_ARM);
+    int64_t end=clock_us()+30000000LL;
+    while(clock_us()<end){
+        int cmd=full_take_command(FULL_INPUT_ARM);
+        if(cmd){
+            full_phase_set(FULL_INPUT_CLOSED);
+            if(cmd<0||full_stop_requested())return fail("ARM_CANCELLED");
+            armed=true;return true;
+        }
+        if(!drain()||!fresh()||!service()){full_phase_set(FULL_INPUT_CLOSED);return false;}
+        vTaskDelay(1);
+    }
+    full_phase_set(FULL_INPUT_CLOSED);
+    return fail("ARM_TIMEOUT");
+#else
     int64_t end=clock_us()+30000000LL;unsigned count=0;int first=0;
     while(clock_us()<end){
         if(!drain()||!fresh()||!service())return false;
@@ -412,6 +494,7 @@ static bool arm_confirm(void){
         if(count<2U)++count;
     }
     return fail("ARM_TIMEOUT");
+#endif
 }
 static bool prepare_active(void){
     Sample s={0};
@@ -733,8 +816,7 @@ static bool normal_disable(void){
 #endif
 }
 #endif
-void app_main(void){
-    setvbuf(stdin,NULL,_IONBF,0);
+static void mode7_run(void){
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
@@ -743,7 +825,11 @@ void app_main(void){
     if(!full_preflight()){printf("DMODE7_END,BLOCKED,reason=OFFLINE_PREFLIGHT,tx=0\n");return;}
     printf("MODE7_PREFLIGHT_COMPLETE; no CAN initialized. Preparation remains separately authorized and motion prerequisites unchanged.\n");
 #endif
+#ifdef FULL_MODE7_IMAGE
+    if(!full_confirm_preparation()){printf("DMODE7_END,CANCELLED,tx=0\n");return;}
+#else
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
+#endif
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
 #ifdef DM7DN_IMAGE
@@ -812,4 +898,38 @@ void app_main(void){
     if(ISOLATED_ONLY)printf("DMODE7I_RESULT,%s; register-only, maintain independent torque isolation; no motion permission, no pending-clearance proof, no automatic restart.\n",ok?"COMPLETE_ISOLATED":"STOPPED");
     else printf("Independently establish safe condition. Record physical direction, motion and stop. No automatic restart; no production qualification.\n");
     fflush(stdout);
+}
+
+#ifdef FULL_MODE7_IMAGE
+static void full_can_task(void *arg){
+    (void)arg;
+    printf("MODE7_RT_CORES,can_core=%d,can_priority=%u,console_core=0,console_priority=5\n",
+        (int)xPortGetCoreID(),(unsigned)uxTaskPriorityGet(NULL));
+    mode7_run();
+    full_phase_set(FULL_INPUT_DONE);
+    /* d2d_timed retains the owner task handle; do not delete/reuse it.
+     * No restart of the completed or aborted qualification session. */
+    vTaskSuspend(NULL);
+}
+#endif
+
+void app_main(void){
+    setvbuf(stdin,NULL,_IONBF,0);
+#ifdef FULL_MODE7_IMAGE
+#if CONFIG_FREERTOS_UNICORE
+    printf("DMODE7_END,BLOCKED,reason=DUAL_CORE_REQUIRED,tx=0\n");
+#else
+    full_commands=xQueueCreate(4U,sizeof(FullCommand));
+    if(!full_commands){printf("DMODE7_END,BLOCKED,reason=COMMAND_QUEUE,tx=0\n");return;}
+    if(xTaskCreatePinnedToCore(full_console_task,"m7_console",4096,NULL,5,NULL,0)!=pdPASS){
+        printf("DMODE7_END,BLOCKED,reason=CONSOLE_TASK_CREATE,tx=0\n");return;
+    }
+    if(xTaskCreatePinnedToCore(full_can_task,"m7_can",8192,NULL,18,NULL,1)!=pdPASS){
+        full_phase_set(FULL_INPUT_DONE);
+        printf("DMODE7_END,BLOCKED,reason=CAN_TASK_CREATE,tx=0\n");return;
+    }
+#endif
+#else
+    mode7_run();
+#endif
 }
