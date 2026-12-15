@@ -195,3 +195,7 @@ stateDiagram-v2
 No heartbeat-return edge to Authorized. AwaitAuthorization and Authorized are target architecture states; current physical commissioning remains blocked. This diagram does not implement or authorize a new hardware command.
 
 CAN-02 is not CLOSED until the actual-mode and vendor enable/state criteria and supported SYNC initialization policy are reviewed, the production code matches the contract, and host regression passes. Do not create another nominal bench campaign to make the matrix look complete. Record unresolved criteria as blockers, not PASS. CAN-01 remains CLOSED; CAN-03 PAUSED by operator instruction.
+
+### Single closure batch
+
+Run `python3 tools/can02_closure.py` from this directory, or invoke by its repository-relative path. The batch reuses the 67/67 operator-reported host run when host source is unchanged; `--full-host` requests a fresh build/CTest. All independent offline checks run without CAN transmission. Three blockers cannot be promoted by passing simulation. Manufacturer clarification targets (manual v1.6 pp14–15,28–30): whether 6060 readback certifies active mode or which supported indication does; exact vendor mode7 enable/disable and statusword acceptance sequence including 0007/0437 and 0414/0434; 261C initialization and retention across SYNC, mode changes and reset. After review, qualify missing evidence in one guarded batch only; do not repeat established nominal cases or weaken independent hardware inhibition. Update this existing section and checkpoint; no extra tracker.

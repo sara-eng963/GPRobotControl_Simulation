@@ -308,6 +308,10 @@ The shared startup profile now additionally uploads 260E:00 (u16 alarm=0) and 26
 
 Reconciled J2 reset/Start/Stop/PDO gating and cache evidence into AVATAR_CAN_FSM.md section 6; preserve per-unit gaps and physical release blockers. Extended shared profile to 13 read checks, exact SDO fixtures, simulated u16 alarm and explicit zero pre-SYNC fixture, DPROD parser/inventory and Python fixture. Existing BOOT checks reject nonzero alarm/SYNC baseline before NMT Start; no mode/status or motion gates weakened. No new hardware test requested. Existing host startup fault injection iterates all checks. Build/CTest/Python not executed by reviewer; verify integrated revision. CAN-02 remains IN PROGRESS, CAN-03 PAUSED; 6061 and vendor enable semantics remain blockers, as does reviewed 261C policy.
 
+## CAN-02 closure batch (15 Dec 2026)
+
+15 Dec 2026 operator-reported host regression after requested 72b774d pull/build: 67/67 PASS, 0 failures, 77.32s. Local HEAD omitted. Offline tools/can02_closure.py checks branch/clean tracked source, reuses reported host evidence only if host tree unchanged (optional full rebuild), runs Python regression and emits one verdict with preserved register evidence and explicit mode/enable/SYNC blockers. DPROD assessor independently checks emitted 13-entry expectation schema; fixtures reject wrong widths and false expected values for 260E/261C. No CAN transmission. Reviewer did not execute the new batch locally. Manual v1.6 p15 describes vendor CW/SW bits and 6060 work mode; pp28–29 describe RPDO4/SYNC timing; pp14–15 describe 261C values but do not settle supported pre-SYNC initialization/retention or independent active-mode criterion. No new nominal hardware runs requested. CAN-02 open and CAN-03 paused.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

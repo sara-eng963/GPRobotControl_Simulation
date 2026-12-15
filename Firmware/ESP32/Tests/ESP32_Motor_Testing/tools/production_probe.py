@@ -12,6 +12,14 @@ STARTUP_KEYS = [(0x1017, 0), (0x1005, 0), (0x1403, 1), (0x1403, 2),
 FEEDBACK_KEYS = [(0x6041, 0), (0x6064, 0)]
 
 
+def startup_contract(node):
+    # Check expectations independently of the firmware's emitted values.
+    values = ((2, 100), (4, 0x80), (4, 0x500 + node), (1, 1),
+              (1, 1), (4, 0x607A0020), (4, 0x480 + node), (1, 255),
+              (1, 2), (4, 0x60640020), (4, 0x60410010), (2, 0), (2, 0))
+    return dict(zip(STARTUP_KEYS, values))
+
+
 def assess_production(lines, joint, node, model):
     def records(prefix):
         return [line for line in lines if line.startswith(prefix)]
@@ -45,6 +53,9 @@ def assess_production(lines, joint, node, model):
     expected = parse("PROD_EXPECT,", "")
     if list(seen) != IDENTITY_KEYS + STARTUP_KEYS + FEEDBACK_KEYS or list(expected) != STARTUP_KEYS:
         return dict.fromkeys(CASES, ("FAIL", "Missing, duplicate or uncorrelated production SDO evidence"))
+
+    if expected != startup_contract(node):
+        return dict.fromkeys(CASES, ("FAIL", "Emitted startup expectation differs from reviewed contract"))
 
     profile = PROFILES[joint]
     identities = tuple(seen[key][1] for key in IDENTITY_KEYS)

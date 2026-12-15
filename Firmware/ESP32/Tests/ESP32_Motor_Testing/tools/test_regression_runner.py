@@ -566,12 +566,12 @@ class QualificationEvidenceTests(unittest.TestCase):
 
     def test_production_upload_fixture_and_corruption(self):
         from motor_profiles import PROFILES
-        from production_probe import FEEDBACK_KEYS, IDENTITY_KEYS, STARTUP_KEYS, assess_production
+        from production_probe import FEEDBACK_KEYS, IDENTITY_KEYS, STARTUP_KEYS, assess_production, startup_contract
         rows=["State: 0"]+[line.replace("222",str(len(IDENTITY_KEYS)+len(STARTUP_KEYS)+len(FEEDBACK_KEYS))) for line in CLEAN]+["PROD_BEGIN,joint=2,node=2"]
         for (index,sub),value in zip(IDENTITY_KEYS,PROFILES[2].identity):
             rows.append(f"PROD_SDO,{index:04X},{sub},4,{value:08X},2,12,1")
         for index,sub in STARTUP_KEYS:
-            width,value=(2,0) if index in (0x260E,0x261C) else (4,1)
+            width,value=startup_contract(2)[index,sub]
             rows += [f"PROD_EXPECT,{index:04X},{sub},{width},{value:08X}",
                      f"PROD_SDO,{index:04X},{sub},{width},{value:08X},2,12,1"]
         for (index,sub),width in zip(FEEDBACK_KEYS,(2,4)):
@@ -580,6 +580,16 @@ class QualificationEvidenceTests(unittest.TestCase):
         self.assertTrue(all(v[0]=="PASS" for v in assess_production(rows,2,2,"M8025B").values()))
         self.assertTrue(all(v[0]=="FAIL" for v in assess_production(rows+[rows[-1]],2,2,"M8025B").values()))
         self.assertTrue(all(v[0]=="FAIL" for v in assess_production(rows,2,3,"M8025B").values()))
+        for index,bad in ((0x260E,0x20),(0x261C,1),(0x261C,255)):
+            with self.subTest(index=index,bad=bad):
+                altered=[line.replace(f"PROD_SDO,{index:04X},0,2,00000000",
+                                      f"PROD_SDO,{index:04X},0,2,{bad:08X}") for line in rows]
+                self.assertEqual(assess_production(altered,2,2,"M8025B")["PROD-startup"][0],"REVIEW")
+                wrong_expect=[line.replace(f"PROD_EXPECT,{index:04X},0,2,00000000",
+                                            f"PROD_EXPECT,{index:04X},0,2,{bad:08X}") for line in altered]
+                self.assertTrue(all(v[0]=="FAIL" for v in assess_production(wrong_expect,2,2,"M8025B").values()))
+        wrong_width=[line.replace("PROD_SDO,261C,0,2,","PROD_SDO,261C,0,4,") for line in rows]
+        self.assertEqual(assess_production(wrong_width,2,2,"M8025B")["PROD-startup"][0],"FAIL")
 
 if __name__=="__main__":
     unittest.main()
