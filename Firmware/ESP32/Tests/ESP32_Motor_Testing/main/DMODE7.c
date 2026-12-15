@@ -30,7 +30,13 @@
 #define CYCLE_US INT64_C(2000)
 #define LEG_CYCLES 1000U
 #define HOLD_CYCLES 250U
-#define TOTAL_CYCLES (4U*LEG_CYCLES+2U*HOLD_CYCLES)
+#define BLOCK_CYCLES (4U*LEG_CYCLES+2U*HOLD_CYCLES)
+#if defined(DM7DN_IMAGE)||defined(DM7D3_IMAGE)||defined(DMODE7I_IMAGE)
+#define TRAJECTORY_ROUNDS 1U
+#else
+#define TRAJECTORY_ROUNDS 3U
+#endif
+#define TOTAL_CYCLES (TRAJECTORY_ROUNDS*BLOCK_CYCLES)
 #define CURRENT_CANDIDATE 3503U
 /* Single-variable diagnostic candidate: 6081 is documented for mode1,
  * not confirmed as a mode7 speed limiter. Keep trajectory/guards unchanged. */
@@ -125,6 +131,7 @@ static bool changing, pdo_pending, pdo_seen, active, demand_pending;
 static int64_t rpdo_done, reply_us, hb_last_tx, max_gap, max_release, max_cycle, max_reply, peak_error;
 static int32_t actual_pdo, min_pos, max_pos, last_cmd, staged_cmd;
 static uint32_t hold_errors;
+static unsigned trajectory_rounds_complete;
 /* TX-complete callback software timestamps; not hardware bus timestamps. */
 static int64_t sync_last_us, sync_min_us=INT64_MAX, sync_max_us, sync_sum_us, sync_max_dev_us;
 static unsigned sync_intervals;
@@ -639,9 +646,10 @@ static bool neutral_stream_entry(void){
     printf("MODE7_NEUTRAL_ENTRY,reference=%" PRId32 ",marker_staged=0\n",reference);
     return true;
 }
-/* Smoothstep integer trajectory; four 2s legs, 0.5s initial/final
- * hold. All target values remain within the raw excursion bound. */
+/* Repeat the original four 2s smoothstep legs and both 0.5s holds.
+ * Each block uses the same reference and raw excursion bound. */
 static int32_t trajectory(unsigned k){
+    k%=BLOCK_CYCLES;
     if(k<HOLD_CYCLES||k>=HOLD_CYCLES+4U*LEG_CYCLES)return reference;
     unsigned q=k-HOLD_CYCLES,leg=q/LEG_CYCLES,n=q%LEG_CYCLES;
     int64_t N=LEG_CYCLES,x=n;
@@ -745,6 +753,8 @@ static bool full_preflight(void){
 }
 #endif
 static bool stream(void){
+    int32_t block_min=reference,block_max=reference;
+    uint32_t block_hold_errors=0;
     int64_t release=clock_us()+CYCLE_US;
     for(unsigned k=0;k<RUN_CYCLES;++k,release+=CYCLE_US){
         while(clock_us()<release){
@@ -779,8 +789,13 @@ static bool stream(void){
         if(e>TRACK_LIMIT)return fail("TRACKING_LIMIT");
         if(actual_pdo<min_pos)min_pos=actual_pdo;
         if(actual_pdo>max_pos)max_pos=actual_pdo;
-        if(k<HOLD_CYCLES&&dist(actual_pdo,reference)>TOLERANCE)return fail("INITIAL_HOLD");
-        if(k>=TOTAL_CYCLES-100U&&dist(actual_pdo,reference)>TOLERANCE)++hold_errors;
+        const unsigned block_k=k%BLOCK_CYCLES;
+        if(block_k<HOLD_CYCLES&&dist(actual_pdo,reference)>TOLERANCE)return fail("INITIAL_HOLD");
+        if(block_k>=BLOCK_CYCLES-100U&&dist(actual_pdo,reference)>TOLERANCE){
+            ++hold_errors;++block_hold_errors;
+        }
+        if(actual_pdo<block_min)block_min=actual_pdo;
+        if(actual_pdo>block_max)block_max=actual_pdo;
 #if !defined(DMODE7I_IMAGE)
         /* Wait for the absolute phase, not for a relative delay from TPDO.
          * No heartbeat or new demand inside this wait. Never catch up by
@@ -820,9 +835,18 @@ static bool stream(void){
         int64_t dt=clock_us()-release;if(dt>max_cycle)max_cycle=dt;
         if(dt>=CYCLE_US)return fail("CYCLE_DEADLINE");
         ++cycles;
+        /* Qualify each complete block after its final successful SYNC,
+         * before another target is staged. No printing in the live loop. */
+        if(!ISOLATED_ONLY&&block_k+1U==BLOCK_CYCLES){
+            if(block_hold_errors||block_max<reference+AMPLITUDE-TRACK_LIMIT||
+               block_min>reference-AMPLITUDE+TRACK_LIMIT)
+                return fail("ROUND_TRAJECTORY_EVIDENCE");
+            ++trajectory_rounds_complete;
+            block_min=block_max=reference;block_hold_errors=0;
+        }
     }
     if(ISOLATED_ONLY)return cycles==RUN_CYCLES&&rpdo_count==RUN_CYCLES&&sync_count==RUN_CYCLES&&!demand_pending;
-    if(hold_errors||max_pos<reference+AMPLITUDE-TRACK_LIMIT||
+    if(trajectory_rounds_complete!=TRAJECTORY_ROUNDS||hold_errors||max_pos<reference+AMPLITUDE-TRACK_LIMIT||
        min_pos>reference-AMPLITUDE+TRACK_LIMIT)return fail("TRAJECTORY_EVIDENCE");
     return true;
 }
@@ -882,7 +906,7 @@ static void mode7_run(void){
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
-    else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
+    else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve, verified repeated-duty/thermal conditions and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
 #ifdef FULL_MODE7_IMAGE
     if(!full_preflight()){printf("DMODE7_END,BLOCKED,reason=OFFLINE_PREFLIGHT,tx=0\n");return;}
     printf("MODE7_PREFLIGHT_COMPLETE; no CAN initialized. Preparation remains separately authorized and motion prerequisites unchanged.\n");
@@ -927,6 +951,7 @@ static void mode7_run(void){
     d2d_print_errors();d2d_print_arbitration();
     print_iso_snapshots();
 #ifdef FULL_MODE7_IMAGE
+    printf("MODE7_ROUNDS,complete=%u,expected=%u,block_cycles=%u\n",trajectory_rounds_complete,TRAJECTORY_ROUNDS,BLOCK_CYCLES);
     printf("MODE7_FULL_RESULT,trajectory_complete=%u,cw0_pwm0_readback=%u,expected_cycles=%u,pending=%u\n",
         (unsigned)full_stream_complete,(unsigned)full_disable_readback,TOTAL_CYCLES,(unsigned)demand_pending);
     printf("MODE7_LIVE_PHASE,poll_max_us=%" PRId64 ",post_guard_late_max_us=%" PRId64 ",tx_start_late_max_us=%" PRId64 ",tx_start_over100=%" PRIu32 ",source=SOFTWARE\n",
