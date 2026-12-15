@@ -447,6 +447,95 @@ done:
     printf("No recovery or further commands. Maintain independent inhibition and verify safe state independently. No physical stop or motion qualification.\n");
 }
 
+/* N10: independently inhibited, register-only recovery after C08.
+ * No target changes, NMT, SYNC, or SDO downloads. No recovery of an
+ * enable-like controlword or unknown state. C07 remains separately locked. */
+static bool j1_c09_snapshot(uint32_t expected_alarm,uint32_t *sw,
+                            uint32_t *target,uint32_t *position,uint32_t *speed){
+    uint32_t voltage=0;
+    if(!prep_read_eq(0x2615,0,2,NODE)||
+       !prep_read_eq(0x6040,0,2,0U)||
+       !prep_read_object(0x6041,0,2,sw)||
+       (*sw!=0x0414U&&*sw!=0x0434U)||
+       !prep_read_eq(0x260E,0,2,expected_alarm)||
+       !prep_read_eq(0x6060,0,1,7U)||
+       !prep_read_eq(0x1017,0,2,100U)||
+       !prep_read_eq(0x1016,1,4,0x007F07D0U)||
+       !prep_read_eq(0x1403,2,1,1U)||
+       !prep_read_eq(0x6081,0,4,0U)||
+       !prep_read_eq(0x60FF,0,4,0U)||
+       !prep_read_object(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U||
+       !prep_read_object(0x607A,0,4,target)||
+       !prep_read_object(0x6064,0,4,position)||
+       !prep_read_object(0x606C,0,2,speed))
+        return prep_fail("N10_SNAPSHOT");
+    if(*speed!=0U&&*speed!=1U&&*speed!=65535U)
+        return prep_fail("N10_VELOCITY");
+    return true;
+}
+static void j1_c09_recovery(void){
+    CanFrame hb={0};
+    uint32_t sw0=0,sw1=0,sw2=0,target0=0,target1=0,target2=0;
+    uint32_t pos0=0,pos1=0,pos2=0,v0=0,v1=0,v2=0;
+    unsigned sent=0,rx=0,after=0;
+    bool preop=false,relatched=false,ok=false;
+    int64_t next=0,last=0;
+    if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_RECOVERY_BLOCKED\n");return;}
+    can_twai_init(&prep_bus);
+    prep_require_alarm=true;
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(4U)||
+       !j1_c09_snapshot(0x20U,&sw0,&target0,&pos0,&v0)||
+       !canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&hb)||
+       !prep_before_sdo())goto done;
+    printf("N10_ENTRY,sw=%04" PRIX32 ",actual=%08" PRIX32 ",target=%08" PRIX32 ",velocity=%04" PRIX32 "\n",sw0,pos0,target0,v0);
+    /* Retained non-neutral target is NOT qualified for motion. Even
+     * CW0000 cannot establish physical torque removal. This diagnostic
+     * requires continuous independent hardware inhibition with logic alive. */
+    if(!prep_before_sdo())goto done;
+    prep_require_alarm=false;
+    next=esp_timer_get_time();
+    /* A shorter bounded heartbeat observation; no subsequent rearm. */
+    for(unsigned i=0;i<10U;++i){
+        if(!prep_monitor(next,&preop,&relatched,last,&rx)||relatched)goto done;
+        int64_t now=esp_timer_get_time();
+        if(now-next>20000LL||(i&&now-last<75000LL)){
+            prep_fail("N10_TIMING");goto done;
+        }
+        prep_trace("CONTROLLER_HB_TX_REQUEST",&hb);
+        if(can_backend_send(&prep_bus,&hb)!=CAN_BACKEND_OK){
+            prep_fail("N10_HB_TX");goto done;
+        }
+        last=esp_timer_get_time();++sent;
+        prep_trace("CONTROLLER_HB_TX_DONE",&hb);
+        next+=100000LL;
+    }
+    if(!prep_monitor(next,&preop,&relatched,last,&rx)||relatched||!preop||rx<5U){
+        prep_fail("N10_RECOVERY_NOT_OBSERVED");goto done;
+    }
+    prep_require_preop=true;
+    if(!j1_c09_snapshot(0U,&sw1,&target1,&pos1,&v1)||
+       target1!=target0||esp_timer_get_time()-last>1500000LL){
+        prep_fail("N10_RECOVERY_READBACK");goto done;
+    }
+    printf("N10_RECOVERED,cw=0000,sw=%04" PRIX32 ",alarm=0000,actual=%08" PRIX32 ",target=%08" PRIX32 ",velocity=%04" PRIX32 "\n",sw1,pos1,target1,v1);
+    prep_require_preop=false;
+    if(!prep_monitor(last+3500000LL,&preop,&relatched,last,&after)||!relatched){
+        prep_fail("N10_ALARM_NOT_OBSERVED");goto done;
+    }
+    prep_require_alarm=true;
+    if(!prep_observe_state(4U)||!j1_c09_snapshot(0x20U,&sw2,&target2,&pos2,&v2)||
+       target2!=target0||!prep_observe_state(4U)){
+        prep_fail("N10_FINAL_READBACK");goto done;
+    }
+    printf("N10_FINAL,cw=0000,sw=%04" PRIX32 ",alarm=0020,actual=%08" PRIX32 ",target=%08" PRIX32 ",velocity=%04" PRIX32 "\n",sw2,pos2,target2,v2);
+    ok=true;
+done:
+    can_twai_print_status();
+    printf("D05_J1_RECOVERY_END,%s,hb_sent=%u,preop_seen=%u,relatched=%u,reason=%s\n",ok?"COMPLETE_REGISTER_ONLY":"STOPPED",sent,(unsigned)preop,(unsigned)relatched,prep_failure?prep_failure:"NONE");
+    printf("No further heartbeat or commands. Maintain independent inhibition. No physical stop, target neutrality, motion or restart qualification.\n");
+}
+
 static bool setup_j1_disable_entry(void){
     uint32_t voltage=0;
     if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
@@ -1057,7 +1146,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n'||first=='q')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n'||first=='q'||first=='h')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -1122,6 +1211,7 @@ void app_main(void){
     printf("b = J1/node1 mode7 inhibited disable-only characterization from 04/0020. No enable or target writes.\n");
     printf("n = J1/node1 04/0020 read-only feedback characterization (60 pairs; no recovery or writes).\n");
     printf("q = J1/node1 04/0020 alarm-state disable-only observation; one CW0000, no recovery.\n");
+    printf("h = J1/node1 watchdog recovery with CW0000 retained (N10); heartbeat only and SDO uploads.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     run_selected(choose_test());
@@ -1129,6 +1219,15 @@ void app_main(void){
 static void run_selected(int choice){
     if(!choice)return;
     if(choice=='n'){j1_stationary_observe();return;}
+    if(choice=='h'){
+        if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_RECOVERY_BLOCKED\n");return;}
+        printf("D05-h: recovery with CW0000 in 04/0020. Retained target may be non-neutral; heartbeat restoration may reactivate demand. ONLY with independently verified continuous hardware torque inhibition with logic powered, rated supply, secured unloaded fixture, independent cutoff and sole controller. Software disable or emergency cutoff alone is insufficient. Enter H then Enter to confirm; otherwise cancel.\n");
+        fflush(stdout);
+        int first=0;unsigned count=0;
+        for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(count)break;continue;}if(!count)first=c;if(count<2U)++count;}
+        if(count!=1U||first!='H'){printf("D05_J1_RECOVERY_CANCELLED\n");return;}
+        j1_c09_recovery();return;
+    }
     if(choice=='q'){
         if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_ALARM_DISABLE_BLOCKED\n");return;}
         printf("D05-q: one CW0000 in existing 04/0020; unknown vendor response possible. No controller HB or target writes. ONLY with continuous independently verified physical torque inhibition, rated supply, secured unloaded fixture, independent cutoff and sole controller. Enter Q then Enter to confirm; otherwise cancel.\n");

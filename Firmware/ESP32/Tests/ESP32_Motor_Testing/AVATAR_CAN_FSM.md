@@ -40,6 +40,7 @@ stateDiagram-v2
 | N07 | Reset communication/application, cold vs warm retention matrix | Existing J2 audit evidence to reconcile; J1/J3 coverage not established here | PARTIAL |
 | N08 | Heartbeat loss with ongoing SDO traffic | J2 D08-G vs GP, differing observations | OPEN |
 | N09 | Recovery when enable-like state retained | Not authorized; independent stop and explicit recovery policy required | BLOCKED |
+| N10 | HB04/alarm0020/CW0000 to healthy PRE-OP, retained CW0000, then watchdog recurrence | D05-h candidate after C08; physical torque inhibition mandatory, no target or other writes | OPEN |
 
 ## 2. Logical drive register observations (not physical torque)
 
@@ -112,6 +113,7 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N07 | NMT reset and retention | Open | Review | Not run |
 | N08 | Watchdog with ongoing application traffic | Open | Partial D08-G/GP | Not run |
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
+| N10 | Watchdog recovery with CW0000 retained | Pending D05-h | Review D08-B exact context | Not run |
 | C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
 | C07 | CW0000 response from healthy PRE-OP mode7 CW0002/SW0414 | OPEN: STOPPED before write; D05-n span4, 59/60 near-zero | Review exact context | Not run |
 | C08 | CW0000 response while watchdog alarm04/0020 remains active | VERIFIED register-only D05-q: CW0000, SW0414 or0434, HB04/alarm0020 retained | Review | Not run |
