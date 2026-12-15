@@ -237,7 +237,10 @@ static bool eq(uint16_t index,uint8_t sub,uint8_t width,uint32_t expected){
 static bool feedback(uint32_t *pos){
     uint32_t vel=0;
     if(!read_obj(0x606C,0,2,&vel)||!read_obj(0x6064,0,4,pos))return false;
-    if(vel!=0U&&vel!=1U&&vel!=65535U)return fail("VELOCITY");
+    if(vel!=0U&&vel!=1U&&vel!=65535U){
+        printf("DCAN02_VELOCITY_REJECT,raw=%04" PRIX32 ",actual=%08" PRIX32 "\n",vel,*pos);
+        return fail("VELOCITY");
+    }
     return near_pos(*pos);
 }
 static bool equal_fresh_position(void){
@@ -641,9 +644,88 @@ static bool b_snapshot(const char *phase,uint32_t cw_expected,uint32_t sw_expect
     return eq(0x261D,0,2,J1_APPROVED_CANDIDATE)&&eq(0x6081,0,4,0U)&&
         eq(0x60FF,0,4,0U)&&eq(0x1403,2,1,1U)&&clean();
 }
+static bool b_map(void){
+    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} map[]={
+        {0x1005,0,4,0x80U},{0x1403,1,4,0x501U},{0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
+        {0x1803,1,4,0x481U},{0x1803,2,1,255U},{0x1A03,0,1,2U},
+        {0x1A03,1,4,0x60640020U},{0x1A03,2,4,0x60410010U},
+        {0x1800,1,4,0x181U},{0x1A00,0,1,2U},{0x1A00,1,4,0x60640020U},{0x1A00,2,4,0x60410010U},
+        {0x1802,1,4,0x381U},{0x1A02,0,1,2U},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
+    };
+    for(unsigned i=0;i<sizeof map/sizeof map[0];++i)
+        if(!eq(map[i].idx,map[i].sub,map[i].width,map[i].value))return false;
+    return true;
+}
+/* Read-only settling after explicit disable, before target staging.
+ * Every position sample counts toward the original four-count envelope.
+ * No change to active velocity, freshness or position criteria. */
+static bool b_stationary_anchor(void){
+    if(state!=0x7FU||!batch_c07_ok||!batch_config_ok||
+       !eq(0x6040,0,2,0U)||!eq(0x260E,0,2,0U)||
+       !eq(0x2613,0,2,0U)||!eq(0x607A,0,4,0U))return fail("B_SETTLE_ENTRY");
+    position_valid=false;
+    int64_t lo=0,hi=0;
+    unsigned consecutive=0;
+    uint32_t pos=0,vel=0;
+    const int64_t end=now()+2500000LL;
+    for(unsigned i=0;i<25U&&now()<end;++i){
+        if(!read_obj(0x606C,0,2,&vel)||!read_obj(0x6064,0,4,&pos))return false;
+        const int64_t x=s32(pos);
+        if(!i)lo=hi=x;
+        if(x<lo)lo=x;
+        if(x>hi)hi=x;
+        const bool idle=vel==0U||vel==1U||vel==65535U;
+        printf("B_SETTLE,sample=%u,velocity_raw=%04" PRIX32 ",position=%08" PRIX32 ",span=%" PRId64 ",idle=%u\n",
+            i+1U,vel,pos,hi-lo,(unsigned)idle);
+        if(hi-lo>4LL)return fail("B_SETTLE_SPAN");
+        consecutive=idle?consecutive+1U:0U;
+        if(consecutive>=5U){
+            cache=pos;pos_min=lo;pos_max=hi;position_valid=true;
+            printf("B_SETTLE_END,PASS,anchor=%08" PRIX32 ",span=%" PRId64 ",consecutive=%u\n",cache,hi-lo,consecutive);
+            return clean()&&fresh()&&eq(0x6040,0,2,0U)&&
+                eq(0x260E,0,2,0U)&&eq(0x2613,0,2,0U);
+        }
+        if(!wait_to(now()+80000LL))return false;
+    }
+    return fail("B_SETTLE_VELOCITY");
+}
+static bool b_finish_prepare(void){
+    if(!b_stationary_anchor()||
+       !b_snapshot("DISABLED_SETTLED",0U,UINT32_MAX,0U,0U,0U))return false;
+    if(!b_write(0x607A,0,4,cache)||!b_snapshot("PREOP_NEUTRAL",0U,UINT32_MAX,cache,0U,0U)||
+       !equal_fresh_position())return false;
+    batch_hb_allowed=true;hb_due=now();
+    if(!wait_to(now()+350000LL)||!b_snapshot("PREOP_HB",0U,UINT32_MAX,cache,0U,0U))return false;
+    return b_nmt(CANOPEN_NMT_START,5U)&&b_snapshot("OP_DISABLED",0U,UINT32_MAX,cache,0U,0U);
+}
+/* Only the exact disabled PRE-OP checkpoint from the stopped B run
+ * is resumable. No alarm recovery or retained target is accepted. */
+static bool b_resume_prepare(void){
+    uint32_t sw=0,v=0,cur=0;
+    batch_hb_limit=300000LL;
+    if(state!=0x7FU||audit_hb_changes||audit_pdo_count[0]||
+       audit_pdo_count[1]||audit_pdo_count[2]||!fresh()||
+       !eq(0x2615,0,2,1U)||!eq(0x6040,0,2,0U)||
+       !read_obj(0x6041,0,2,&sw)||!sw_ok(sw)||
+       !eq(0x260E,0,2,0U)||!eq(0x6060,0,1,7U)||
+       !eq(0x1017,0,2,100U)||!eq(0x1016,0,1,1U)||
+       !eq(0x1016,1,4,0x007F07D0U)||!eq(0x1403,2,1,1U)||
+       !eq(0x261D,0,2,J1_APPROVED_CANDIDATE)||!eq(0x261C,0,2,0U)||
+       !eq(0x607A,0,4,0U)||!eq(0x6081,0,4,0U)||
+       !eq(0x60FF,0,4,0U)||!eq(0x2613,0,2,0U)||
+       !read_obj(0x6079,0,2,&v)||v*10U<324U*327U||v*10U>396U*327U||
+       !read_obj(0x6078,0,2,&cur)||cur>100U||!b_map())
+        return fail("B_RESUME_ENTRY");
+    batch_config_ok=true;batch_c07_ok=true;
+    printf("B_RESUME,VERIFIED_DISABLED_PREOP,prior_healthy_disable_evidence=1\n");
+    return b_finish_prepare();
+}
+
 static bool b_prepare(void){
     uint32_t lim=0,v=0,cur=0,vel=0,anchor=0;
-    if(!audit_passive_entry()||state!=5U||
+    if(!audit_passive_entry())return false;
+    if(state==0x7FU)return b_resume_prepare();
+    if(state!=5U||
        !eq(0x2615,0,2,1U)||!eq(0x6040,0,2,2U)||!eq(0x6041,0,2,0x0414U)||
        !eq(0x260E,0,2,0U)||!eq(0x6060,0,1,1U)||!eq(0x1017,0,2,1000U)||
        !eq(0x1016,1,4,0x007F03E8U)||!eq(0x1403,2,1,255U)||
@@ -656,15 +738,7 @@ static bool b_prepare(void){
     if(!b_nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
        !eq(0x6040,0,2,2U)||!eq(0x6041,0,2,0x0414U)||!eq(0x260E,0,2,0U)||
        !eq(0x6060,0,1,1U)||!eq(0x607A,0,4,0U))return fail("B_PREOP_ENTRY");
-    static const struct {uint16_t idx;uint8_t sub,width;uint32_t value;} map[]={
-        {0x1005,0,4,0x80U},{0x1403,1,4,0x501U},{0x1603,0,1,1U},{0x1603,1,4,0x607A0020U},
-        {0x1803,1,4,0x481U},{0x1803,2,1,255U},{0x1A03,0,1,2U},
-        {0x1A03,1,4,0x60640020U},{0x1A03,2,4,0x60410010U},
-        {0x1800,1,4,0x181U},{0x1A00,0,1,2U},{0x1A00,1,4,0x60640020U},{0x1A00,2,4,0x60410010U},
-        {0x1802,1,4,0x381U},{0x1A02,0,1,2U},{0x1A02,1,4,0x60640020U},{0x1A02,2,4,0x606C0020U}
-    };
-    for(unsigned i=0;i<sizeof map/sizeof map[0];++i)
-        if(!eq(map[i].idx,map[i].sub,map[i].width,map[i].value))return false;
+    if(!b_map())return false;
     if(!b_write(0x6060,0,1,7U)||!b_write(0x6081,0,4,0U)||
        !b_write(0x1016,1,4,0x007F07D0U)||!b_write(0x1017,0,2,100U)||
        !b_write(0x1403,2,1,1U))return false;
@@ -682,11 +756,7 @@ static bool b_prepare(void){
     if(!b_snapshot("C07_BEFORE",2U,0x0414U,0U,0U,0U)||
        !b_write(0x6040,0,2,0U)||!b_snapshot("C07_AFTER",0U,UINT32_MAX,0U,0U,0U))return false;
     batch_c07_ok=true;
-    if(!b_write(0x607A,0,4,cache)||!b_snapshot("PREOP_NEUTRAL",0U,UINT32_MAX,cache,0U,0U)||
-       !equal_fresh_position())return false;
-    batch_hb_allowed=true;hb_due=now();
-    if(!wait_to(now()+350000LL)||!b_snapshot("PREOP_HB",0U,UINT32_MAX,cache,0U,0U))return false;
-    return b_nmt(CANOPEN_NMT_START,5U)&&b_snapshot("OP_DISABLED",0U,UINT32_MAX,cache,0U,0U);
+    return b_finish_prepare();
 }
 static bool b_marker(uint32_t old,uint32_t target,uint32_t sync_before){
     CanFrame f={0};int32_t signed_target=0;memcpy(&signed_target,&target,4);
@@ -779,7 +849,7 @@ static bool b_run(void){
 
 void app_main(void){
     printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download. D: single alarm-state disable download. G: first-SYNC, no SDO downloads. B: separate logical enable and one-count cache-marker qualification.\n");
-    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. Enter a, r, C, D, G or B then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start or verified disabled PRE-OP resume batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. Enter a, r, C, D, G or B then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
