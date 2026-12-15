@@ -26,6 +26,8 @@
 #define PROFILE_RPM 100U
 #define PROFILE_ACCEL 1000U
 #define CURRENT_CANDIDATE 3503U
+#define ABS_ROUNDS 2U
+#define EXPECTED_MOVES (4U*ABS_ROUNDS+2U)
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static bool hb_enabled, consumer_required, armed, cleanup;
@@ -321,6 +323,17 @@ static bool relative_move(int32_t delta,bool first){
        !eq(0x6040,0,2,79U))return false;
     ++moves;return true;
 }
+/* Repetition extends test duration without extending the original
+ * target envelope, per-move timeout or overall session deadline. */
+static bool extended_campaign(void){
+    for(unsigned round=0;round<ABS_ROUNDS;++round){
+        printf("MODE1_ROUND,%u,expected=%u\n",round+1U,ABS_ROUNDS);
+        if(!absolute_move(reference+STEP_COUNTS)||!absolute_move(reference)||
+           !absolute_move(reference-STEP_COUNTS)||!absolute_move(reference))return false;
+    }
+    return relative_move(STEP_COUNTS,true)&&relative_move(-STEP_COUNTS,false)&&
+        (moves==EXPECTED_MOVES||fail("MOVE_COUNT"));
+}
 static bool normal_disable(void){
     Sample s={0};
     if(!sample(&s)||!enabled(s.sw)||!idle(s.vel)||dist(s.pos,reference)>TOLERANCE*2)
@@ -334,14 +347,11 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE1_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
+    printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. Verify rated repeated-duty and thermal conditions. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
     if(!test_confirm_run()){printf("DMODE1_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE1_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
-    bool ok=entry()&&arm_confirm()&&prepare_active()&&
-        absolute_move(reference+STEP_COUNTS)&&absolute_move(reference)&&
-        absolute_move(reference-STEP_COUNTS)&&absolute_move(reference)&&
-        relative_move(STEP_COUNTS,true)&&relative_move(-STEP_COUNTS,false)&&normal_disable();
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&extended_campaign()&&normal_disable();
     bool stop_attempted=false,disable_verified=ok,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&armed){
