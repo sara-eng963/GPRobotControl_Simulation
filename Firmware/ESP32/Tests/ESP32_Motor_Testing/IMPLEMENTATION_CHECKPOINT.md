@@ -224,6 +224,12 @@ proof or motion qualification. User may run only with all prerequisites.
 
 15 Dec 2026 J1/node1 D04M operator transcript: 35 consecutive HB04 before and after four valid SDO uploads; no TPDOs. 260E:00=0020, 6041:00=0414, 6040:00=0002, 6060:00=7. 4/4 TX, zero TEC/REC/bus errors/RX drops/callback drops. D04M characterization complete, stable 04, no recovery sent. PASS alarm register and state readback. Healthy PRE-OP and watchdog alarm share CW/SW on this bench: statusword alone is insufficient to distinguish watchdog condition. Production must consider heartbeat state and vendor alarm evidence, not just statusword. No physical stop evidence; exact firmware HEAD and independent inhibition evidence not printed.
 
+## CAN-02 J1 D04N (15 Dec 2026)
+
+15 Dec 2026 J1/node1 D04N operator transcript Pasted text(20261215-101027).txt: initial HB04 and alarm0020, mode7/CW0002/SW0414, configured consumer127/2000ms, producer100ms, RPDO4 type1. 30 controller heartbeats, 29 drive RX, mean/min/max 100071/99999/102060us. PRE-OP and alarm0 recovered without explicit reset or controlword. Planning snapshot actual6064=001B7741, target607A=0, velocity606C=0, current6078=8, voltage6079=2C08, 6081=0, 6083=20000. Earlier D05-d 6081=1500; intervening mode/config/watchdog stages did not sample 6081, so cause/timing of change cannot be isolated. Do not infer neutral target from zero or assume profile retention. Alarm returned at observed 2329881us since last controller TX (D04L 2039869us); final 04/0020 and unchanged CW/SW/mode and profile, 64/64 TX, zero TEC/REC/bus errors/RX drops/callback drops. PASS register-level recovery and watchdog return, not physical stop, active mode, or restart qualification. Exact firmware HEAD/independent inhibition not printed. No further recovery required merely to reproduce results. Keep J1 inhibited in current alarm state.
+
+J1 startup and heartbeat behavior now characterized at register level. Resolve remaining vendor active-mode and enable/disable contract and mode-7 SYNC semantics using existing evidence, without repeating accepted tests. No J1 D05 state-changing sequence approved. CAN-03 remains paused.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
