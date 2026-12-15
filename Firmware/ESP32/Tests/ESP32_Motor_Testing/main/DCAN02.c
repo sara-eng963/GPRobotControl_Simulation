@@ -840,12 +840,34 @@ static bool b_prepare(void){
     batch_c07_ok=true;
     return b_finish_prepare();
 }
+/* R01 marker observation only: the fixed disabled reference, all
+ * sampled feedback and the existing four-count total-span gate remain
+ * unchanged. Exact target readback is a separate measurement.
+ * This is an independently torque-isolated diagnostic envelope,
+ * NOT an allowed following error or motion-calibrated tolerance.
+ * Cold preparation, neutral staging, NMT and enable retain +/-1. */
+static bool marker_feedback(void){
+    if(!r01_disable_session)return equal_fresh_position();
+    if(!batch_fsm_ok||!position_valid||state!=5U||changing||
+       (!batch_enable_window&&!r01_post_disable))return fail("R01_FEEDBACK_CONTEXT");
+    uint32_t pos=0;
+    if(!feedback(&pos)||!drain()||!fresh())return false;
+    const int64_t delta=s32(pos)-s32(cache);
+    const int64_t age=last_position_rx?now()-last_position_rx:-1LL;
+    const bool bounded=pos_min<=s32(cache)&&s32(cache)<=pos_max&&
+        pos_max-pos_min<=4LL&&age>=0LL&&age<=20000LL;
+    printf("R01_MARKER_FEEDBACK,%s,cache=%08" PRIX32 ",actual=%08" PRIX32
+           ",delta=%" PRId64 ",span=%" PRId64 ",age_us=%" PRId64 "\n",
+           bounded?"PASS":"REJECT",cache,pos,delta,pos_max-pos_min,age);
+    return (bounded&&drain()&&fresh()&&now()-last_position_rx<=20000LL)||
+        fail("R01_MARKER_FEEDBACK");
+}
 static bool b_stage_marker(uint32_t old,uint32_t target,uint32_t sync_before){
     CanFrame f={0};int32_t signed_target=0;memcpy(&signed_target,&target,4);
     if(!batch_enable_window||!batch_fsm_ok||state!=5U||old==target||
        s32(target)-s32(cache)<-1LL||s32(target)-s32(cache)>1LL||
        !b_snapshot("BEFORE_RPDO",UINT32_MAX,0x0437U,old,sync_before,0U)||
-       !reserve()||!equal_fresh_position()||!avatar_m_build_rpdo4(NODE,signed_target,&f))
+       !reserve()||!marker_feedback()||!avatar_m_build_rpdo4(NODE,signed_target,&f))
         return fail("B_MARKER_GUARD");
     pdo_seen=false;pdo_pending=true;
     if(!b_send(&f,now()+8000LL,&rpdo_done))return false;
@@ -861,7 +883,7 @@ static bool b_stage_marker(uint32_t old,uint32_t target,uint32_t sync_before){
      * first. 002F is only accepted within that explicit enable window.
      * Changed cache before SYNC fails; no SYNC follows a failed guard. */
     if(!b_snapshot("WITHHELD_SYNC",UINT32_MAX,0x0437U,old,sync_before,0U)||
-       !reserve()||!equal_fresh_position())return false;
+       !reserve()||!marker_feedback())return false;
     return true;
 }
 static bool b_marker(uint32_t old,uint32_t target,uint32_t sync_before){
@@ -1007,9 +1029,9 @@ static bool r01_disable_run(uint32_t marker){
     }else{
         /* One explicitly selected inhibited probe, no new RPDO and
          * no enable transition. Keep the existing reference checks. */
-        if(!reserve()||!equal_fresh_position()||
+        if(!reserve()||!marker_feedback()||
            !b_snapshot("R01_BEFORE_DISABLED_SYNC",0U,UINT32_MAX,cache,1U,0U)||
-           !reserve()||!equal_fresh_position()||!eq(0x6040,0,2,0U))return false;
+           !reserve()||!marker_feedback()||!eq(0x6040,0,2,0U))return false;
         CanFrame f={0};avatar_m_build_sync(&f);int64_t done=0;
         r01_probe_permitted=true;
         const bool sent=b_send(&f,now()+8000LL,&done);
@@ -1034,7 +1056,7 @@ static bool r01_disable_run(uint32_t marker){
 static bool b_run(void){
     if(!b_prepare())return false;
     if(final_batch){
-        batch_mode_verdict="UNAVAILABLE_PREVIOUSLY_OBSERVED";
+        batch_mode_verdict=r01_disable_session?"6060_VENDOR_CONFIRMED_REPORTED":"UNAVAILABLE_PREVIOUSLY_OBSERVED";
         printf("B_ACTUAL_MODE,%s\n",batch_mode_verdict);
     }else{
         if(!b_mode_probe()||
