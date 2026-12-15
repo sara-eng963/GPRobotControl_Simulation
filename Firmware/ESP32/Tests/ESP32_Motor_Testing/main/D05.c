@@ -15,6 +15,8 @@ typedef struct {
 } ProfileSample;
 static ProfileSample samples[24];
 static uint32_t expected_cw=0,expected_sw=0;
+/* Only the dedicated J1 disable-only selector changes this expectation. */
+static uint32_t expected_mode=1U;
 static uint8_t entry_state=0;
 static bool velocity_operational_strict=false;
 static bool startup_ok=false;
@@ -26,7 +28,7 @@ static bool alarm_written=false,recovered=false,healthy_written=false,alarm_retu
 static bool baseline(uint32_t alarm){
     return prep_read_eq(0x2615,0,2,NODE)&&
         prep_read_eq(0x6040,0,2,expected_cw)&&prep_read_eq(0x6041,0,2,expected_sw)&&
-        prep_read_eq(0x260E,0,2,alarm)&&prep_read_eq(0x6060,0,1,1U)&&
+        prep_read_eq(0x260E,0,2,alarm)&&prep_read_eq(0x6060,0,1,expected_mode)&&
         prep_read_eq(0x1017,0,2,100U)&&prep_read_eq(0x1016,1,4,0x007F07D0U);
 }
 /* Cold entry is a separate bounded receive policy. Only the known node's
@@ -320,6 +322,28 @@ static bool control_characterization(void){
            !control_step(steps[i],true))return false;
     }
     return baseline(0U)&&prep_read_eq(0x6081,0,4,0U);
+}
+
+/* J1-only, observed D04N exit. No NMT, mode, profile or target writes.
+ * A stale target cannot be considered neutral. Only one disable request is
+ * permitted, under independently maintained physical torque inhibition. */
+static bool setup_j1_disable_entry(void){
+    if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
+    if(!prep_observe_state(0x04U)||!prep_read_eq(0x260E,0,2,0x20U)||
+       !prep_unchanged()||!prep_read_eq(0x1016,0,1,1U)||
+       !prep_read_eq(0x60FF,0,4,0U)||!prep_read_eq(0x6081,0,4,0U)||
+       !prep_read_eq(0x606C,0,2,0U))return prep_fail("J1_DISABLE_ENTRY");
+    expected_mode=7U;expected_cw=2U;expected_sw=0x0414U;entry_state=4U;
+    return baseline(0x20U);
+}
+static bool j1_disable_characterization(void){
+    if(!recover_inhibited()||!baseline(0U)||
+       !prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x60FF,0,4,0U)||
+       !prep_read_eq(0x606C,0,2,0U))return false;
+    /* No 0006/0007/000F, no cache staging, no enable or setpoint. */
+    if(!control_step(0U,false)||!baseline(0U)||
+       !prep_read_eq(0x606C,0,2,0U))return false;
+    return true;
 }
 
 /* Readiness is entirely inhibited. No target writes or operation enable.
@@ -909,7 +933,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -971,6 +995,7 @@ void app_main(void){
     printf("Physical joint J%u; AVATAR M selected node %u. Confirm physical motor model and node; maintain independently verified physical torque inhibition throughout, secured unloaded fixture, approved supply, stop/brake and no other CAN controller.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
     printf("Accept known cold 05/7F or alarm 04 entry. Cold startup uses NMT PRE-OP and 1017=100ms, then inhibited diagnostics. No SYNC, mode change, setpoint trigger or save. NMT Start only in isolated o test.\n");
     printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec; v = independently inhibited zero-demand RPDO3 probe (J2 only).\n");
+    printf("b = J1/node1 mode7 inhibited disable-only characterization from 04/0020. No enable or target writes.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     run_selected(choose_test());
@@ -1015,12 +1040,21 @@ static void run_selected(int choice){
         printf("Read-only discovery. No writes or heartbeat restoration.\n");
         return;
     }
+    const bool j1_disable=choice=='b';
+    if(j1_disable){
+        if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_DISABLE_BLOCKED: wrong joint/node.\n");return;}
+        printf("D05-b: heartbeat recovery may change drive state. Only independently verified continuous physical torque inhibition, rated supply, secured unloaded fixture, independent cutoff and sole controller permit this test. Emergency cutoff alone is insufficient. One disable request only. Enter B to confirm; anything else cancels.\n");
+        fflush(stdout);
+        int first=0;unsigned count=0;
+        for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(count)break;continue;}if(!count)first=c;if(count<2U)++count;}
+        if(count!=1U||first!='B'){printf("D05_J1_DISABLE_CANCELLED\n");return;}
+    }
     readiness_mode=choice=='r';
-    control_mode=choice=='t';
+    control_mode=choice=='t'||j1_disable;
     can_twai_init(&prep_bus);
-    if(!can_backend_valid(&prep_bus)||!setup_entry())goto done;
+    if(!can_backend_valid(&prep_bus)||!(j1_disable?setup_j1_disable_entry():setup_entry()))goto done;
     startup_ok=true;
-    if(control_mode){control_ok=control_characterization();if(control_ok)alarm_return=observe_alarm_return();goto done;}
+    if(control_mode){control_ok=j1_disable?j1_disable_characterization():control_characterization();if(control_ok)alarm_return=observe_alarm_return();goto done;}
     if(readiness_mode){readiness_ok=readiness();if(readiness_ok)alarm_return=observe_alarm_return();goto done;}
     printf("STARTUP_PASS,entry=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 "\n",(unsigned)entry_state,expected_cw,expected_sw);
     /* Cold entry: establish a heartbeat train in pre-op, then deliberately
@@ -1053,7 +1087,7 @@ done:
         printf("CAN_STATUS_BEFORE_TRACE_DUMP\n");
         can_twai_print_status();
     }
-    const bool terminal_check=(choice=='p'||choice=='r'||(choice=='t'&&control_ok))&&startup_ok&&alarm_return&&
+    const bool terminal_check=(choice=='p'||choice=='r'||(control_mode&&control_ok))&&startup_ok&&alarm_return&&
         !prep_failure&&!prep_log_overflow&&can_backend_valid(&prep_bus);
     unsigned terminal_heartbeats=0;
     bool terminal_ok=terminal_check;
@@ -1100,11 +1134,12 @@ done:
         (unsigned)alarm_written,(unsigned)recovered,(unsigned)healthy_written,(unsigned)alarm_return,sample_count,
         prep_failure?prep_failure:(alarm_return?"COMPLETE":"CHECK_NOT_COMPLETED"));
     if(terminal_ok)terminal_ok=terminal_rx_checkpoint(&terminal_heartbeats);
-    if(choice=='p'||choice=='r'||choice=='t'){
+    if(choice=='p'||choice=='r'||control_mode){
         printf("D05_TERMINAL_RX,result=%s,heartbeats=%u\n",
             terminal_ok?"PASS":terminal_check?"FAIL":"NOT_RUN",terminal_heartbeats);
     }
     if(can_backend_valid(&prep_bus)){printf("CAN_STATUS_AFTER_TRACE_DUMP\n");can_twai_print_status();}
+    if(j1_disable)printf("D05_J1_DISABLE_END,%s,terminal_rx=%u,reason=%s\n",control_ok&&alarm_return&&terminal_ok&&!prep_failure?"COMPLETE_REGISTER_ONLY":"STOPPED",(unsigned)terminal_ok,prep_failure?prep_failure:"NONE");
     if(control_mode)printf("Logical controlword characterization only; keep inhibition and independently establish safe state before touching or reconfiguring the fixture.\n");
     else printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
 }

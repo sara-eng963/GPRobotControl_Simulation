@@ -230,6 +230,22 @@ proof or motion qualification. User may run only with all prerequisites.
 
 J1 startup and heartbeat behavior now characterized at register level. Resolve remaining vendor active-mode and enable/disable contract and mode-7 SYNC semantics using existing evidence, without repeating accepted tests. No J1 D05 state-changing sequence approved. CAN-03 remains paused.
 
+## CAN-02 J1 D05-b candidate (15 Dec 2026)
+
+Add separate J1/node1 disable-only selector b with explicit B confirmation,
+exact D04N 04/0020 mode7 CW0002/SW0414 configuration, zero profile speed,
+zero velocity target and stationary velocity readback prerequisites.
+Bounded inhibited heartbeat recovery, one CW0000 request and register
+observation, then heartbeat withdrawal and terminal 04 monitoring.
+No NMT, profile/mode/target writes, SYNC, enable requests or save.
+No target neutrality inferred; do not extend J2 t profile to J1.
+The existing J2 control characterization and default mode1 expectations
+are unchanged. Independent continuous physical torque inhibition remains
+mandatory including heartbeat recovery; cutoff alone insufficient.
+Candidate source reviewed, not compiled or hardware validated by reviewer.
+A PASS would establish only the observed register-level disable response,
+not active mode, physical stop or enable semantics.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
