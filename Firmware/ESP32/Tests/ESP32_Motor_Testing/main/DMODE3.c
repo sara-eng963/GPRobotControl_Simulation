@@ -32,6 +32,8 @@
 #define EXPECTED_ZERO_STOPS (2U*BIDIRECTIONAL_ROUNDS+1U)
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
+static uint8_t boot_nmt;
+static bool boot_discovery=true;
 static bool hb_enabled, consumer_required, armed, cleanup;
 static bool arm_window, sdo_ambiguous, final_disable_started, reference_valid;
 static uint32_t tx, hb_tx, moves, zero_stops;
@@ -59,7 +61,17 @@ static bool fresh(void){
 static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
     if(f->id==0x701U){
-        if(f->dlc!=1U||f->data[0]!=5U)return fail("HEARTBEAT_NOT_OPERATIONAL");
+        if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
+        if(!hb_last&&boot_discovery&&!tx){
+            boot_nmt=f->data[0];
+            printf("MODE3_STARTUP_NMT,observed=%02X\n",(unsigned)boot_nmt);
+            if(!drive_init_observable_nmt(boot_nmt))return fail("BOOT_NMT_UNKNOWN");
+        }
+        if(f->data[0]!=(boot_discovery?boot_nmt:5U)){
+            printf("MODE3_HEARTBEAT_DETAIL,received=%02X,expected=%02X,armed=%u\n",
+                (unsigned)f->data[0],(unsigned)(boot_discovery?boot_nmt:5U),(unsigned)armed);
+            return fail("HEARTBEAT_STATE_CHANGED");
+        }
         hb_last=r->us;return true;
     }
     if((f->id==0x181U||f->id==0x281U||f->id==0x481U)&&f->dlc==6U)return true;
@@ -121,6 +133,7 @@ static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     return true;
 }
 static bool wr(uint16_t idx,uint8_t width,uint32_t v){
+    if(boot_discovery)return fail("BOOT_WRITE_GUARD");
     CanFrame f={0};
     /* Small explicit write allowlist, no generic console downloads. On
      * a fault, only one explicit zero-controlword attempt is available. */
@@ -197,7 +210,6 @@ static bool stationary(int32_t anchor,bool active){
     return fail("STATIONARY_TIMEOUT");
 }
 static bool entry(void){
-    uint32_t cw,producer,consumer,current,cache,pwm,velocity,mode,sync,node,actual_current,voltage;
     Sample s={0};
     int64_t until=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<until){
@@ -205,19 +217,18 @@ static bool entry(void){
         if(d2d_pop(&r)){if(!observe(&r))return false;}
         else (void)d2d_wait(until);
     }
-    if(!fresh()||!rd(0x2615,0,2,&node)||
-       !rd(0x6060,0,1,&mode)||!rd(0x261C,0,2,&sync)||
-       !rd(0x2613,0,2,&pwm)||!rd(0x6040,0,2,&cw)||
-       !rd(0x607A,0,4,&cache)||!rd(0x60FF,0,4,&velocity)||!sample(&s)||
-       !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
-       !rd(0x261D,0,2,&current)||!rd(0x6078,0,2,&actual_current)||
-       !rd(0x6079,0,2,&voltage))
-        return false;
-    const DriveInitSnapshot init={.cw=cw,.sw=s.sw,.pwm=pwm,.alarm=s.alarm,
-        .mode=mode,.sync=sync,.cache=cache,.velocity_target=velocity,.position=(uint32_t)s.pos,
-        .velocity=s.vel,.current=actual_current};
-    const DriveInitProfile profile={.node=node,.producer=producer,.consumer=consumer,
-        .current_limit=current,.voltage=voltage};
+    DriveInitSnapshot init={0};
+    DriveInitProfile profile={0};
+    if(!fresh()||!drive_init_read_entry(rd,&init,&profile))return fail("BOOT_DISCOVERY");
+    hb_period=profile.producer==100U?300000LL:1500000LL;
+    s.pos=signed_pos(init.position);s.sw=init.sw;s.vel=init.velocity;s.alarm=init.alarm;
+    const uint32_t cw=init.cw,cache=init.cache,mode=init.mode,sync=init.sync;
+    const uint32_t producer=profile.producer,consumer=profile.consumer;
+    printf("MODE3_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
+        (unsigned)boot_nmt,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
+    const uint32_t current=profile.current_limit,pwm=init.pwm;
+    if(boot_nmt!=5U)return fail(boot_nmt==4U?"BOOT_WATCHDOG_LOCKOUT":"BOOT_PREOP_NOT_QUALIFIED");
+    boot_discovery=false;
     const DriveInitClass entry_class=drive_init_classify(5U,&init,&profile,NODE);
     printf("MODE3_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
     /* Retain the qualified Mode3 baseline before changing mode. */
