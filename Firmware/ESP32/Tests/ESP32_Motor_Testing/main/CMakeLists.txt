@@ -153,8 +153,8 @@ endif()
 # admission. TEST_NODE is independent of physical assignment; 1..126.
 if("${TEST}" MATCHES "^DMODE(1|3|7)$")
     if(NOT D2D_TX_IDLE_FENCE OR NOT ("${TEST_JOINT}" STREQUAL "1" OR "${TEST_JOINT}" STREQUAL "2" OR
-       ("${TEST}" STREQUAL "DMODE1" AND "${TEST_JOINT}" STREQUAL "3" AND "${TEST_NODE}" STREQUAL "3")))
-        message(FATAL_ERROR "Functional mode campaign requires J1/J2 or J3/node3 Mode1, and D2D_TX_IDLE_FENCE=ON")
+       (("${TEST}" STREQUAL "DMODE1" OR "${TEST}" STREQUAL "DMODE3") AND "${TEST_JOINT}" STREQUAL "3" AND "${TEST_NODE}" STREQUAL "3")))
+        message(FATAL_ERROR "Functional mode campaign requires J1/J2 or J3/node3 Mode1/3, and D2D_TX_IDLE_FENCE=ON")
     endif()
 endif()
 if("${TEST}" STREQUAL "DMODE1CFG" AND (NOT "${TEST_JOINT}" STREQUAL "2" OR NOT D2D_TX_IDLE_FENCE))
