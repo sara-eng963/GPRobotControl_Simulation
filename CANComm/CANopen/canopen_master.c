@@ -92,7 +92,7 @@ static bool send_frame(
     const CanFrame *frame
 )
 {
-    if (master && master->commissioning_hold) {
+    if (master && (master->commissioning_hold || master->confirmed_cycle_fault)) {
         /* No automatic heartbeat, NMT Start/reset, configuration or demand.
          * Preserve existing explicit disable/quick-stop and NMT Stop
          * attempts; they do not establish physical safety. */
@@ -102,7 +102,7 @@ static bool send_frame(
             !frame->data[4] && !frame->data[5] && !frame->data[6] && !frame->data[7];
         const bool disable=sdo && frame->data[0]==0x2BU &&
             frame->data[1]==0x40U && frame->data[2]==0x60U && !frame->data[3] &&
-            (frame->data[4]==0U || frame->data[4]==2U) &&
+            (frame->data[4]==0U || (frame->data[4]==2U && !master->confirmed_cycle_fault)) &&
             !frame->data[5] && !frame->data[6] && !frame->data[7];
         const bool stop=frame->id==0U && frame->dlc==2U && frame->data[0]==2U;
         if (!upload && !disable && !stop) return false;
@@ -469,7 +469,7 @@ bool canopen_master_service_heartbeat(
 
     /* HB restoration can clear the AVATAR watchdog alarm. A commissioning
      * hold is not permission to restore heartbeat, even from FAULT/BOOT. */
-    if (master->commissioning_hold) return true;
+    if (master->commissioning_hold || master->confirmed_cycle_fault) return true;
     if (master->controller_heartbeat_sent &&
         (uint32_t)(now_ms - master->last_controller_heartbeat_ms) <
             CANOPEN_CONTROLLER_HEARTBEAT_MS)
@@ -643,7 +643,7 @@ static bool poll_internal(
             CANOPEN_MASTER_SDO_TIMEOUT;
     }
 
-    if (strict && service_heartbeat) {
+    if (strict && service_heartbeat && !master->confirmed_cycle_fault) {
         master->confirmed_poll_ms = now_ms;
         master->confirmed_poll_ready = true;
     }
@@ -751,6 +751,18 @@ static bool confirmed_cycle_failed(CanopenMaster *master)
     }
     canopen_master_set_drive_permission(master, false);
     return false;
+}
+
+void canopen_master_latch_fault_lockout(CanopenMaster *master)
+{
+    if (!master || !master->initialized || !master->owner_check ||
+        !owner_access_allowed(master)) return;
+    (void)confirmed_cycle_failed(master);
+    if (master->sdo.state == CANOPEN_MASTER_SDO_PENDING &&
+        !master->sdo.expects_read) {
+        memset(&master->sdo.response, 0, sizeof(master->sdo.response));
+        master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
+    }
 }
 
 static bool confirmed_cycle_control_rx(CanopenMaster *master, const CanFrame *frame)

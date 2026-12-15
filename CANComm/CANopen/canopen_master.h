@@ -38,6 +38,11 @@ bool canopen_master_bind_runtime_owner(CanopenMaster *master,
 void canopen_master_set_drive_permission(CanopenMaster *master,
                                          bool permitted);
 
+/* Sticky session fault veto: no heartbeat recovery, demand, reset or
+ * configuration writes; observation and explicit disable/stop attempts only.
+ * No runtime unlock API. Physical containment is independent. */
+void canopen_master_latch_fault_lockout(CanopenMaster *master);
+
 /*
  * Initialize the six-axis CANopen coordinator around an already-created
  * transport backend. No MCU or operating system is assumed.
@@ -99,8 +104,8 @@ bool canopen_master_send_nmt_all(
 
 /*
  * Transmit one controller heartbeat at most once per period.
- * Call from the supervisor's periodic task even in PAUSED/FAULT/E-STOP,
- * and from poll() for users of the master outside that task.
+ * Suppressed by commissioning hold or sticky fault lockout.
+ * Called from the supervisor task and poll().
  * A non-running controller cannot produce this signal.
  */
 bool canopen_master_service_heartbeat(

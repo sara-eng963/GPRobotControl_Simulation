@@ -529,6 +529,16 @@ static void handle_policy_event(
     const SupervisorEvent *event
 )
 {
+    CanopenMaster *const master = context->config.canopen_master;
+    const bool physical_session = master != NULL &&
+        (master->commissioning_hold ||
+         (master->backend != NULL && master->backend->confirmed_cycle_required));
+    if (physical_session && master->confirmed_cycle_fault &&
+        (event->type == SUPERVISOR_EVENT_RESET ||
+         event->type == SUPERVISOR_EVENT_HOME)) {
+        ++context->machine.rejectedEventCount;
+        return;
+    }
     /* Result envelopes cannot substitute for the owning motion module's
      * acknowledgement. A queued completion must not overtake an accepted
      * RESET/HOME, even if COMPLETE was latched before this message batch. */
@@ -616,8 +626,10 @@ static void handle_policy_event(
     {
         drive_restart_gate_inhibit(&context->restart_gate);
         context->boot.drive_enable_authorized = false;
-        canopen_master_set_drive_permission(context->config.canopen_master,
-                                            false);
+        if (physical_session)
+            canopen_master_latch_fault_lockout(master);
+        else
+            canopen_master_set_drive_permission(master, false);
     }
 
     RobotStateId before = context->machine.activeState;
@@ -1619,9 +1631,8 @@ static void supervisor_task_entry(void *argument)
         supervisor_pre_dispatch_cycle(context);
 
         /*
-         * Keep producing Node 127's heartbeat even while PAUSED, FAULT,
-         * or EMERGENCY_STOP. A dead/stalled supervisor sends nothing, so
-         * the AVATAR drives' 0x1016 consumer can detect controller loss.
+         * The master suppresses Node 127 heartbeat during physical fault
+         * lockout. Alarm clearance is not command authorization.
          */
         bool controller_hb_ok = true;
         if (context->config.canopen_master != NULL &&

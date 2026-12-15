@@ -879,6 +879,55 @@ int main(void)
     CHECK(!canopen_master_begin_read_observation(&held,0U,0x6061U,201U) &&
           canopen_master_begin_write_controlword(&held,0U,0U,201U),
           "Hold read allowlist excludes 6061; explicit disable remains available");
+    /* R02: exercise without commissioning hold so it cannot mask the latch. */
+    FakeCan locked_bus={0};
+    CanBackend locked_backend={.context=&locked_bus,.send=fake_send,
+        .receive=fake_receive,.close=fake_close};
+    CanopenMasterConfig locked_cfg=config;
+    locked_cfg.backend=&locked_backend; locked_cfg.commissioning_hold=false;
+    CanopenMaster locked; bool locked_owner=true;
+    CHECK(canopen_master_init(&locked,&locked_cfg) &&
+          canopen_master_bind_runtime_owner(&locked,fake_runtime_owner,&locked_owner),
+          "R02 lockout fixture initialized");
+    canopen_master_set_drive_permission(&locked,true);
+    CHECK(locked.drive_command_permission &&
+          canopen_master_service_heartbeat(&locked,100U),
+          "R02 fixture initially permits heartbeat");
+    fake_clear_tx(&locked_bus);
+    canopen_master_latch_fault_lockout(&locked);
+    CHECK(locked.confirmed_cycle_fault && !locked.drive_command_permission,
+          "R02 fault latches CAN lockout");
+    canopen_master_clear_runtime(&locked);
+    push_operational_nodes(&locked_bus);
+    CHECK(canopen_master_poll(&locked,300U) &&
+          canopen_master_all_heartbeats_operational(&locked),
+          "R02 returned heartbeats observable without recovery");
+    canopen_master_set_drive_permission(&locked,true);
+    CHECK(!locked.drive_command_permission &&
+          !canopen_master_ready_for_motion(&locked,300U) &&
+          canopen_master_service_heartbeat(&locked,400U) &&
+          !canopen_master_send_nmt_all(&locked,CANOPEN_NMT_START) &&
+          !canopen_master_send_nmt_all(&locked,CANOPEN_NMT_RESET_COMMUNICATION) &&
+          !canopen_master_send_nmt_all(&locked,CANOPEN_NMT_RESET_APPLICATION) &&
+          !canopen_master_begin_set_interpolation_mode(&locked,0U,400U) &&
+          !canopen_master_begin_write_neutral_target(&locked,0U,0U,400U) &&
+          !canopen_master_begin_write_controlword(&locked,0U,0x000FU,400U) &&
+          !canopen_master_begin_write_controlword(&locked,0U,0x0002U,400U) &&
+          !canopen_master_send_target_cycle(&locked,targets,6U) &&
+          !canopen_master_send_sync(&locked) && locked_bus.tx_count==0U,
+          "R02 lockout blocks recovery, replacement, enable and SYNC");
+    canopen_master_sdo_clear(&locked);
+    CHECK(canopen_master_begin_read_observation(&locked,0U,0x6060U,401U) &&
+          locked_bus.tx_count==1U && locked_bus.tx[0].data[0]==0x40U,
+          "R02 observation remains available");
+    canopen_master_sdo_clear(&locked);
+    CHECK(canopen_master_begin_write_controlword(&locked,0U,0U,402U) &&
+          locked_bus.tx_count==2U && locked_bus.tx[1].data[4]==0U,
+          "R02 explicit disable attempt remains available");
+    canopen_master_sdo_clear(&locked);
+    CHECK(canopen_master_send_nmt_all(&locked,CANOPEN_NMT_STOP) &&
+          locked_bus.tx_count==3U && locked.confirmed_cycle_fault,
+          "R02 NMT Stop does not unlock");
     printf(
         "\nTests failed: %d\n",
         failures

@@ -96,7 +96,8 @@ typedef struct
     /* Software veto only. Cleared at init and every new NMT reset cycle. */
     bool drive_command_permission;
 
-    /* Strict physical-cycle fault latch survives clear_runtime/NMT reset.
+    /* Sticky physical-session fault latch survives clear_runtime.
+     * Suppresses heartbeat restoration and new recovery/demand frames.
      * Recreating the master does not prove remote pending cache clearance. */
     bool confirmed_cycle_fault;
     bool confirmed_poll_ready;
