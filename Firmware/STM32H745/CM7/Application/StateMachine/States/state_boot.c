@@ -1,6 +1,7 @@
 #include "state_boot.h"
 
 #include "../../ServoDrive/CiA402/cia402.h"
+#include "../../../../../../ServoDrive/AvatarM/avatar_m_observed_contract.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -719,6 +720,8 @@ StateStepResult state_boot_step(
             if (!boot_disabled_state(drive_state)) {
                 printf("BOOT: pre-enable state rejected axis=%u sw=0x%04X\n",
                        (unsigned)boot->axis_index + 1U, (unsigned)raw_statusword);
+                if (avatar_m_observed_status_pattern((uint16_t)raw_statusword))
+                    printf("BOOT: observed AVATAR raw pattern is not production authorization\n");
                 return boot_fail(boot, BOOT_ERROR_DRIVE_STATE,
                                  (int)boot->axis_index + 1);
             }

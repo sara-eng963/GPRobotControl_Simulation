@@ -4,6 +4,7 @@
  */
 #include "../../Firmware/STM32H745/CM7/Application/StateMachine/States/state_boot.h"
 #include "../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
+#include "../../ServoDrive/AvatarM/avatar_m_observed_contract.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -352,8 +353,71 @@ static StateStepResult simulate(BootState *boot,
         status=state_boot_step(boot,commissioning,motion,ms);
     return status;
 }
+static void observed_contract_regression(void)
+{
+    AvatarMReferenceObservation o={.state=AVATAR_M_REFERENCE_OBSERVED,
+        .reference_raw=0x001B7739U};
+    AvatarMObservedSnapshot s={.heartbeat=0x7FU,.requested_mode=7U,
+        .cw=0U,.sw=0x0414U,.actual=0x001B773CU};
+    CHECK(avatar_m_reference_begin(&o,&s,true,100U) &&
+          o.state==AVATAR_M_REFERENCE_SETTLING && o.samples==0U &&
+          o.reference_raw==0U,"S01/S02 disabled edge invalidates old reference");
+    const uint16_t velocity[]={5U,UINT16_MAX,0U,1U,0U,UINT16_MAX};
+    const uint32_t position[]={0x001B773DU,0x001B773DU,0x001B773DU,
+        0x001B773EU,0x001B773DU,0x001B773DU};
+    for(unsigned i=0;i<6U;++i){
+        s.actual=position[i];s.velocity=velocity[i];
+        AvatarMReferenceState result=avatar_m_reference_sample(&o,&s,true,100U+80U*i);
+        CHECK(result==(i==5U?AVATAR_M_REFERENCE_OBSERVED:AVATAR_M_REFERENCE_SETTLING),
+              "S03 observed F settling replay");
+    }
+    CHECK(o.reference_raw==0x001B773DU && o.maximum-o.minimum==1,
+          "S03 reference excludes obsolete pre-disable position");
+    s.heartbeat=4U;
+    CHECK(!avatar_m_reference_begin(&o,&s,true,0U) &&
+          o.state==AVATAR_M_REFERENCE_REJECTED,"S06 rejects watchdog resume");
+    s.heartbeat=0x7FU;
+    s.sync_control=1U;
+    CHECK(!avatar_m_reference_begin(&o,&s,true,0U),"retained SYNC rejects cold reference");
+    s.sync_control=0U;s.velocity=0U;s.actual=100U;
+    CHECK(avatar_m_reference_begin(&o,&s,true,0U),"settling fault case begins");
+    avatar_m_reference_sample(&o,&s,true,0U);
+    avatar_m_reference_sample(&o,&s,true,1U);
+    CHECK(o.samples==1U,"duplicate/early sample not counted");
+    s.actual=105U;
+    CHECK(avatar_m_reference_sample(&o,&s,true,80U)==AVATAR_M_REFERENCE_REJECTED,
+          "stationary-window span violation remains rejected");
+    s.actual=100U;
+    CHECK(avatar_m_reference_begin(&o,&s,true,0U),"timeout case begins");
+    CHECK(avatar_m_reference_sample(&o,&s,true,2500U)==AVATAR_M_REFERENCE_REJECTED,
+          "settling timeout cannot authorize reference");
+    CHECK(avatar_m_reference_begin(&o,&s,true,0U),"transport case begins");
+    CHECK(avatar_m_reference_sample(&o,&s,false,0U)==AVATAR_M_REFERENCE_REJECTED,
+          "transport failure rejects reference");
+    AvatarMObservedSnapshot withheld={.heartbeat=5U,.requested_mode=7U,
+        .cw=15U,.sw=0x0437U,.target=0x001B773DU};
+    AvatarMObservedSnapshot applied=withheld;
+    applied.target=0x001B773EU;applied.sync_control=1U;applied.sw=0x0037U;
+    CHECK(avatar_m_observed_sync_marker(0x001B773DU,0x001B773EU,&withheld,&applied,0U),
+          "P05 first marker replay");
+    withheld=applied;applied.target=0x001B773DU;applied.sw=0x0437U;
+    CHECK(avatar_m_observed_sync_marker(0x001B773EU,0x001B773DU,&withheld,&applied,1U),
+          "P05 second marker restores original cache");
+    withheld.target=applied.target;
+    CHECK(!avatar_m_observed_sync_marker(0x001B773EU,0x001B773DU,&withheld,&applied,1U),
+          "premature cache application rejected");
+    applied.cw=0U;applied.sw=0x0434U;
+    AvatarMObservedSnapshot wd=applied;wd.heartbeat=4U;wd.alarm=0x0020U;
+    CHECK(avatar_m_observed_disable_and_watchdog(&applied,&wd,0x001B773DU),
+          "C13/C14 healthy disable and retained SYNC replay");
+    wd.sync_control=0U;
+    CHECK(!avatar_m_observed_disable_and_watchdog(&applied,&wd,0x001B773DU),
+          "unexpected retained SYNC readback rejected");
+}
+
 int main(void)
 {
+    observed_contract_regression();
     FakeSystem fake;
     BootState boot;
 
