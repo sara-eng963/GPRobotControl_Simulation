@@ -289,6 +289,7 @@ bool application_supervisor_board_configure(SupervisorTaskConfig *config)
            sizeof(master_cfg.node_ids));
     master_cfg.heartbeat_timeout_ms = board->heartbeat_timeout_ms;
     master_cfg.sdo_timeout_ms = board->sdo_timeout_ms;
+    master_cfg.commissioning_hold = AVATAR_M_TESTED_MODE_DISPLAY_UNAVAILABLE != 0;
 
     if (!canopen_master_init(&g_canopen_master, &master_cfg))
     {
@@ -329,6 +330,8 @@ bool application_supervisor_start(const SupervisorTaskConfig *board)
 {
     if (board == NULL || board->canopen_master == NULL ||
         !board->canopen_master->initialized ||
+        (AVATAR_M_TESTED_MODE_DISPLAY_UNAVAILABLE &&
+         !board->canopen_master->commissioning_hold) ||
         !can_backend_valid(board->canopen_master->backend) ||
         board->io.read_inputs == NULL || board->io.write_outputs == NULL ||
         board->period_ticks != 2U)

@@ -174,6 +174,11 @@ StateStepResult state_boot_step(
         );
     }
 
+    if (commissioning->commissioning_hold &&
+        boot->phase!=BOOT_PHASE_INIT && boot->phase!=BOOT_PHASE_WAIT_AVATAR_PREOP &&
+        boot->phase!=BOOT_PHASE_FAILED &&
+        !commissioning->all_preop_fresh(commissioning->context,now_ms))
+        return boot_fail(boot,BOOT_ERROR_HEARTBEAT_TIMEOUT,0);
     switch (boot->phase)
     {
         case BOOT_PHASE_INIT:
@@ -192,13 +197,27 @@ StateStepResult state_boot_step(
 
             boot_advance(
                 boot,
-                BOOT_PHASE_RESET_COMMUNICATION,
+                commissioning->commissioning_hold ? BOOT_PHASE_WAIT_AVATAR_PREOP :
+                    BOOT_PHASE_RESET_COMMUNICATION,
                 now_ms
             );
 
             return STATE_STEP_RUNNING;
         }
 
+        case BOOT_PHASE_WAIT_AVATAR_PREOP:
+        {
+            /* Read-only path: an existing healthy PRE-OP checkpoint must
+             * be independently established. Never recover HB04 or reset
+             * remote drives merely to obtain a reference. */
+            if(commissioning->all_preop_fresh(commissioning->context,now_ms)){
+                boot_advance(boot,BOOT_PHASE_VERIFY_IDENTITIES,now_ms);
+                return STATE_STEP_RUNNING;
+            }
+            if(phase_timed_out(boot,now_ms))
+                return boot_fail(boot,BOOT_ERROR_HEARTBEAT_TIMEOUT,0);
+            return STATE_STEP_RUNNING;
+        }
         case BOOT_PHASE_RESET_COMMUNICATION:
         {
             if (!drive_commissioning_port_network_command(
@@ -252,7 +271,8 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    BOOT_PHASE_CONFIGURE_HEARTBEAT,
+                    commissioning->commissioning_hold ? BOOT_PHASE_VERIFY_HEARTBEAT_CONSUMER :
+                        BOOT_PHASE_CONFIGURE_HEARTBEAT,
                     now_ms
                 );
 
@@ -417,7 +437,8 @@ StateStepResult state_boot_step(
             if (boot->axis_index >= JOINT_DRIVE_AXES)
             {
                 boot_advance(boot,
-                    verify ? BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE
+                    verify ? (commissioning->commissioning_hold ? BOOT_PHASE_VERIFY_REQUESTED_MODE :
+                              BOOT_PHASE_CONFIGURE_INTERPOLATION_MODE)
                            : BOOT_PHASE_VERIFY_HEARTBEAT_CONSUMER,
                     now_ms);
                 return STATE_STEP_RUNNING;
@@ -459,7 +480,8 @@ StateStepResult state_boot_step(
         {
             const bool verify = boot->phase == BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION;
             if (boot->axis_index >= JOINT_DRIVE_AXES) {
-                boot_advance(boot, verify ? BOOT_PHASE_REQUEST_OPERATIONAL
+                boot_advance(boot, verify ? (commissioning->commissioning_hold ?
+                            BOOT_PHASE_OBSERVE_AVATAR_REFERENCE : BOOT_PHASE_REQUEST_OPERATIONAL)
                                          : BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION, now_ms);
                 return STATE_STEP_RUNNING;
             }
@@ -564,9 +586,10 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    requested && !commissioning->mode_display_unavailable
+                    commissioning->commissioning_hold ? BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION :
+                        (requested && !commissioning->mode_display_unavailable
                               ? BOOT_PHASE_VERIFY_INTERPOLATION_MODE
-                              : BOOT_PHASE_CONFIGURE_RPDO4,
+                              : BOOT_PHASE_CONFIGURE_RPDO4),
                     now_ms
                 );
 
@@ -627,6 +650,81 @@ StateStepResult state_boot_step(
             return STATE_STEP_RUNNING;
         }
 
+        case BOOT_PHASE_OBSERVE_AVATAR_REFERENCE:
+        {
+            /* S01-S03 in the actual BOOT state machine, observation only.
+             * No target write, disable command or heartbeat recovery here.
+             * S04 and later actuation-capable commissioning remain blocked. */
+            static const uint16_t indices[]={0x6040U,0x6041U,0x260EU,0x261CU,
+                0x2613U,0x607AU,0x6060U,0x606CU,0x6064U};
+            static const uint8_t widths[]={2U,2U,2U,2U,2U,4U,1U,2U,4U};
+            if(!commissioning->commissioning_hold)
+                return boot_fail(boot,BOOT_ERROR_SAFETY,0);
+            if(boot->axis_index>=JOINT_DRIVE_AXES){
+                printf("BOOT: disabled references observed; 6060 assumption not physical authorization\n");
+                return boot_fail(boot,BOOT_ERROR_MODE_VERIFICATION,0);
+            }
+            if(phase_timed_out(boot,now_ms))
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+            AvatarMReferenceObservation *o=&boot->reference_observation;
+            AvatarMObservedSnapshot *s=&boot->observation;
+            unsigned field=boot->observation_field;
+            if(field>=sizeof indices/sizeof indices[0])
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+            if(!field && !boot->transaction_started && o->state==AVATAR_M_REFERENCE_SETTLING){
+                if((uint32_t)(now_ms-o->started_ms)>=2500U)
+                    return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+                if(o->samples && (uint32_t)(now_ms-o->last_sample_ms)<80U)
+                    return STATE_STEP_RUNNING;
+            }
+            if(!boot->transaction_started){
+                if(!drive_commissioning_port_begin(commissioning,
+                    DRIVE_COMMISSION_READ_AVATAR_OBSERVATION,boot->axis_index,indices[field],now_ms))
+                    return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+                boot->transaction_started=true;
+                return STATE_STEP_RUNNING;
+            }
+            uint32_t raw=0U;
+            BootSdoPollResult r=collect_sdo(boot,commissioning,true,widths[field],&raw);
+            if(r==BOOT_SDO_WAITING)return STATE_STEP_RUNNING;
+            if(r!=BOOT_SDO_DONE)
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+            switch(field){
+                case 0:s->cw=(uint16_t)raw;break;
+                case 1:s->sw=(uint16_t)raw;break;
+                case 2:s->alarm=(uint16_t)raw;break;
+                case 3:s->sync_control=(uint16_t)raw;break;
+                case 4:s->pwm=(uint16_t)raw;break;
+                case 5:s->target=raw;break;
+                case 6:s->requested_mode=(uint8_t)raw;break;
+                case 7:s->velocity=(uint16_t)raw;break;
+                case 8:s->actual=raw;break;
+                default:break;
+            }
+            if(++boot->observation_field<sizeof indices/sizeof indices[0])
+                return STATE_STEP_RUNNING;
+            boot->observation_field=0U;
+            s->heartbeat=0x7FU; /* all_preop_fresh checked on every step */
+            if(o->state==AVATAR_M_REFERENCE_INVALID){
+                /* First complete disabled edge is not a settling sample. */
+                if(!avatar_m_reference_begin(o,s,true,now_ms))
+                    return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+                return STATE_STEP_RUNNING;
+            }
+            AvatarMReferenceState st=avatar_m_reference_sample(o,s,true,now_ms);
+            if(st==AVATAR_M_REFERENCE_REJECTED)
+                return boot_fail(boot,BOOT_ERROR_NEUTRAL_TARGET,(int)boot->axis_index+1);
+            if(st==AVATAR_M_REFERENCE_OBSERVED){
+                boot->observed_reference_mask|=(uint8_t)(1U<<boot->axis_index);
+                printf("BOOT: observed disabled reference axis=%u raw=%08lX\n",
+                    (unsigned)boot->axis_index+1U,(unsigned long)o->reference_raw);
+                ++boot->axis_index;
+                *o=(AvatarMReferenceObservation){0};
+                *s=(AvatarMObservedSnapshot){0};
+                boot->phase_started_ms=now_ms;
+            }
+            return STATE_STEP_RUNNING;
+        }
         case BOOT_PHASE_REQUEST_OPERATIONAL:
         {
             /* An unavailable display is a known capability, not a timeout

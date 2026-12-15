@@ -92,6 +92,21 @@ static bool send_frame(
     const CanFrame *frame
 )
 {
+    if (master && master->commissioning_hold) {
+        /* No automatic heartbeat, NMT Start/reset, configuration or demand.
+         * Preserve existing explicit disable/quick-stop and NMT Stop
+         * attempts; they do not establish physical safety. */
+        if (!frame) return false;
+        const bool sdo=frame->id>=0x601U && frame->id<=0x67FU && frame->dlc==8U;
+        const bool upload=sdo && frame->data[0]==0x40U &&
+            !frame->data[4] && !frame->data[5] && !frame->data[6] && !frame->data[7];
+        const bool disable=sdo && frame->data[0]==0x2BU &&
+            frame->data[1]==0x40U && frame->data[2]==0x60U && !frame->data[3] &&
+            (frame->data[4]==0U || frame->data[4]==2U) &&
+            !frame->data[5] && !frame->data[6] && !frame->data[7];
+        const bool stop=frame->id==0U && frame->dlc==2U && frame->data[0]==2U;
+        if (!upload && !disable && !stop) return false;
+    }
     return
         master != NULL &&
         master->initialized &&
@@ -133,6 +148,7 @@ bool canopen_master_init(
 
     master->sdo_timeout_ms =
         config->sdo_timeout_ms;
+    master->commissioning_hold = config->commissioning_hold;
 
     for (uint8_t i = 0U; i < master->node_count; ++i)
     {
@@ -263,6 +279,7 @@ void canopen_master_set_drive_permission(CanopenMaster *master,
         master->sdo.state = CANOPEN_MASTER_SDO_TRANSPORT_ERROR;
     }
     master->drive_command_permission = master->initialized && permitted &&
+        !master->commissioning_hold &&
         can_backend_valid(master->backend) && !master->confirmed_cycle_fault &&
         (!master->backend->confirmed_cycle_required || confirmed_cycle_supported(master));
 }
@@ -450,6 +467,9 @@ bool canopen_master_service_heartbeat(
         return false;
     }
 
+    /* HB restoration can clear the AVATAR watchdog alarm. A commissioning
+     * hold is not permission to restore heartbeat, even from FAULT/BOOT. */
+    if (master->commissioning_hold) return true;
     if (master->controller_heartbeat_sent &&
         (uint32_t)(now_ms - master->last_controller_heartbeat_ms) <
             CANOPEN_CONTROLLER_HEARTBEAT_MS)
@@ -1629,6 +1649,23 @@ bool canopen_master_begin_read_actual_position(
             true,
             now_ms
         );
+}
+
+bool canopen_master_begin_read_observation(CanopenMaster *master, size_t node_index,
+                                           uint16_t index, uint32_t now_ms)
+{
+    if (!owner_access_allowed(master) || !master || !master->initialized ||
+        node_index>=master->node_count) return false;
+    switch(index) {
+        case 0x6040U: case 0x6041U: case 0x260EU: case 0x261CU:
+        case 0x2613U: case 0x607AU: case 0x6064U: case 0x606CU: case 0x6060U:
+            break;
+        default: return false;
+    }
+    CanFrame frame;
+    if (!canopen_sdo_build_read(master->drives[node_index].node_id,index,0U,&frame))
+        return false;
+    return begin_sdo(master,node_index,&frame,index,0U,true,now_ms);
 }
 
 bool canopen_master_begin_read_alarm(

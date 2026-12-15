@@ -28,6 +28,10 @@ typedef struct {
     uint8_t requested_mode[JOINT_DRIVE_AXES];
     unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
     unsigned mode_display_requests;
+    bool preop_observed;
+    unsigned observation_reads,network_commands,configuration_writes;
+    uint16_t observation_sync;
+    uint32_t observation_cache;
     bool faulted_statusword;
     bool feedback_valid;
     unsigned poll_count;
@@ -121,6 +125,7 @@ static void reset_runtime(void *ctx,uint32_t timeout)
 static bool network(void *ctx,DriveNetworkCommand command)
 {
     FakeSystem *f=ctx;
+    ++f->network_commands;
     if(command==DRIVE_NETWORK_RESET_COMMUNICATION) {
         if(!f->allow_reset)return false;
         f->bootup_seen=true;
@@ -140,6 +145,8 @@ static bool node_state(void *ctx,DriveNodeHeartbeatState state)
     if(state==DRIVE_NODE_OPERATIONAL)return f->operational_seen;
     return false;
 }
+static bool preop_fresh(void *ctx,uint32_t now_ms)
+{ (void)now_ms;return ((FakeSystem *)ctx)->preop_observed; }
 static bool begin(void *ctx,DriveCommissionOperation operation,
                   size_t axis,uint32_t arg,uint32_t now_ms)
 {
@@ -153,6 +160,11 @@ static bool begin(void *ctx,DriveCommissionOperation operation,
     f->active_operation=true;
     ++f->transactions;
     if(operation==DRIVE_COMMISSION_READ_MODE_DISPLAY)++f->mode_display_requests;
+    if(operation==DRIVE_COMMISSION_READ_AVATAR_OBSERVATION)++f->observation_reads;
+    if(operation==DRIVE_COMMISSION_SET_HEARTBEAT_PERIOD||
+       operation==DRIVE_COMMISSION_SET_HEARTBEAT_CONSUMER||
+       operation==DRIVE_COMMISSION_SET_INTERPOLATION_MODE||
+       operation==DRIVE_COMMISSION_SET_RPDO4_SYNCHRONOUS)++f->configuration_writes;
     if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD){
         ++f->controlword_writes;
         if(f->neutral_reads!=JOINT_DRIVE_AXES)return false;
@@ -238,6 +250,18 @@ static DriveOperationResult result(void *ctx)
             }
             break;
         }
+        case DRIVE_COMMISSION_READ_AVATAR_OBSERVATION:
+            r.is_read=true;r.data_size=2U;
+            switch(f->operation_arg){
+                case 0x6040U:case 0x260EU:case 0x2613U:case 0x606CU:r.value=0U;break;
+                case 0x6041U:r.value=0x0414U;break;
+                case 0x261CU:r.value=f->observation_sync;break;
+                case 0x607AU:r.data_size=4U;r.value=f->observation_cache;break;
+                case 0x6060U:r.data_size=1U;r.value=f->requested_mode[f->operation_axis];break;
+                case 0x6064U:r.data_size=4U;r.value=f->actual_raw[f->operation_axis];break;
+                default:r.status=DRIVE_OPERATION_ABORT;break;
+            }
+            break;
         case DRIVE_COMMISSION_READ_REQUESTED_MODE:
             ++f->requested_mode_reads;
             r.is_read=true;
@@ -314,6 +338,7 @@ static DriveCommissioningPort make_commissioning(FakeSystem *f)
         .reset_runtime=reset_runtime,
         .send_network_command=network,
         .all_heartbeat_state=node_state,
+        .all_preop_fresh=preop_fresh,
         .begin_operation=begin,
         .operation_result=result,
         .clear_operation=clear,
@@ -643,6 +668,30 @@ int main(void)
         CHECK(status==STATE_STEP_FAILED && boot.error==BOOT_ERROR_NEUTRAL_TARGET &&
               boot.failed_axis==2 && fake.controlword_writes==0U && fake.commands==0U,
               "BOOT rejects neutral write/readback/width/drift failure before enable");
+    }
+    /* Actual BOOT observation branch: provisional 6060-only engineering
+     * model never substitutes for a physical active-mode release. */
+    for(unsigned scenario=0;scenario<4U;++scenario){
+        fake_init(&fake);
+        commissioning.commissioning_hold=true;
+        commissioning.mode_display_unavailable=true;
+        fake.preop_observed=scenario!=1U;
+        fake.observation_sync=scenario==2U?1U:0U;
+        fake.observation_cache=scenario==3U?0x001B773DU:0U;
+        for(size_t axis=0;axis<JOINT_DRIVE_AXES;++axis){
+            fake.heartbeat_period[axis]=100U;
+            fake.rpdo4_type[axis]=1U;
+            fake.requested_mode[axis]=7U;
+        }
+        state_boot_enter(&boot);
+        CHECK(simulate(&boot,&commissioning,&motion,10000U)==STATE_STEP_FAILED &&
+            boot.error==(scenario==0U?BOOT_ERROR_MODE_VERIFICATION:
+                        scenario==1U?BOOT_ERROR_HEARTBEAT_TIMEOUT:BOOT_ERROR_NEUTRAL_TARGET) &&
+            boot.observed_reference_mask==(scenario==0U?0x3FU:0U) &&
+            fake.mode_display_requests==0U && fake.network_commands==0U &&
+            fake.configuration_writes==0U && fake.controlword_writes==0U &&
+            fake.neutral_writes==0U && fake.commands==0U,
+            "Physical BOOT hold observes only; rejects unknown recovery or active mode");
     }
     printf("\nBOOT tests failed: %d\n",failures);
     return failures!=0;

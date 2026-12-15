@@ -41,7 +41,8 @@ typedef enum {
     DRIVE_COMMISSION_READ_STARTUP_CHECK, /* argument: profile check index */
     DRIVE_COMMISSION_WRITE_NEUTRAL_TARGET, /* argument: raw 6064 snapshot */
     DRIVE_COMMISSION_READ_TARGET_POSITION,
-    DRIVE_COMMISSION_READ_REQUESTED_MODE
+    DRIVE_COMMISSION_READ_REQUESTED_MODE,
+    DRIVE_COMMISSION_READ_AVATAR_OBSERVATION /* argument: allowlisted index */
 } DriveCommissionOperation;
 
 typedef enum {
@@ -84,6 +85,9 @@ typedef struct {
     uint8_t expected_mode_display; /* expected value for both requested and active mode */
     /* True only for a qualified hardware capability exception; never active-mode proof. */
     bool mode_display_unavailable;
+    /* Physical unresolved-mode commissioning can observe, never activate. */
+    bool commissioning_hold;
+    bool (*all_preop_fresh)(void *context, uint32_t now_ms);
     uint16_t required_heartbeat_period_ms;
     uint8_t startup_check_count;
     bool (*startup_requirement)(void *context, size_t axis, unsigned check,
@@ -104,7 +108,8 @@ static inline bool drive_commissioning_port_valid(
            port->clear_operation != NULL &&
            port->required_heartbeat_period_ms != 0U &&
            port->startup_check_count != 0U &&
-           port->startup_requirement != NULL;
+           port->startup_requirement != NULL &&
+           (!port->commissioning_hold || port->all_preop_fresh != NULL);
 }
 
 static inline bool drive_commissioning_port_begin(

@@ -849,6 +849,36 @@ int main(void)
           !canopen_master_send_target_cycle(&master,targets,6U) &&
           !canopen_master_send_sync(&master) && fake.tx_count==0U,
           "F06 restored communication does not re-grant revoked permission");
+    /* An unresolved physical commissioning session cannot restore heartbeat
+     * even after runtime clear or fresh Operational feedback. */
+    FakeCan held_bus={0};
+    CanBackend held_backend={.context=&held_bus,.send=fake_send,
+        .receive=fake_receive,.close=fake_close};
+    CanopenMasterConfig held_cfg=config;
+    held_cfg.backend=&held_backend;held_cfg.commissioning_hold=true;
+    CanopenMaster held;bool held_owner=true;
+    CHECK(canopen_master_init(&held,&held_cfg) &&
+          canopen_master_bind_runtime_owner(&held,fake_runtime_owner,&held_owner),
+          "Commissioning hold master initialized");
+    canopen_master_set_drive_permission(&held,true);
+    CHECK(canopen_master_poll(&held,0U) &&
+          canopen_master_service_heartbeat(&held,100U) &&
+          !held.drive_command_permission && held_bus.tx_count==0U &&
+          !canopen_master_send_nmt_all(&held,CANOPEN_NMT_START) &&
+          !canopen_master_send_nmt_all(&held,CANOPEN_NMT_RESET_COMMUNICATION) &&
+          !canopen_master_begin_set_interpolation_mode(&held,0U,100U) &&
+          !canopen_master_send_sync(&held) && held_bus.tx_count==0U,
+          "Hold prevents heartbeat restoration, reset, config and SYNC");
+    canopen_master_clear_runtime(&held);
+    CHECK(held.commissioning_hold && canopen_master_poll(&held,200U) &&
+          !held.drive_command_permission && held_bus.tx_count==0U &&
+          canopen_master_begin_read_observation(&held,0U,0x6060U,200U) &&
+          held_bus.tx_count==1U && held_bus.tx[0].data[0]==0x40U,
+          "Runtime clear retains hold and permits read-only requested mode");
+    canopen_master_sdo_clear(&held);
+    CHECK(!canopen_master_begin_read_observation(&held,0U,0x6061U,201U) &&
+          canopen_master_begin_write_controlword(&held,0U,0U,201U),
+          "Hold read allowlist excludes 6061; explicit disable remains available");
     printf(
         "\nTests failed: %d\n",
         failures

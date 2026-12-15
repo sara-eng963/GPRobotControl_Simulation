@@ -38,6 +38,9 @@ typedef struct
 
     /* One boot/configuration SDO transaction is outstanding at a time. */
     uint32_t sdo_timeout_ms;
+    /* Fixed at initialization: no automatic recovery or motion while the
+     * physical active-mode contract is unresolved. */
+    bool commissioning_hold;
 
 } CanopenMasterConfig;
 
@@ -79,6 +82,7 @@ typedef struct
     /* Host-produced heartbeat is independent of any one motion state. */
     uint32_t last_controller_heartbeat_ms;
     bool controller_heartbeat_sent;
+    bool commissioning_hold;
 
     uint32_t last_heartbeat_ms[JOINT_DRIVE_AXES];
     bool heartbeat_timestamp_valid[JOINT_DRIVE_AXES];

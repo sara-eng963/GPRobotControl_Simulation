@@ -261,6 +261,10 @@ bool canopen_master_begin_read_actual_position(
     uint32_t now_ms
 );
 
+/* Exact read-only AVATAR snapshot field allowlist. */
+bool canopen_master_begin_read_observation(CanopenMaster *master, size_t node_index,
+                                           uint16_t index, uint32_t now_ms);
+
 bool canopen_master_begin_read_alarm(
     CanopenMaster *master,
     size_t node_index,

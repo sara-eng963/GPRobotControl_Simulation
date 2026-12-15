@@ -3,6 +3,7 @@
 
 #include "../state_machine_types.h"
 #include "../../ServoDrive/JointDrive/drive_commissioning_port.h"
+#include "../../../../../../ServoDrive/AvatarM/avatar_m_observed_contract.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,7 +33,9 @@ typedef enum
     BOOT_PHASE_CONFIGURE_RPDO4,
     BOOT_PHASE_VERIFY_STARTUP_CONFIGURATION,
     BOOT_PHASE_PREPARE_NEUTRAL_TARGETS,
-    BOOT_PHASE_VERIFY_REQUESTED_MODE
+    BOOT_PHASE_VERIFY_REQUESTED_MODE,
+    BOOT_PHASE_WAIT_AVATAR_PREOP,
+    BOOT_PHASE_OBSERVE_AVATAR_REFERENCE
 } BootPhase;
 
 typedef enum
@@ -86,6 +89,10 @@ typedef struct
     bool drive_enable_authorized;
     bool neutral_targets_verified;
     uint8_t neutral_stage;
+    uint8_t observation_field;
+    uint8_t observed_reference_mask;
+    AvatarMObservedSnapshot observation;
+    AvatarMReferenceObservation reference_observation;
 
     int32_t hold_position[JOINT_DRIVE_AXES];
 

@@ -71,6 +71,20 @@ static bool all_heartbeat_state(void *context, DriveNodeHeartbeatState expected)
     return true;
 }
 
+static bool all_preop_fresh(void *context,uint32_t now_ms)
+{
+    const CanopenMaster *master=context;
+    if(!configured(context)||!master->heartbeat_timeout_ms)return false;
+    for(size_t i=0;i<JOINT_DRIVE_AXES;++i){
+        if(!master->drives[i].heartbeat_seen||
+           master->drives[i].heartbeat_state!=AVATAR_M_HEARTBEAT_STATE_PRE_OPERATIONAL||
+           !master->heartbeat_timestamp_valid[i]||
+           (uint32_t)(now_ms-master->last_heartbeat_ms[i])>master->heartbeat_timeout_ms)
+            return false;
+    }
+    return true;
+}
+
 static bool begin_operation(void *context, DriveCommissionOperation operation,
                             size_t axis, uint32_t argument, uint32_t now_ms)
 {
@@ -91,6 +105,9 @@ static bool begin_operation(void *context, DriveCommissionOperation operation,
             return canopen_master_begin_read_heartbeat_consumer(master, axis, now_ms);
         case DRIVE_COMMISSION_SET_INTERPOLATION_MODE:
             return canopen_master_begin_set_interpolation_mode(master, axis, now_ms);
+        case DRIVE_COMMISSION_READ_AVATAR_OBSERVATION:
+            if(argument>UINT16_MAX)return false;
+            return canopen_master_begin_read_observation(master,axis,(uint16_t)argument,now_ms);
         case DRIVE_COMMISSION_READ_REQUESTED_MODE:
             return canopen_master_begin_read_work_mode(master, axis, now_ms);
         case DRIVE_COMMISSION_READ_MODE_DISPLAY:
@@ -165,6 +182,8 @@ DriveCommissioningPort canopen_drive_commissioning_port_make(CanopenMaster *mast
 {
     const DriveCommissioningPort port = {
         .context = master,
+        .commissioning_hold = master && master->commissioning_hold,
+        .all_preop_fresh = all_preop_fresh,
         .is_initialized = initialized,
         .is_configured = configured,
         .reset_runtime = reset_runtime,
