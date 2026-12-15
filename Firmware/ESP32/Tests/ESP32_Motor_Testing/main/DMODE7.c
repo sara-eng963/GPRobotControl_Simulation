@@ -64,7 +64,7 @@ static uint32_t hold_errors;
 static int64_t sync_last_us, sync_min_us=INT64_MAX, sync_max_us, sync_sum_us, sync_max_dev_us;
 static unsigned sync_intervals;
 static int64_t sync_first_us[16];
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#if !defined(DMODE7I_IMAGE)
 /* Candidate fixed SYNC submission phase, not a manufacturer jitter limit.
  * Keep the existing 2ms completion deadline and all demand guards. */
 #define D3_SYNC_PHASE_US INT64_C(1400)
@@ -540,7 +540,7 @@ static bool stream(void){
             hb_last_tx=done;hb_due=done+100000LL;++hb_tx;
         }
         int32_t target=ISOLATED_ONLY?reference:trajectory(k);
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#if !defined(DMODE7I_IMAGE)
         const int64_t sync_slot=release+D3_SYNC_PHASE_US;
         if(!stage(target,sync_slot))return false;
 #else
@@ -558,7 +558,7 @@ static bool stream(void){
         if(actual_pdo>max_pos)max_pos=actual_pdo;
         if(k<HOLD_CYCLES&&dist(actual_pdo,reference)>TOLERANCE)return fail("INITIAL_HOLD");
         if(k>=TOTAL_CYCLES-100U&&dist(actual_pdo,reference)>TOLERANCE)++hold_errors;
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#if !defined(DMODE7I_IMAGE)
         /* Wait for the absolute phase, not for a relative delay from TPDO.
          * No heartbeat or new demand inside this wait. Never catch up by
          * sending a late SYNC outside the declared slot budget. */
@@ -656,7 +656,7 @@ void app_main(void){
     printf("MODE7_NEUTRAL_RESULT,stream_complete=%u,cw0_pwm0_readback=%u,position_guard_counts=32,changed_target=0\n",
         (unsigned)neutral_stream_complete,(unsigned)neutral_disable_readback);
 #endif
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#if !defined(DMODE7I_IMAGE)
     printf("MODE7_D3_PHASE,phase_us=%" PRId64 ",slot_late_max_us=%" PRId64 ",late_limit_us=%" PRId64 "\n",D3_SYNC_PHASE_US,d3_slot_max_late,D3_SYNC_LATE_US);
 #endif
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
