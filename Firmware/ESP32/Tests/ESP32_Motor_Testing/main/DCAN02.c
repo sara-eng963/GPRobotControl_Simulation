@@ -1,0 +1,246 @@
+/* DCAN02: J1 first-SYNC control observation, independently inhibited.
+ * No SDO downloads, CW/mode changes, changed target, or automatic restart.
+ * Not a physical motion or production active-mode qualification. */
+#include "d2d_timed.h"
+#include "canopen_sdo.h"
+#include "canopen_nmt.h"
+#include "canopen_heartbeat.h"
+#include "avatar_m_pdo.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <stdio.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <string.h>
+#define NODE TEST_NODE
+static const char *why="NONE";
+static uint8_t state=4U, next_state=4U;
+static bool changing=false, position_valid=false, pdo_pending=false,pdo_seen=false;
+static unsigned hb_count=0,hb_sent=0,rpdo_sent=0,sync_sent=0;
+static int64_t hb_last=0,hb_due=0,hb_tx_last=0,hb_gap=0,session_end=0,rpdo_done=0;
+static int64_t pos_min=0,pos_max=0;
+static uint32_t cache=0;
+static uint32_t sync_samples[6]={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
+static int64_t now(void){return esp_timer_get_time();}
+static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
+static bool clean(void){
+    D2dBusInfo v={0};
+    return (now()<session_end&&d2d_transport_ok()&&d2d_info(&v)&&
+        !v.tec&&!v.rec&&!v.errors&&!v.drops&&v.state==0)||fail("BUS_OR_SESSION");
+}
+static bool fresh(void){return (hb_last&&now()-hb_last<=300000LL)||fail("HB_STALE");}
+static uint32_t le32(const uint8_t *v){return (uint32_t)v[0]|((uint32_t)v[1]<<8)|((uint32_t)v[2]<<16)|((uint32_t)v[3]<<24);}
+static int64_t s32(uint32_t v){return v&0x80000000U?(int64_t)v-4294967296LL:(int64_t)v;}
+static bool sw_ok(uint32_t sw){return sw==0x0414U||sw==0x0434U;}
+static bool near_pos(uint32_t raw){
+    int64_t v=s32(raw);
+    if(!position_valid)return fail("POSITION_REFERENCE_MISSING");
+    if(v<pos_min)pos_min=v;
+    if(v>pos_max)pos_max=v;
+    return pos_max-pos_min<=2LL||fail("POSITION_SPAN");
+}
+static bool observe(const D2dRx *r){
+    const CanFrame *f=&r->frame;
+    if(f->id==0x700U+NODE&&f->dlc==1U){
+        if(changing&&f->data[0]==next_state){state=next_state;changing=false;}
+        else if(f->data[0]!=state)return fail("HB_STATE");
+        hb_last=r->us;++hb_count;return true;
+    }
+    const bool op=state==5U||(changing&&next_state==5U);
+    if(op&&f->id==0x180U+NODE&&f->dlc==6U){
+        uint16_t sw=(uint16_t)f->data[4]|((uint16_t)f->data[5]<<8);
+        return (sw_ok(sw)&&near_pos(le32(f->data)))||fail("TPDO1_STATE");
+    }
+    if(op&&f->id==0x380U+NODE&&f->dlc==8U){
+        uint32_t v=le32(f->data+4);
+        return ((v==0U||v==1U||v==UINT32_MAX||v==65535U)&&near_pos(le32(f->data)))||fail("TPDO3_STATE");
+    }
+    if(state==5U&&f->id==0x480U+NODE){
+        AvatarMFeedback fb={0};
+        if(!pdo_pending||pdo_seen||r->us<=rpdo_done||
+           !avatar_m_parse_tpdo4(NODE,f,&fb))return fail("TPDO4_MATCH");
+        uint32_t raw=0;memcpy(&raw,&fb.actual_position,4);
+        if(!sw_ok(fb.statusword)||!near_pos(raw))return fail("TPDO4_STATE");
+        pdo_seen=true;
+        return true;
+    }
+    printf("DCAN02_UNEXPECTED,id=%03" PRIX32 ",dlc=%u\n",(uint32_t)f->id,(unsigned)f->dlc);
+    return fail("UNEXPECTED_RX");
+}
+static bool drain(void){
+    D2dRx r;unsigned n=0;
+    while(d2d_pop(&r))if(++n>64U||!observe(&r))return fail("RX_DRAIN");
+    return clean();
+}
+static bool send_frame(const CanFrame *f,int64_t deadline,int64_t *done){
+    return (clean()&&fresh()&&d2d_send(f,deadline,done)&&clean())||fail("TX_FAILURE");
+}
+static bool service(void){
+    if(!hb_due||now()<hb_due)return true;
+    CanFrame f={0};int64_t done=0;
+    if(now()>hb_due+20000LL||!canopen_heartbeat_build(127U,CANOPEN_HEARTBEAT_OPERATIONAL,&f)||
+       !send_frame(&f,hb_due+20000LL,&done))return fail("HB_TX");
+    if(hb_tx_last){
+        int64_t gap=done-hb_tx_last;if(gap>hb_gap)hb_gap=gap;
+        if(gap>120000LL||gap<75000LL)return fail("HB_INTERVAL");
+    }
+    hb_tx_last=done;hb_due+=100000LL;++hb_sent;return true;
+}
+static bool wait_to(int64_t end){
+    while(now()<end){
+        if(!drain()||!fresh()||!service())return false;
+        int64_t wake=end;if(hb_due&&hb_due<wake)wake=hb_due;
+        if(now()<wake)(void)d2d_wait(wake);
+    }
+    return drain()&&fresh()&&service();
+}
+static bool reserve(void){
+    if(!drain()||!fresh()||!service())return false;
+    if(hb_due&&hb_due-now()<60000LL)return wait_to(hb_due);
+    return true;
+}
+static bool read_obj(uint16_t index,uint8_t sub,uint8_t width,uint32_t *value){
+    CanFrame tx={0};int64_t done=0;
+    if(!reserve()||!canopen_sdo_build_read(NODE,index,sub,&tx))return fail("SDO_PRE");
+    int64_t end=now()+50000LL;
+    if(!send_frame(&tx,end,&done))return false;
+    while(now()<end){
+        D2dRx r;CanopenSdoResponse v={0};
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id==0x580U+NODE){
+            if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
+               v.index!=index||v.subindex!=sub||v.type!=CANOPEN_SDO_RESPONSE_READ||v.data_size!=width)
+                return fail("SDO_MATCH");
+            *value=v.value;
+            return drain()&&fresh()&&service();
+        }
+        if(!observe(&r))return false;
+    }
+    printf("DCAN02_TIMEOUT,index=%04X,sub=%u\n",(unsigned)index,(unsigned)sub);
+    return fail("SDO_TIMEOUT");
+}
+static bool eq(uint16_t index,uint8_t sub,uint8_t width,uint32_t expected){
+    uint32_t v=0;if(!read_obj(index,sub,width,&v))return false;
+    if(v!=expected){printf("DCAN02_MISMATCH,%04X,%u,expected=%08" PRIX32 ",actual=%08" PRIX32 "\n",(unsigned)index,(unsigned)sub,expected,v);return fail("READBACK");}
+    return true;
+}
+static bool feedback(uint32_t *pos){
+    uint32_t vel=0;
+    if(!read_obj(0x606C,0,2,&vel)||!read_obj(0x6064,0,4,pos))return false;
+    if(vel!=0U&&vel!=1U&&vel!=65535U)return fail("VELOCITY");
+    return near_pos(*pos);
+}
+static bool snapshot(unsigned stage,uint32_t alarm){
+    uint32_t sw=0,pos=0,v=0,sync=0,cur=0;
+    if(stage>=6U||!eq(0x6040,0,2,0U)||!read_obj(0x6041,0,2,&sw)||!sw_ok(sw)||
+       !eq(0x260E,0,2,alarm)||!eq(0x6060,0,1,7U)||
+       !eq(0x6081,0,4,0U)||!eq(0x60FF,0,4,0U)||!eq(0x607A,0,4,cache)||
+       !read_obj(0x6079,0,2,&v)||v*10U<324U*327U||v*10U>396U*327U||
+       !read_obj(0x6078,0,2,&cur)||cur>100U||
+       !feedback(&pos)||!read_obj(0x261C,0,2,&sync))return fail("SNAPSHOT");
+    sync_samples[stage]=sync;
+    printf("DCAN02_SNAPSHOT,%u,state=%02X,cw=0000,sw=%04" PRIX32 ",alarm=%04" PRIX32 ",requested=7,cache=%08" PRIX32 ",pos=%08" PRIX32 ",sync=%" PRIu32 ",voltage_raw=%" PRIu32 ",current_raw=%" PRIu32 "\n",
+        stage,(unsigned)state,sw,alarm,cache,pos,sync,v,cur);
+    return sync<=1U||fail("UNKNOWN_SYNC_VALUE");
+}
+static bool transition(uint8_t expected,int64_t deadline){
+    next_state=expected;changing=true;
+    while(changing&&now()<deadline){
+        if(!drain()||!fresh()||!service())return false;
+        int64_t wake=deadline;if(hb_due&&hb_due<wake)wake=hb_due;
+        if(changing&&now()<wake)(void)d2d_wait(wake);
+    }
+    return (!changing&&state==expected&&drain()&&fresh())||fail("STATE_TRANSITION");
+}
+static bool nmt(CanopenNmtCommand command,uint8_t expected){
+    CanFrame f={0};int64_t done=0;
+    if(!reserve()||!canopen_nmt_build(command,NODE,&f))return fail("NMT_PRE");
+    /* Set allowed receive transition before transmission. Never broadcast. */
+    if(!send_frame(&f,now()+8000LL,&done))return false;
+    return transition(expected,now()+400000LL);
+}
+static bool run_batch(void){
+    int64_t end=now()+800000LL;
+    while(hb_count<3U&&now()<end){
+        if(!drain())return false;
+        if(hb_count<3U)(void)d2d_wait(end);
+    }
+    if(hb_count<3U||!fresh())return fail("ENTRY_HEARTBEAT");
+    uint32_t current_limit=0;
+    if(!eq(0x2615,0,2,NODE)||!eq(0x1017,0,2,100U)||!eq(0x1016,1,4,0x007F07D0U)||
+       !eq(0x1005,0,4,0x80U)||!eq(0x1403,1,4,0x501U)||!eq(0x1403,2,1,1U)||
+       !eq(0x1603,0,1,1U)||!eq(0x1603,1,4,0x607A0020U)||
+       !eq(0x1803,1,4,0x481U)||!eq(0x1803,2,1,255U)||
+       !eq(0x1A03,0,1,2U)||!eq(0x1A03,1,4,0x60640020U)||!eq(0x1A03,2,4,0x60410010U)||
+       !eq(0x1800,1,4,0x181U)||!eq(0x1A00,0,1,2U)||!eq(0x1A00,1,4,0x60640020U)||!eq(0x1A00,2,4,0x60410010U)||
+       !eq(0x1802,1,4,0x381U)||!eq(0x1A02,0,1,2U)||!eq(0x1A02,1,4,0x60640020U)||!eq(0x1A02,2,4,0x606C0020U)||
+       !read_obj(0x261D,0,2,&current_limit)||current_limit<10U||current_limit>3509U||
+       !read_obj(0x607A,0,4,&cache)||!cache)return fail("ENTRY_PROFILE");
+    printf("DCAN02_ENTRY,current_limit_raw=%" PRIu32 ",cache=%08" PRIX32 "\n",current_limit,cache);
+    position_valid=true;pos_min=pos_max=s32(cache);
+    if(!snapshot(0,0x20U)||sync_samples[0]!=0U)return fail("ENTRY_SYNC");
+    uint32_t pos=0;
+    for(unsigned i=0;i<5U;i++){
+        if(i&&!wait_to(now()+50000LL))return false;
+        if(!feedback(&pos))return false;
+    }
+    if(!feedback(&pos)||pos!=cache)return fail("CACHE_NOT_FRESH_EQUAL");
+    /* Independent torque inhibition must persist with CAN alive.
+     * Heartbeat restoration may reactivate retained drive demand. */
+    hb_due=now();
+    if(!transition(0x7FU,now()+1500000LL)||!snapshot(1,0U)||sync_samples[1]!=0U)return fail("RECOVERY");
+    if(!nmt(CANOPEN_NMT_START,5U)||!snapshot(2,0U)||sync_samples[2]!=0U)return fail("START_SYNC");
+    CanFrame f={0};int32_t target=0;memcpy(&target,&cache,4);
+    if(!reserve()||!feedback(&pos)||pos!=cache||!avatar_m_build_rpdo4(NODE,target,&f)||
+       !reserve())return fail("RPDO_PRE");
+    /* Recheck exact equality after reserving the heartbeat slot. */
+    if(!feedback(&pos)||pos!=cache)return fail("RPDO_FRESH");
+    pdo_pending=true;
+    if(!send_frame(&f,now()+8000LL,&rpdo_done))return false;
+    ++rpdo_sent;
+    int64_t reply_end=rpdo_done+8000LL;
+    while(!pdo_seen&&now()<reply_end){
+        if(!drain())return false;
+        if(!pdo_seen)(void)d2d_wait(reply_end);
+    }
+    if(!pdo_seen||now()>=reply_end||!drain())return fail("TPDO4_MISSING");
+    pdo_pending=false;
+    /* Intentional diagnostic delay: not the production 2ms cycle. */
+    if(!snapshot(3,0U)||sync_samples[3]!=0U)return fail("PRE_SYNC_BASELINE_CHANGED");
+    if(!reserve()||!feedback(&pos)||pos!=cache)return fail("SYNC_PRE");
+    avatar_m_build_sync(&f);
+    int64_t done=0;
+    if(!send_frame(&f,now()+8000LL,&done))return false;
+    ++sync_sent;
+    if(!snapshot(4,0U)||!nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU))return false;
+    /* Record post-PREOP value separately, then withhold all application TX. */
+    uint32_t preop_sync=0;
+    if(!read_obj(0x261C,0,2,&preop_sync)||preop_sync>1U)return fail("POST_PREOP_SYNC");
+    printf("DCAN02_PREOP_SYNC,%" PRIu32 "\n",preop_sync);
+    hb_due=0;
+    if(!transition(4U,now()+3500000LL)||!snapshot(5,0x20U))return false;
+    return clean();
+}
+void app_main(void){
+    printf("DCAN02 J1/node1: first-SYNC register characterization only. No enable, changed target or SDO writes.\n");
+    printf("Confirm ONLY with independently verified continuous hardware torque inhibition while CAN logic stays powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter G then Enter; otherwise cancel.\n");
+    if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
+    fflush(stdout);
+    unsigned n=0;int first=0;
+    for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
+    if(n!=1U||first!='G'){printf("DCAN02_END,CANCELLED\n");return;}
+    if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
+    session_end=now()+18000000LL;
+    bool ok=run_batch();
+    hb_due=0;
+    D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
+    if(!info||!quiet||bus.tec||bus.rec||bus.errors||bus.drops||bus.state!=0||!d2d_transport_ok())ok=fail("TERMINAL_TRANSPORT");
+    d2d_print_errors();
+    printf("DCAN02_END,%s,hb_sent=%u,hb_gap_us=%" PRId64 ",rpdo=%u,sync=%u,span=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        ok?"COMPLETE_REGISTER_ONLY":"STOPPED",hb_sent,hb_gap,rpdo_sent,sync_sent,pos_max-pos_min,
+        (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+    printf("P04_ACTUAL_MODE,BLOCKED; C07_HEALTHY_DISABLE_TRANSITION,NOT_RUN; P05_OBSERVATION,%s\n",ok?"COMPLETE":"INCOMPLETE");
+    printf("No further CAN commands or automatic recovery. Maintain independent hardware inhibition; verify terminal condition independently. No physical motion qualification.\n");
+}
