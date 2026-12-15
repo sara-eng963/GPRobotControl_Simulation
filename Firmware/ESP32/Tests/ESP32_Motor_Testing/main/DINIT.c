@@ -24,7 +24,8 @@ static const Item items[]={
  {0x2618,0,"config","stationary_max_output"},{0x2619,0,"config","poweron_mode_selection"},
  {0x2609,0,"config","DIR_polarity"},{0x260A,0,"config","gear_numerator"},
  {0x260B,0,"config","gear_denominator"},{0x2600,0,"config","modbus_enable"},
- {0x261F,0,"config","position_limit_min"},{0x2620,0,"config","position_limit_max"},
+ {0x261F,0,"config","position_limit_min"},
+ /* 2620:00 timed out on J3; omit on both nodes for comparable core audit. */
  {0x6098,0,"config","homing_method"},
  {0x1005,0,"communication","SYNC_ID"},{0x1016,0,"communication","consumer_count"},
  {0x1016,1,"communication","consumer"},{0x1017,0,"communication","producer"},
@@ -163,6 +164,7 @@ void app_main(void){
  while(!hb&&now()<end&&ok){ok=drain();if(ok&&!hb&&now()<end)(void)d2d_wait(end);}
  ok=ok&&fresh();
  if(ok)printf("DINIT_NMT,joint=%u,state=%02X\n",(unsigned)TEST_JOINT,(unsigned)nmt);
+ if(ok)puts("DINIT_SKIPPED,index=2620,sub=0,name=position_limit_max,reason=J3_PRIOR_TIMEOUT");
  for(unsigned k=0;ok&&k<sizeof(items)/sizeof(items[0]);++k){
   uint32_t val;unsigned w;bool present;
   ok=upload(items[k],&val,&w,&present);
