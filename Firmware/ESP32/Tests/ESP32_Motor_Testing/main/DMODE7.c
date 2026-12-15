@@ -33,6 +33,13 @@
 /* Single-variable diagnostic candidate: 6081 is documented for mode1,
  * not confirmed as a mode7 speed limiter. Keep trajectory/guards unchanged. */
 #define PROFILE_RPM 100U
+#ifdef DMODE7I_IMAGE
+#define ISOLATED_ONLY 1U
+#define RUN_CYCLES 8U
+#else
+#define ISOLATED_ONLY 0U
+#define RUN_CYCLES TOTAL_CYCLES
+#endif
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static bool hb_enabled, consumer_required, armed, cleanup;
@@ -324,8 +331,9 @@ static bool entry(void){
 static bool arm_confirm(void){
     arm_window=true;
     printf("MODE7_PREPARED,reference=%" PRId32 ",amplitude=%" PRId32 ",period_us=2000,cycles=%u\n",
-        reference,AMPLITUDE,TOTAL_CYCLES);
-    printf("Only arm with verified cold entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
+        reference,ISOLATED_ONLY?0:AMPLITUDE,RUN_CYCLES);
+    if(ISOLATED_ONLY)printf("REGISTER DIAGNOSTIC ONLY: maintain continuous independently verified physical torque isolation, including during logical enable and all SYNC. Never release inhibition. Verified cold entry, sole controller, independent cutoff. Separate r within 30 s authorizes isolated observation only; 0 cancels.\n");
+    else printf("Only arm with verified cold entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
     fflush(stdout);
     int64_t end=clock_us()+30000000LL;unsigned count=0;int first=0;
     while(clock_us()<end){
@@ -411,9 +419,20 @@ static int32_t trajectory(unsigned k){
     int64_t d=leg==0?step:leg==1?AMPLITUDE-step:leg==2?-step:-AMPLITUDE+step;
     return reference+(int32_t)d;
 }
+static bool isolated_snapshot(const char *tag){
+    uint32_t cw=0,sw=0,cache=0,pos=0,sync=0,pwm=0,vel=0,cur=0,alarm=0;
+    if(!rd(0x6040,0,2,&cw)||!rd(0x6041,0,2,&sw)||!rd(0x607A,0,4,&cache)||
+       !rd(0x6064,0,4,&pos)||!rd(0x261C,0,2,&sync)||!rd(0x2613,0,2,&pwm)||
+       !rd(0x606C,0,2,&vel)||!rd(0x6078,0,2,&cur)||!rd(0x260E,0,2,&alarm))return false;
+    printf("MODE7I_SNAPSHOT,%s,cw=%04" PRIX32 ",sw=%04" PRIX32 ",cache=%" PRId32 ",actual=%" PRId32 ",sync=%" PRIu32 ",pwm_signed=%" PRId32 ",velocity_raw=%" PRId32 ",current_raw=%" PRIu32 ",alarm=%04" PRIX32 "\n",
+       tag,cw,sw,signed_pos(cache),signed_pos(pos),sync,speed_signed(pwm),speed_signed(vel),cur,alarm);
+    return (!alarm&&cur<=CURRENT_CANDIDATE&&enabled(sw)&&(cw==15U||cw==47U)&&
+       cache==(uint32_t)reference&&sync==(sync_count?1U:0U)&&
+       dist(signed_pos(pos),reference)<=TOLERANCE&&idle(vel))||fail("ISOLATED_SNAPSHOT");
+}
 static bool stream(void){
     int64_t release=clock_us()+CYCLE_US;
-    for(unsigned k=0;k<TOTAL_CYCLES;++k,release+=CYCLE_US){
+    for(unsigned k=0;k<RUN_CYCLES;++k,release+=CYCLE_US){
         while(clock_us()<release){
             if(!serial_stop()||!drain()||!fresh())return false;
             if(clock_us()<release)(void)d2d_wait(release);
@@ -429,7 +448,7 @@ static bool stream(void){
             if(gap>150000LL)return fail("STREAM_HB_GAP");
             hb_last_tx=done;hb_due=done+100000LL;++hb_tx;
         }
-        int32_t target=trajectory(k);
+        int32_t target=ISOLATED_ONLY?reference:trajectory(k);
         if(!stage(target,end))return false;
         if(k<HOLD_CYCLES){
             hold_trace[k].target=target;
@@ -448,6 +467,7 @@ static bool stream(void){
         if(dt>=CYCLE_US)return fail("CYCLE_DEADLINE");
         ++cycles;
     }
+    if(ISOLATED_ONLY)return cycles==RUN_CYCLES&&rpdo_count==RUN_CYCLES&&sync_count==RUN_CYCLES&&!demand_pending;
     if(hold_errors||max_pos<reference+AMPLITUDE-TRACK_LIMIT||
        min_pos>reference-AMPLITUDE+TRACK_LIMIT)return fail("TRAJECTORY_EVIDENCE");
     return true;
@@ -467,13 +487,16 @@ static bool normal_disable(void){
 }
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DMODE7_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
+    printf("%s_READY,joint=%u,node=%u\n",ISOLATED_ONLY?"DMODE7I":"DMODE7",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
+    if(ISOLATED_ONLY)printf("DMODE7I: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, eight neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n");
+    else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
-    bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&stream()&&normal_disable();
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&
+        (!ISOLATED_ONLY||isolated_snapshot("BEFORE_SYNC"))&&stream()&&
+        (!ISOLATED_ONLY||isolated_snapshot("AFTER_8_SYNC"))&&normal_disable();
     bool disable_verified=ok,stop_attempted=false,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&(armed||arm_window)){
@@ -492,7 +515,7 @@ void app_main(void){
     d2d_print_errors();d2d_print_arbitration();
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
     printf("MODE7_TIMING,cycles=%" PRIu32 ",expected=%u,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64 ",tpdo_max_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
-        cycles,TOTAL_CYCLES,max_release,max_cycle,max_reply,max_gap);
+        cycles,RUN_CYCLES,max_release,max_cycle,max_reply,max_gap);
     for(unsigned i=0;i<hold_trace_n;++i){
         if(i<16U||i+1U==hold_trace_n||i%25U==0U)
             printf("MODE7_HOLD_SAMPLE,k=%u,t_us=%" PRId64 ",target=%" PRId32 ",actual=%" PRId32 "\n",i,hold_trace[i].us,hold_trace[i].target,hold_trace[i].actual);
@@ -504,6 +527,7 @@ void app_main(void){
         ok?"COMPLETE_REVIEW_REQUIRED":"STOPPED",cycles,rpdo_count,sync_count,tx,hb_tx,
         (unsigned)disable_verified,(unsigned)stop_attempted,(unsigned)fault_cw0_readback,(unsigned)demand_pending,
         bus.tec,bus.rec,bus.errors,bus.drops,(unsigned)quiet,why);
-    printf("Independently establish safe condition. Record physical direction, motion and stop. No automatic restart; no production qualification.\n");
+    if(ISOLATED_ONLY)printf("DMODE7I_RESULT,%s; register-only, maintain independent torque isolation; no motion permission, no pending-clearance proof, no automatic restart.\n",ok?"COMPLETE_ISOLATED":"STOPPED");
+    else printf("Independently establish safe condition. Record physical direction, motion and stop. No automatic restart; no production qualification.\n");
     fflush(stdout);
 }
