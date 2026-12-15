@@ -33,6 +33,7 @@
  * settling. Nonzero segments and all acceptance limits are unchanged. */
 #define ZERO_SETTLE_US ((TEST_JOINT==3U)?4000000LL:2000000LL)
 #define STATIONARY_SETTLE_US ((TEST_JOINT==3U)?2400000LL:1200000LL)
+#define J3_PRE_DISABLE_DWELL_US 600000LL
 #define CURRENT_CANDIDATE 3503U
 #define BIDIRECTIONAL_ROUNDS 3U
 #define EXPECTED_MOVES (2U*BIDIRECTIONAL_ROUNDS+3U)
@@ -557,10 +558,44 @@ static bool extended_campaign(void){
     return segment(30)&&segment(50)&&segment(30)&&segment(0)&&
         ((moves==EXPECTED_MOVES&&zero_stops==EXPECTED_ZERO_STOPS)||fail("SEGMENT_COUNT"));
 }
+/* J3: confirm the last zero command has reached a continuously idle
+ * state before releasing torque. Keep the original pre-disable anchor
+ * for the subsequent disabled check; never extend the travel envelope. */
+static bool j3_pre_disable_dwell(int32_t anchor){
+    const int64_t end=clock_us()+STATIONARY_SETTLE_US;
+    int64_t steady=0;
+    unsigned n=0;
+    while(clock_us()<end){
+        Sample s={0};
+        if(!serial_stop()||!sample(&s)||!electrical()||
+           !eq(0x6040,0,2,15U)||!eq(0x6060,0,1,3U)||
+           !eq(0x261C,0,2,0U)||!eq(0x60FF,0,4,0U))return false;
+        const int32_t v=speed_signed(s.vel);
+        const int64_t displacement=dist(s.pos,anchor);
+        if(!enabled(s.sw)||!idle(s.vel)||displacement>TOLERANCE||
+           dist(s.pos,reference)>TRAVEL_COUNTS){
+            printf("MODE3_PRE_DISABLE_DETAIL,sw=%04" PRIX32 ",velocity_raw=%" PRId32 ",anchor=%" PRId32 ",actual=%" PRId32 ",delta=%" PRId64 "\n",
+                s.sw,v,anchor,s.pos,displacement);
+            return fail("PRE_DISABLE_STATIONARY");
+        }
+        const int64_t t=clock_us();
+        if(t>=end)return fail("PRE_DISABLE_TIMEOUT");
+        if(!steady)steady=t;
+        ++n;
+        if(n>=3U&&t-steady>=J3_PRE_DISABLE_DWELL_US){
+            printf("MODE3_PRE_DISABLE_DWELL,PASS,samples=%u,dwell_us=%" PRId64 ",delta=%" PRId64 "\n",
+                n,t-steady,displacement);
+            return true;
+        }
+        if(!pause_until(clock_us()+20000LL))return false;
+    }
+    return fail("PRE_DISABLE_TIMEOUT");
+}
 static bool normal_disable(void){
     Sample s={0};
     if(!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
        !eq(0x60FF,0,4,0U)||dist(s.pos,reference)>TRAVEL_COUNTS||
+       (TEST_JOINT==3U&&!j3_pre_disable_dwell(s.pos))||
        !wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||
        !eq(0x2613,0,2,0U)||!stationary(s.pos,false))
         return fail("FINAL_DISABLE");
