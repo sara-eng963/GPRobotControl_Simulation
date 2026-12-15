@@ -38,6 +38,9 @@ static bool protection_attempted=false,protection_acked=false;
 static uint32_t protection_before=UINT32_MAX,protection_after=UINT32_MAX;
 #define J1_APPROVED_CANDIDATE 3503U
 static unsigned audit_reads=0;
+/* Read-only a accepts the known cold producer period during discovery.
+ * After reading 1017, tighten to the corresponding supported window. */
+static int64_t audit_hb_limit=1500000LL;
 static bool audit_session=false,audit_state_locked=false;
 static unsigned audit_hb_consecutive=0,audit_hb_changes=0;
 static unsigned audit_pdo_count[3]={0};
@@ -56,7 +59,11 @@ static bool clean(void){
     return (now()<session_end&&d2d_transport_ok()&&d2d_no_error_events()&&d2d_info(&v)&&
         !v.tec&&!v.rec&&!v.errors&&!v.drops&&v.state==0)||fail("BUS_OR_SESSION");
 }
-static bool fresh(void){return (hb_last&&now()-hb_last<=(batch_session?batch_hb_limit:300000LL))||fail("HB_STALE");}
+static bool fresh(void){
+    const int64_t limit=batch_session?batch_hb_limit:
+        ((read_only_session&&audit_session)?audit_hb_limit:300000LL);
+    return (hb_last&&now()-hb_last<=limit)||fail("HB_STALE");
+}
 static uint32_t le32(const uint8_t *v){return (uint32_t)v[0]|((uint32_t)v[1]<<8)|((uint32_t)v[2]<<16)|((uint32_t)v[3]<<24);}
 static int64_t s32(uint32_t v){return v&0x80000000U?(int64_t)v-4294967296LL:(int64_t)v;}
 static bool sw_ok(uint32_t sw){return sw==0x0414U||sw==0x0434U;}
@@ -382,6 +389,13 @@ static bool audit_passive_entry(void){
 }
 static bool manual_audit(void){
     if(!audit_passive_entry())return false;
+    uint32_t period=0U;
+    if(!read_obj(0x1017,0,2,&period))return false;
+    ++audit_reads;
+    printf("DCAN02_AUDIT,1017,0,2,heartbeat_period_ms,hex=%08" PRIX32 ",raw=%" PRIu32 "\n",period,period);
+    if(period!=100U&&period!=1000U)return fail("AUDIT_UNQUALIFIED_HB_PERIOD");
+    audit_hb_limit=period==100U?300000LL:1500000LL;
+    if(!fresh())return false;
     static const struct {uint16_t idx;uint8_t width;const char *name;} checks[]={
         {0x6040,2,"controlword"},
         {0x6041,2,"statusword"},
@@ -1080,7 +1094,7 @@ static bool b_run(void){
 
 void app_main(void){
     printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download. D: single alarm-state disable download. G: first-SYNC, no SDO downloads. B: separate logical enable and one-count cache-marker qualification.\n");
-    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (16 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start or verified disabled PRE-OP resume batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. T = terminal-only disable after interrupted first SYNC, exact alarm/marker context, no recovery. F = targeted remaining register checks (two one-count markers, restore, isolated final disable; no 6061). Same independent hardware inhibition required. R = R01-A/B positive control and one pending-marker disable observation, one disabled-state SYNC probe, no re-enable or recovery. Independent physical torque inhibition with CAN logic powered is mandatory throughout R; no physical motion. Enter a, r, C, D, G, B, T, F or R then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic. a = passive state observation + read-only terminal audit (17 uploads including 1017). C = set 261D 7003 to 3503, verify only; operator-approved candidate. D = alarm-state CW002F to CW0000, readback only. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. B = cold-start or verified disabled PRE-OP resume batch: explicitly authorizes logical enable and changed cache while independently physically torque-inhibited; NO physical motion. T = terminal-only disable after interrupted first SYNC, exact alarm/marker context, no recovery. F = targeted remaining register checks (two one-count markers, restore, isolated final disable; no 6061). Same independent hardware inhibition required. R = R01-A/B positive control and one pending-marker disable observation, one disabled-state SYNC probe, no re-enable or recovery. Independent physical torque inhibition with CAN logic powered is mandatory throughout R; no physical motion. Enter a, r, C, D, G, B, T, F or R then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
@@ -1135,7 +1149,7 @@ void app_main(void){
     }
     if(first=='a'){
         print_audit_rx();
-        printf("DCAN02_AUDIT_END,%s,reads=%u,expected=16,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+        printf("DCAN02_AUDIT_END,%s,reads=%u,expected=17,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
             ok?"COMPLETE_READ_ONLY":"STOPPED",audit_reads,hb_sent,rpdo_sent,sync_sent,
             (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
         printf("No heartbeat restoration, downloads, NMT, RPDO or SYNC. Readback is not proof of physical torque or active mode.\n");return;
