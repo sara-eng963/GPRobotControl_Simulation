@@ -41,10 +41,13 @@ static inline bool drive_init_profile_ok(const DriveInitProfile *p,
         p->voltage*10U>=324U*327U&&p->voltage*10U<=396U*327U&&
         s->current<=100U;
 }
-static inline DriveInitClass drive_init_classify(uint8_t nmt,
+/* Register/electrical classification, with no stationary claim.
+ * Full Mode7 separately qualifies its existing bounded stationary window
+ * before any write; all other callers use drive_init_classify(). */
+static inline DriveInitClass drive_init_classify_registers(uint8_t nmt,
     const DriveInitSnapshot *s,const DriveInitProfile *p,uint8_t expected_node)
 {
-    if(!drive_init_profile_ok(p,s,expected_node)||!drive_init_idle(s))
+    if(!drive_init_profile_ok(p,s,expected_node))
         return DRIVE_INIT_BLOCKED;
     if(drive_init_disabled(nmt,s))return DRIVE_INIT_DISABLED;
     /* Previously observed cold-start signature from DMODE1/3/7.
@@ -55,6 +58,12 @@ static inline DriveInitClass drive_init_classify(uint8_t nmt,
        p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U)
         return DRIVE_INIT_COLD_NEEDS_DISABLE;
     return DRIVE_INIT_BLOCKED;
+}
+static inline DriveInitClass drive_init_classify(uint8_t nmt,
+    const DriveInitSnapshot *s,const DriveInitProfile *p,uint8_t expected_node)
+{
+    if(!drive_init_idle(s))return DRIVE_INIT_BLOCKED;
+    return drive_init_classify_registers(nmt,s,p,expected_node);
 }
 static inline const char *drive_init_class_name(DriveInitClass c)
 {
