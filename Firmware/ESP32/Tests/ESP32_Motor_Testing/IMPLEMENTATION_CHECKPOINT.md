@@ -174,6 +174,12 @@ Closure order:
    or reassign unmet CAN-02 criteria.
 No motion or state-changing hardware procedure authorized by this update.
 
+## CAN-02 J1 actual-mode probe (15 Dec 2026)
+
+15 Dec 2026, J1 M8010BE17B100L/node 1, standalone D03 mode selector; operator serial transcript (exact firmware HEAD and measured supply not printed). Observed 701#05, 6041:00 u16=0414, 260E:00 u16=0000, then exact 601#4061600000000000 TX completed (callback success and frame match); 6061:00 TIMEOUT, no SDO response or explicit abort. 3/3 TX, 2 valid uploads, 1 timeout, 36 TPDO frames observed, TEC/REC/bus errors/RX drops/callback drops=0; no writes or motion command. D03 ACQUISITION FAIL/STOPPED is preserved; actual-mode verification remains BLOCKED. This reproduces J2 object-level silence in another actuator family, not proof of universal unsupported OD or active mode. No independent physical calibration or enable/stop qualification. Prior requested mode1 snapshot is historical, not contemporaneous with this probe.
+
+Both observed AVATAR families exhibit silence for 6061. Do not replace required mode evidence with an ACK or bypass on timeout. Next resolve vendor-specific commissioning contract using existing J2 evidence and manufacturer clarification; no further identical J1/J2 reads. CAN-03 remains paused.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

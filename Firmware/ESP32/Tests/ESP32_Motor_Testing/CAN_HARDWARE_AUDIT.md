@@ -1060,3 +1060,6 @@ J2_node2_20261214T162705Z full log excerpt confirms active test 361/361 TX, RX d
 git pull --ff-only
 python tools/run_regression.py --batch 2 --joint 2 --node 2 --port COM3 --build-dir D:\gp-dreg --resume-from .\regression-results\J2_node2_20261214T163518Z
 ```
+
+### J1 actual-mode probe — 15 Dec 2026
+15 Dec 2026, J1 M8010BE17B100L/node 1, standalone D03 mode selector; operator serial transcript (exact firmware HEAD and measured supply not printed). Observed 701#05, 6041:00 u16=0414, 260E:00 u16=0000, then exact 601#4061600000000000 TX completed (callback success and frame match); 6061:00 TIMEOUT, no SDO response or explicit abort. 3/3 TX, 2 valid uploads, 1 timeout, 36 TPDO frames observed, TEC/REC/bus errors/RX drops/callback drops=0; no writes or motion command. D03 ACQUISITION FAIL/STOPPED is preserved; actual-mode verification remains BLOCKED. This reproduces J2 object-level silence in another actuator family, not proof of universal unsupported OD or active mode. No independent physical calibration or enable/stop qualification. Prior requested mode1 snapshot is historical, not contemporaneous with this probe.

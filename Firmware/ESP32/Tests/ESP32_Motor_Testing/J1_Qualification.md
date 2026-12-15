@@ -18,7 +18,7 @@
 | Profile recognition | Historical `nameplate_matches_profile=false` | Corrected profile accepts confirmed variant and legacy family aliases; historical verdict unchanged |
 | Device identity | 1018:01 `0x331`; :02 `0x1`; :03 `0x100`; :04 `0x237` | Same reported serial as J2; not unique physical identity |
 | Cold NMT / control / status / alarm | `05` / `0002` / `0414` / `0000` | Register observation, not torque verification |
-| Requested mode | 6060 = 1 | Actual mode 6061 not reached |
+| Requested mode | Historical 6060 = 1 | 15 Dec standalone 6061 probe timed out in observed NMT05; actual mode unverified |
 | Producer 1017 / consumer 1016:01 | 1000 ms / `0x007F03E8` (127, 1000 ms) | J2 consumer is 2000 ms; do not assume common defaults |
 | SYNC / synchronization control | 1005 = `0x80`; 261C = 0 | Read-only, no functional SYNC test |
 | Target / profile / acceleration | 607A=0; 60FF=0; 6081=1500; 6083=20000 | Raw values, not approved motion limits or physically verified units |
@@ -49,16 +49,21 @@ TPDO4 inhibit and event timers (`1803:03`, `1803:05`) both read zero. Production
 | PROD-identity/startup/feedback/heartbeat | All four original FAIL: `NUL byte in case evidence`. DPROD.log has a NUL at byte offset 13 (before `HOST_INPUT,r`); all 17 SDO records, `PROD_HEARTBEAT`, clean 17/17 TX terminal diagnostics and `PROD_END,COMPLETE` are present. | Evidence handling issue. Preserve original FAIL; revalidate original raw records under corrected, tested parser rather than blind repeat. 1017 and RPDO4 type genuinely differ from commissioned expectations; this is not a motor transport failure. |
 | D03-s | `2620:00` TIMEOUT, 29 valid uploads, 30/30 TX, no errors/drops, no explicit SDO abort. | Original acquisition FAIL. J2 also exhibited this object timeout; do not automatically grant J2's quarantine/exception to J1. Determine whether optional or required; verify per-unit behavior and bounded recovery. |
 | D03-cold/r/a | Acquisition succeeded; REVIEW for mapping discrepancy. | Cold type FF vs required type 01; map/COB-IDs verified. Assess cold defaults separately from commissioned targets. |
-| D03-mode / D03-limit / D04 | BLOCKED (not reached after D03-s). | Obtain 6061 behavior, dedicated 2620 observation/recovery as applicable, full measured heartbeat/feedback diagnostic. Do not infer actual mode or loss/return from read-only captures. |
+| D03-mode | Original BLOCKED; 15 Dec standalone acquisition FAIL/TIMEOUT | Valid TX and healthy baseline; object-level no-response observed. Actual-mode proof remains blocked. | 
+| D03-limit / D04 | BLOCKED (not reached after D03-s). | Dedicated 2620 observation/recovery as applicable, full measured heartbeat/feedback diagnostic. |
 | D06-c / 2A-UI | Raw stationary reference REVIEW; external UI/nameplate record BLOCKED. | Calibration and measured limits deferred; no physical position release. |
 
 Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do not reinterpret the four production failures as four independent CAN failures. Neither a NUL-free subset nor an observed vendor deviation grants an automatic PASS.
+
+### 15 Dec follow-up: actual-mode read
+
+15 Dec 2026, J1 M8010BE17B100L/node 1, standalone D03 mode selector; operator serial transcript (exact firmware HEAD and measured supply not printed). Observed 701#05, 6041:00 u16=0414, 260E:00 u16=0000, then exact 601#4061600000000000 TX completed (callback success and frame match); 6061:00 TIMEOUT, no SDO response or explicit abort. 3/3 TX, 2 valid uploads, 1 timeout, 36 TPDO frames observed, TEC/REC/bus errors/RX drops/callback drops=0; no writes or motion command. D03 ACQUISITION FAIL/STOPPED is preserved; actual-mode verification remains BLOCKED. This reproduces J2 object-level silence in another actuator family, not proof of universal unsupported OD or active mode. No independent physical calibration or enable/stop qualification. Prior requested mode1 snapshot is historical, not contemporaneous with this probe.
 
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.
 2. Confirm measured supply and independent physical limits before state changes. Exact variant and catalogue ratio/rating are now recorded; per-unit identity, calibration and permitted state-changing profile remain independent of J2.
-3. Finish only missing Batch 1 checks with an independently inhibited bench: 6061, 2620/no-response and recovery criteria, D04 freshness/controlled observations, external nameplate/config record. Establish per-J1 evidence before granting any vendor-specific exception.
+3. Finish only missing Batch 1 checks with an independently inhibited bench: 2620/no-response and recovery criteria, D04 freshness/controlled observations, external nameplate/config record. 6061 silence is now characterized; resolve actual-mode verification rather than repeating identical probes. Establish per-J1 evidence before granting any vendor-specific exception.
 4. Implement/review J1's inhibited commissioning entry and sequence before running Batch 2; verify 100 ms producer, type 1 RPDO4 and approved consumer configuration, profile speed/acceleration, NMT, mode and watchdog response, readbacks, persistence and safe terminal state. Do not force a J2 sequence onto J1. Then qualify Batch 3 selected-node read-only timing/stress without repeating accepted J2-only evidence as J1 evidence.
 5. Batch 4 remains deferred until transport disposition, calibrated fixture, per-unit profile and independent stop/restart measurements are approved. Position, reversal, continuous/live velocity and moving 500 Hz PDO/SYNC are not tested on J1. No autonomous movement or restart.
 
