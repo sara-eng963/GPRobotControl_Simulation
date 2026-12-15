@@ -67,6 +67,10 @@ Original Batch 1 counts: **15 PASS, 5 FAIL, 4 REVIEW, 4 BLOCKED** (28 rows). Do 
 
 15 Dec 2026 J1/node1 standalone D04I operator transcript: initial HB05 (3 consecutive, 70 TPDOs), baseline mode1/CW0002/SW0414/alarm0/1017=1000/typeFF; addressed NMT PRE-OP 000#8001 confirmed, five HB7F and zero TPDO. 6061:00 and 2620:00 each TIMEOUT_250MS without explicit abort; distinct 6041 readback succeeded after each, four consecutive HB7F and no TPDO per subsequent observation; final seven-field baseline unchanged. 26/26 TX, TEC/REC/bus errors/RX drops/callback drops=0, characterization complete, left PRE-OP. No SDO writes, NMT Start, SYNC or motion. This is successful state/exception characterization, not actual-mode or travel-limit proof. Exact firmware HEAD and independent physical inhibition evidence not included in transcript. Retain historic batch verdicts.
 
+### 15 Dec follow-up: mode-7 compatibility
+
+15 Dec 2026 J1/node1 standalone D04J: HB7F and zero TPDOs before/after; precondition 6060=1, CW0002/SW0414/alarm0, 1017=1000ms, RPDO4 type FF. One 6060:00 u8=7 write (601#2F60600007000000) acknowledged (581#6060600000000000), subsequent matching mode7 readbacks before and after 6061 probe. 6061 TIMEOUT_250MS without explicit abort. Other baseline fields unchanged; 23/23 TX, TEC/REC/bus errors/RX drops/callback drops=0. D04J REQUESTED_MODE_READBACK PASS; ACTUAL_MODE_READBACK UNVERIFIED. Left PRE-OP, requested mode7; no NMT Start, enable, target, SYNC, save or automatic restore. Operator transcript; firmware HEAD and independent physical inhibition evidence not included. No actual-mode or motion authorization inferred.
+
 ## 4. Next actions, in priority order
 
 1. Correct and unit-test pre-handshake UART noise handling in the runner/exporter, preserving raw bytes and strict checks during test transactions and reset transitions. Reassess the original DPROD evidence and report, with source hashes retained. Do not suppress corruption within test records.

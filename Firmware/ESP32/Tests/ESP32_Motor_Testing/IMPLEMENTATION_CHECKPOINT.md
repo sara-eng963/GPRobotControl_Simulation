@@ -192,6 +192,12 @@ No further identical discovery needed. Use existing vendor-specific J2 register 
 
 Next existing D04J mode-7 request/readback is conditional on independently verified continuous physical torque inhibition and its unchanged live PRE-OP baseline checks. No actual-mode exception or motion release.
 
+## CAN-02 J1 D04J (15 Dec 2026)
+
+15 Dec 2026 J1/node1 standalone D04J: HB7F and zero TPDOs before/after; precondition 6060=1, CW0002/SW0414/alarm0, 1017=1000ms, RPDO4 type FF. One 6060:00 u8=7 write (601#2F60600007000000) acknowledged (581#6060600000000000), subsequent matching mode7 readbacks before and after 6061 probe. 6061 TIMEOUT_250MS without explicit abort. Other baseline fields unchanged; 23/23 TX, TEC/REC/bus errors/RX drops/callback drops=0. D04J REQUESTED_MODE_READBACK PASS; ACTUAL_MODE_READBACK UNVERIFIED. Left PRE-OP, requested mode7; no NMT Start, enable, target, SYNC, save or automatic restore. Operator transcript; firmware HEAD and independent physical inhibition evidence not included. No actual-mode or motion authorization inferred.
+
+Both tested actuator families accept mode7 requests while 6061 remains silent. Do not infer active mode, replace the mode check with unconditional success, or authorize motion. CAN-03 remains paused.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
