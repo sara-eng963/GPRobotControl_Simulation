@@ -168,13 +168,21 @@ static bool nmt(CanopenNmtCommand command,uint8_t expected){
     if(!send_frame(&f,now()+8000LL,&done))return false;
     return transition(expected,now()+400000LL);
 }
-static bool run_batch(void){
+static bool entry_heartbeat(void){
     int64_t end=now()+800000LL;
     while(hb_count<3U&&now()<end){
         if(!drain())return false;
         if(hb_count<3U)(void)d2d_wait(end);
     }
-    if(hb_count<3U||!fresh())return fail("ENTRY_HEARTBEAT");
+    return (hb_count>=3U&&fresh())||fail("ENTRY_HEARTBEAT");
+}
+static bool current_limit_read(uint32_t *value){
+    if(!read_obj(0x261D,0,2,value))return false;
+    printf("DCAN02_CURRENT_LIMIT,raw=%" PRIu32 ",hex=%04" PRIX32 ",candidate_min=10,candidate_max=3509\n",*value,*value);
+    return true;
+}
+static bool run_batch(void){
+    if(!entry_heartbeat())return false;
     uint32_t current_limit=0;
     if(!eq(0x2615,0,2,NODE)||!eq(0x1017,0,2,100U)||!eq(0x1016,1,4,0x007F07D0U)||
        !eq(0x1005,0,4,0x80U)||!eq(0x1403,1,4,0x501U)||!eq(0x1403,2,1,1U)||
@@ -183,8 +191,9 @@ static bool run_batch(void){
        !eq(0x1A03,0,1,2U)||!eq(0x1A03,1,4,0x60640020U)||!eq(0x1A03,2,4,0x60410010U)||
        !eq(0x1800,1,4,0x181U)||!eq(0x1A00,0,1,2U)||!eq(0x1A00,1,4,0x60640020U)||!eq(0x1A00,2,4,0x60410010U)||
        !eq(0x1802,1,4,0x381U)||!eq(0x1A02,0,1,2U)||!eq(0x1A02,1,4,0x60640020U)||!eq(0x1A02,2,4,0x606C0020U)||
-       !read_obj(0x261D,0,2,&current_limit)||current_limit<10U||current_limit>3509U||
-       !read_obj(0x607A,0,4,&cache)||!cache)return fail("ENTRY_PROFILE");
+       !current_limit_read(&current_limit))return fail("ENTRY_PROFILE");
+    if(current_limit<10U||current_limit>3509U)return fail("CURRENT_LIMIT_OUTSIDE_CANDIDATE");
+    if(!read_obj(0x607A,0,4,&cache)||!cache)return fail("ENTRY_CACHE");
     printf("DCAN02_ENTRY,current_limit_raw=%" PRIu32 ",cache=%08" PRIX32 "\n",current_limit,cache);
     position_valid=true;pos_min=pos_max=s32(cache);
     if(!snapshot(0,0x20U)||sync_samples[0]!=0U)return fail("ENTRY_SYNC");
@@ -229,20 +238,26 @@ static bool run_batch(void){
 }
 void app_main(void){
     printf("DCAN02 J1/node1: first-SYNC register characterization only. No enable, changed target or SDO writes.\n");
-    printf("Confirm ONLY with independently verified continuous hardware torque inhibition while CAN logic stays powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter G then Enter; otherwise cancel.\n");
+    printf("r = read-only current-limit diagnostic (existing HB04, no heartbeat restoration). G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter r or G then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
     for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
-    if(n!=1U||first!='G'){printf("DCAN02_END,CANCELLED\n");return;}
+    if(n!=1U||(first!='G'&&first!='r')){printf("DCAN02_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
     session_end=now()+18000000LL;
-    bool ok=run_batch();
+    bool readonly=first=='r';
+    uint32_t limit=0;
+    bool ok=readonly?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
     hb_due=0;
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||bus.tec||bus.rec||bus.errors||bus.drops||bus.state!=0||!d2d_transport_ok()||!d2d_no_error_events())ok=fail("TERMINAL_TRANSPORT");
     d2d_print_errors();
+    if(readonly){
+        printf("DCAN02_LIMIT_END,%s,raw=%" PRIu32 ",within_candidate=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",ok?"COMPLETE_READ_ONLY":"STOPPED",limit,(unsigned)(ok&&limit>=10U&&limit<=3509U),(unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+        printf("No heartbeat restoration, writes, NMT, RPDO or SYNC. Maintain independent inhibition.\n");return;
+    }
     printf("DCAN02_END,%s,hb_sent=%u,hb_gap_us=%" PRId64 ",rpdo=%u,sync=%u,span=%" PRId64 ",tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
         ok?"COMPLETE_REGISTER_ONLY":"STOPPED",hb_sent,hb_gap,rpdo_sent,sync_sent,pos_max-pos_min,
         (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
