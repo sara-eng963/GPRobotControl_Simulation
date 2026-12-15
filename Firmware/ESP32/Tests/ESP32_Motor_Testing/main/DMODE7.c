@@ -7,7 +7,7 @@
 #include "canopen_sdo.h"
 #include "canopen_heartbeat.h"
 #include "canopen_nmt.h"
-#include "avatar_m_canopen.h"
+#include "avatar_m_pdo.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
