@@ -1,5 +1,6 @@
 /* DCAN02: J1 first-SYNC control observation, independently inhibited.
- * No SDO downloads, CW/mode changes, changed target, or automatic restart.
+ * C allows one operator-approved current-limit download only.
+ * No CW/mode changes, changed target, or automatic restart.
  * Not a physical motion or production active-mode qualification. */
 #include "d2d_timed.h"
 #include "canopen_sdo.h"
@@ -15,7 +16,10 @@
 #include <string.h>
 #define NODE TEST_NODE
 static const char *why="NONE";
-static bool read_only_session=false;
+static bool read_only_session=false, protection_only_session=false;
+static bool protection_attempted=false,protection_acked=false;
+static uint32_t protection_before=UINT32_MAX,protection_after=UINT32_MAX;
+#define J1_APPROVED_CANDIDATE 3503U
 static unsigned audit_reads=0;
 static uint8_t state=4U, next_state=4U;
 static bool changing=false, position_valid=false, pdo_pending=false,pdo_seen=false;
@@ -76,9 +80,22 @@ static bool drain(void){
     return clean();
 }
 static bool send_frame(const CanFrame *f,int64_t deadline,int64_t *done){
-    /* Diagnostic selections are upload-only even if a future caller is wrong. */
-    if(read_only_session&&(f->id!=0x600U+NODE||f->dlc!=8U||f->data[0]!=0x40U||
-       f->data[4]||f->data[5]||f->data[6]||f->data[7]))return fail("READ_ONLY_TX_GUARD");
+    /* All diagnostic/configuration traffic is upload-only except the
+     * one exact J1 protection download. No heartbeat, NMT, PDO or SYNC
+     * may leave the C path. A failed/ambiguous download is never retried. */
+    if(read_only_session||protection_only_session){
+        bool upload=f->id==0x600U+NODE&&f->dlc==8U&&f->data[0]==0x40U&&
+            !f->data[4]&&!f->data[5]&&!f->data[6]&&!f->data[7];
+        if(!upload){
+            if(read_only_session||!protection_only_session||protection_attempted||
+               state!=4U||changing||hb_due||hb_sent||rpdo_sent||sync_sent||
+               f->id!=0x601U||f->dlc!=8U||f->data[0]!=0x2BU||
+               f->data[1]!=0x1DU||f->data[2]!=0x26U||f->data[3]!=0U||
+               f->data[4]!=0xAFU||f->data[5]!=0x0DU||f->data[6]||f->data[7])
+                return fail("CONFIG_TX_GUARD");
+            protection_attempted=true;
+        }
+    }
     return (clean()&&fresh()&&d2d_send(f,deadline,done)&&clean())||fail("TX_FAILURE");
 }
 static bool service(void){
@@ -217,6 +234,61 @@ static bool manual_audit(void){
     }
     return state==4U&&hb_sent==0U&&rpdo_sent==0U&&sync_sent==0U&&drain()&&fresh();
 }
+/* Operator-approved candidate: catalogue p6 rated 3.5A, manual p15
+ * threshold/delay encoding; preserves the existing last digit 3.
+ * This is not a manufacturer-qualified protection setting or motion
+ * release. Keep independent physical inhibition throughout.
+ * No save/reset, heartbeat restoration, controlword or target changes. */
+static bool protection_write(void){
+    CanFrame tx={0};int64_t done=0;
+    if(!protection_only_session||protection_attempted||!reserve()||
+       !canopen_sdo_build_write_u16(NODE,0x261D,0,J1_APPROVED_CANDIDATE,&tx))
+        return fail("PROTECTION_WRITE_PRE");
+    int64_t end=now()+50000LL;
+    if(!send_frame(&tx,end,&done))return false;
+    while(now()<end){
+        D2dRx r;CanopenSdoResponse v={0};
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id==0x580U+NODE){
+            if(r.us<=done||!canopen_sdo_parse_response(NODE,&r.frame,&v)||
+               v.index!=0x261DU||v.subindex!=0U)
+                return fail("PROTECTION_ACK_MATCH");
+            if(v.type==CANOPEN_SDO_RESPONSE_ABORT){
+                printf("DCAN02_PROTECTION_ABORT,code=%08" PRIX32 "\n",v.abort_code);
+                return fail("PROTECTION_ABORT");
+            }
+            if(v.type!=CANOPEN_SDO_RESPONSE_WRITE_OK)return fail("PROTECTION_ACK_TYPE");
+            protection_acked=true;
+            return drain()&&fresh();
+        }
+        if(!observe(&r))return false;
+    }
+    return fail("PROTECTION_ACK_TIMEOUT");
+}
+static bool configure_protection(void){
+    if(!entry_heartbeat()||!eq(0x2615,0,2,1U)||
+       !eq(0x1017,0,2,100U)||!eq(0x1016,1,4,0x007F07D0U)||
+       !eq(0x1403,2,1,1U)||!read_obj(0x607A,0,4,&cache)||!cache)
+        return fail("PROTECTION_ENTRY");
+    position_valid=true;pos_min=pos_max=s32(cache);
+    if(!snapshot(0,0x20U)||sync_samples[0]!=0U||
+       !current_limit_read(&protection_before))return fail("PROTECTION_BASELINE");
+    if(protection_before!=7003U&&protection_before!=J1_APPROVED_CANDIDATE)
+        return fail("PROTECTION_UNEXPECTED_OLD");
+    if(protection_before==7003U){
+        if(!equal_fresh_position()||!eq(0x6040,0,2,0U)||
+           !eq(0x260E,0,2,0x20U)||!protection_write())return false;
+    }
+    if(!read_obj(0x261D,0,2,&protection_after)||
+       protection_after!=J1_APPROVED_CANDIDATE)return fail("PROTECTION_READBACK");
+    if(!snapshot(1,0x20U)||sync_samples[1]!=0U||
+       !wait_to(now()+350000LL)||
+       !eq(0x261D,0,2,J1_APPROVED_CANDIDATE)||
+       !eq(0x6040,0,2,0U)||!eq(0x260E,0,2,0x20U)||
+       !eq(0x607A,0,4,cache)||!eq(0x6060,0,1,7U)||
+       !eq(0x261C,0,2,0U))return fail("PROTECTION_RETENTION");
+    return state==4U&&!hb_due&&!hb_sent&&!rpdo_sent&&!sync_sent&&clean();
+}
 static bool run_batch(void){
     if(!entry_heartbeat())return false;
     uint32_t current_limit=0;
@@ -228,7 +300,7 @@ static bool run_batch(void){
        !eq(0x1800,1,4,0x181U)||!eq(0x1A00,0,1,2U)||!eq(0x1A00,1,4,0x60640020U)||!eq(0x1A00,2,4,0x60410010U)||
        !eq(0x1802,1,4,0x381U)||!eq(0x1A02,0,1,2U)||!eq(0x1A02,1,4,0x60640020U)||!eq(0x1A02,2,4,0x606C0020U)||
        !current_limit_read(&current_limit))return fail("ENTRY_PROFILE");
-    if(current_limit<10U||current_limit>3509U)return fail("CURRENT_LIMIT_OUTSIDE_CANDIDATE");
+    if(current_limit!=J1_APPROVED_CANDIDATE)return fail("CURRENT_LIMIT_NOT_APPROVED_CANDIDATE");
     if(!read_obj(0x607A,0,4,&cache)||!cache)return fail("ENTRY_CACHE");
     printf("DCAN02_ENTRY,current_limit_raw=%" PRIu32 ",cache=%08" PRIX32 "\n",current_limit,cache);
     position_valid=true;pos_min=pos_max=s32(cache);
@@ -273,23 +345,31 @@ static bool run_batch(void){
     return clean();
 }
 void app_main(void){
-    printf("DCAN02 J1/node1: first-SYNC register characterization only. No enable, changed target or SDO writes.\n");
-    printf("r = read-only current-limit diagnostic. a = read-only manual OD audit (12 uploads). G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r or G then Enter; otherwise cancel.\n");
+    printf("DCAN02 J1/node1: inhibited register characterization. C: single current-limit candidate download only. G: first-SYNC, no SDO downloads. No enable or changed target.\n");
+    printf("r = read-only current-limit diagnostic. a = read-only manual OD audit (12 uploads). C = set 261D 7003 to 3503, verify only; operator-approved candidate. G = guarded first-SYNC test. Maintain independent hardware torque inhibition with CAN logic powered, secured unloaded fixture, rated supply, independent cutoff, sole controller. Cutoff alone or CW0000 is insufficient. Enter a, r, C or G then Enter; otherwise cancel.\n");
     if(TEST_JOINT!=1U||NODE!=1U){printf("DCAN02_END,BLOCKED,reason=JOINT\n");return;}
     fflush(stdout);
     unsigned n=0;int first=0;
     for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){if(n)break;continue;}if(!n)first=c;if(n<2U)++n;}
-    if(n!=1U||(first!='G'&&first!='r'&&first!='a')){printf("DCAN02_END,CANCELLED\n");return;}
+    if(n!=1U||(first!='G'&&first!='r'&&first!='a'&&first!='C')){printf("DCAN02_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DCAN02_END,BLOCKED,reason=BUS_INIT\n");return;}
     session_end=now()+18000000LL;
     read_only_session=first=='r'||first=='a';
+    protection_only_session=first=='C';
     uint32_t limit=0;
-    bool ok=first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
+    bool ok=first=='C'?configure_protection():first=='a'?manual_audit():first=='r'?(entry_heartbeat()&&current_limit_read(&limit)):run_batch();
     hb_due=0;
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     if(!info||!quiet||bus.tec||bus.rec||bus.errors||bus.drops||bus.state!=0||!d2d_transport_ok()||!d2d_no_error_events())ok=fail("TERMINAL_TRANSPORT");
     d2d_print_errors();
+    if(first=='C'){
+        printf("DCAN02_PROTECTION_END,%s,old=%" PRIu32 ",readback=%" PRIu32 ",attempted=%u,acked=%u,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
+            ok?"COMPLETE_REGISTER_ONLY":"STOPPED",protection_before,protection_after,
+            (unsigned)protection_attempted,(unsigned)protection_acked,hb_sent,rpdo_sent,sync_sent,
+            (unsigned)bus.tec,(unsigned)bus.rec,(unsigned)bus.errors,(unsigned)bus.drops,(unsigned)quiet,why);
+        printf("No save, reset, heartbeat restoration, NMT, PDO or SYNC. Maintain independent inhibition. No automatic continuation or rollback.\n");return;
+    }
     if(first=='a'){
         printf("DCAN02_AUDIT_END,%s,reads=%u,expected=12,hb_sent=%u,rpdo=%u,sync=%u,tec=%u,rec=%u,errors=%u,drops=%u,quiet=%u,reason=%s\n",
             ok?"COMPLETE_READ_ONLY":"STOPPED",audit_reads,hb_sent,rpdo_sent,sync_sent,
