@@ -1,0 +1,67 @@
+#ifndef DRIVE_INIT_H
+#define DRIVE_INIT_H
+
+/* Shared, side-effect-free initialization policy for qualified AVATAR J1
+ * bench profiles. The caller owns transport, physical isolation, entry
+ * provenance and pending-demand clearance. A classification is NOT an
+ * authorization to enable, recover a fault or release isolation. */
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    uint32_t cw,sw,pwm,alarm,mode,sync,cache,velocity_target,position,velocity,current;
+} DriveInitSnapshot;
+typedef struct {
+    uint32_t node,producer,consumer,current_limit,voltage;
+} DriveInitProfile;
+typedef enum {
+    DRIVE_INIT_BLOCKED=0,
+    DRIVE_INIT_DISABLED,
+    DRIVE_INIT_COLD_NEEDS_DISABLE
+} DriveInitClass;
+
+static inline bool drive_init_disabled(uint8_t nmt,const DriveInitSnapshot *s)
+{
+    return (nmt==5U||nmt==0x7FU)&&s->cw==0U&&
+        (s->sw==0x0414U||s->sw==0x0434U)&&s->pwm==0U&&s->alarm==0U&&
+        s->velocity_target==0U&&(s->mode==1U||s->mode==3U||s->mode==7U)&&
+        s->sync<=1U;
+}
+static inline bool drive_init_idle(const DriveInitSnapshot *s)
+{
+    return s->velocity==0U||s->velocity==1U||s->velocity==0xFFFFU;
+}
+static inline bool drive_init_profile_ok(const DriveInitProfile *p,
+                                         const DriveInitSnapshot *s,
+                                         uint8_t expected_node)
+{
+    return p->node==expected_node&&(p->producer==100U||p->producer==1000U)&&
+        (p->consumer==0U||p->consumer==0x007F03E8U||p->consumer==0x007F07D0U)&&
+        (p->current_limit==7003U||p->current_limit==3503U)&&
+        p->voltage*10U>=324U*327U&&p->voltage*10U<=396U*327U&&
+        s->current<=100U;
+}
+static inline DriveInitClass drive_init_classify(uint8_t nmt,
+    const DriveInitSnapshot *s,const DriveInitProfile *p,uint8_t expected_node)
+{
+    if(!drive_init_profile_ok(p,s,expected_node)||!drive_init_idle(s))
+        return DRIVE_INIT_BLOCKED;
+    if(drive_init_disabled(nmt,s))return DRIVE_INIT_DISABLED;
+    /* Previously observed cold-start signature from DMODE1/3/7.
+     * Never interpret matching registers as proof of a cold boot or
+     * hidden target clearance. CW0/nonzero PWM is not a recognized entry. */
+    if(nmt==5U&&s->cw==2U&&s->sw==0x0414U&&s->alarm==0U&&
+       s->mode==1U&&s->sync==0U&&s->cache==0U&&s->velocity_target==0U&&
+       p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U)
+        return DRIVE_INIT_COLD_NEEDS_DISABLE;
+    return DRIVE_INIT_BLOCKED;
+}
+static inline const char *drive_init_class_name(DriveInitClass c)
+{
+    switch(c){
+    case DRIVE_INIT_DISABLED:return "VERIFIED_DISABLED_REGISTERS";
+    case DRIVE_INIT_COLD_NEEDS_DISABLE:return "COLD_SIGNATURE_NEEDS_DISABLE";
+    default:return "BLOCKED_UNQUALIFIED_ENTRY";
+    }
+}
+#endif
