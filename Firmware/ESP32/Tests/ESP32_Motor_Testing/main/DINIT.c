@@ -6,6 +6,9 @@
 #include "canopen_sdo.h"
 #include "esp_timer.h"
 #include "test_console.h"
+#ifdef DMODBUS_IMAGE
+#include "drive_init.h"
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -13,6 +16,7 @@
 #include <string.h>
 #define NODE ((uint8_t)TEST_NODE)
 typedef struct { uint16_t idx; uint8_t sub; const char *group,*name; } Item;
+#ifndef DMODBUS_IMAGE
 static const Item items[]={
  {0x2615,0,"identity","node"},{0x1000,0,"identity","device_type"},
  {0x1018,0,"identity","identity_count"},{0x1018,1,"identity","vendor"},
@@ -40,6 +44,7 @@ static const Item items[]={
  {0x6063,0,"runtime","position_6063"},{0x6064,0,"runtime","position_6064"},
  {0x606C,0,"runtime","actual_velocity"}
 };
+#endif
 static const char *why="NONE";
 static int64_t deadline,last_hb;
 static unsigned hb,tx,reads,aborts;
@@ -109,6 +114,7 @@ static bool upload(Item item,uint32_t *out,unsigned *width,bool *present){
  printf("DINIT_TIMEOUT,index=%04X,sub=%u\n",(unsigned)item.idx,(unsigned)item.sub);
  return fail("SDO_TIMEOUT");
 }
+#ifndef DMODBUS_IMAGE
 static bool record(uint16_t idx,uint8_t sub,const char *group,const char *name){
  uint32_t v;unsigned w;bool present;
  return upload((Item){idx,sub,group,name},&v,&w,&present);
@@ -143,6 +149,7 @@ static bool samples(void){
  }
  return true;
 }
+#endif
 static int choice(void){
  unsigned n=0;int first=0;
  for(;;){
@@ -153,6 +160,141 @@ static int choice(void){
   if(n<2U)++n;
  }
 }
+#ifdef DMODBUS_IMAGE
+/* Configuration-only A/B preparation. No heartbeat, NMT, PDO, SYNC,
+ * save, reset, enable, target or generic download. */
+static unsigned disable_attempts,modbus_attempts;
+static bool exact_read(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){
+ unsigned w;bool present;
+ return (upload((Item){idx,sub,"sample","config_check"},v,&w,&present)&&present&&w==width)||fail("REQUIRED_READ");
+}
+static bool write_once(uint16_t idx,uint16_t value){
+ CanFrame f={0};int64_t sent=0;
+ if(TEST_JOINT!=3U||NODE!=3U||nmt!=5U||value!=0U||
+    (idx!=0x6040U&&idx!=0x2600U)||!drain()||!fresh())return fail("WRITE_GUARD");
+ if(idx==0x6040U){if(disable_attempts||modbus_attempts)return fail("WRITE_REPEAT");}
+ else if(modbus_attempts)return fail("WRITE_REPEAT");
+ if(!canopen_sdo_build_write_u16(NODE,idx,0,value,&f)||
+    f.id!=0x603U||f.dlc!=8U||f.data[0]!=0x2BU||
+    f.data[1]!=(uint8_t)idx||f.data[2]!=(uint8_t)(idx>>8)||f.data[3]!=0U||
+    f.data[4]!=0U||f.data[5]!=0U||f.data[6]!=0U||f.data[7]!=0U)return fail("WRITE_BUILD");
+ if(idx==0x6040U)++disable_attempts;else ++modbus_attempts;
+ const int64_t end=now()+50000LL;
+ ++tx;
+ if(!d2d_send(&f,end,&sent))return fail("WRITE_TX");
+ while(now()<end){
+  D2dRx rx;
+  if(!clean())return false;
+  if(!d2d_pop(&rx)){(void)d2d_wait(end);continue;}
+  if(rx.frame.id!=0x583U){if(!observe(&rx))return false;continue;}
+  const CanFrame *q=&rx.frame;
+  if(rx.us<=sent||q->dlc!=8U||q->data[0]!=0x60U||
+     q->data[1]!=(uint8_t)idx||q->data[2]!=(uint8_t)(idx>>8)||q->data[3]!=0U)
+    return fail("WRITE_REPLY");
+  printf("DMODBUS_WRITE_ACK,index=%04X,value=0\n",(unsigned)idx);
+  return drain()&&fresh();
+ }
+ return fail("WRITE_TIMEOUT");
+}
+static bool baseline(DriveInitSnapshot *s,DriveInitProfile *p){
+ return drive_init_read_entry(exact_read,s,p)&&
+ nmt==5U&&drive_init_classify(nmt,s,p,NODE)!=DRIVE_INIT_BLOCKED&&
+ s->mode==1U&&s->sync==0U&&s->cache==0U&&s->velocity_target==0U&&
+ p->producer==1000U&&p->consumer==0x007F03E8U&&p->current_limit==7003U
+ ||fail("COLD_PROFILE");
+}
+static bool stable_disabled(int32_t anchor){
+ for(unsigned k=0;k<3U;++k){
+  DriveInitSnapshot s={0};DriveInitProfile p={0};
+  if(!baseline(&s,&p)||!drive_init_disabled(nmt,&s))return fail("DISABLED_BASELINE");
+  int32_t pos;memcpy(&pos,&s.position,sizeof pos);
+  int64_t delta=(int64_t)pos-anchor;
+  if(delta< -32LL||delta>32LL)return fail("STATIONARY_POSITION");
+  vTaskDelay(pdMS_TO_TICKS(20)+1U);
+ }
+ return true;
+}
+/* Stable OD fields compared before/after the Modbus write. Dynamic
+ * feedback and CW/PWM are separately checked; 2620 is known unresponsive. */
+typedef struct {uint16_t idx;uint8_t sub,width;} Field;
+static const Field fields[]={
+ {0x2615,0,2},{0x1000,0,4},{0x1018,1,4},{0x1018,2,4},{0x1018,3,4},{0x1018,4,4},
+ {0x60F9,1,2},{0x60F9,2,2},{0x60FB,1,2},{0x60FB,2,2},
+ {0x2604,0,2},{0x2618,0,2},{0x2619,0,2},{0x2609,0,2},{0x260A,0,2},{0x260B,0,2},
+ {0x261F,0,4},{0x6098,0,1},{0x1005,0,4},{0x1016,0,1},{0x1016,1,4},{0x1017,0,2},
+ {0x6081,0,4},{0x6083,0,4},{0x261D,0,2},{0x2614,0,2},{0x6060,0,1},
+ {0x261C,0,2},{0x607A,0,4},{0x60FF,0,4}
+};
+typedef struct {uint32_t values[sizeof(fields)/sizeof(fields[0])];uint32_t pdo[100];unsigned count;} Config;
+static bool snap(Config *c){
+ for(unsigned k=0;k<sizeof(fields)/sizeof(fields[0]);++k)
+  if(!exact_read(fields[k].idx,fields[k].sub,fields[k].width,&c->values[k]))return false;
+ c->count=0;
+ for(unsigned k=0;k<4U;++k){
+  const uint16_t rp=(uint16_t)(0x1400U+k),tp=(uint16_t)(0x1800U+k);
+  if(!exact_read(rp,1,4,&c->pdo[c->count++])||!exact_read(rp,2,1,&c->pdo[c->count++])||
+     !exact_read(tp,1,4,&c->pdo[c->count++])||!exact_read(tp,2,1,&c->pdo[c->count++])||
+     !exact_read(tp,3,2,&c->pdo[c->count++]))return false;
+  for(unsigned side=0;side<2U;++side){
+   uint16_t idx=(uint16_t)((side?0x1A00U:0x1600U)+k);
+   uint32_t count;
+   if(!exact_read(idx,0,1,&count)||count>8U)return fail("MAP_COUNT");
+   c->pdo[c->count++]=count;
+   for(unsigned j=1;j<=count;++j)if(!exact_read(idx,(uint8_t)j,4,&c->pdo[c->count++]))return false;
+  }
+ }
+ return true;
+}
+static bool compare(const Config *a,const Config *b){
+ for(unsigned k=0;k<sizeof(fields)/sizeof(fields[0]);++k){
+  if(a->values[k]!=b->values[k]){
+   printf("DMODBUS_CONFIG_CHANGED,index=%04X,sub=%u,before=%08" PRIX32 ",after=%08" PRIX32 "\n",(unsigned)fields[k].idx,(unsigned)fields[k].sub,a->values[k],b->values[k]);
+   return fail("CONFIG_CHANGED");
+  }
+ }
+ if(a->count!=b->count||memcmp(a->pdo,b->pdo,a->count*sizeof(uint32_t)))return fail("PDO_CHANGED");
+ printf("DMODBUS_CONFIG_UNCHANGED,fields=%u,pdo_fields=%u\n",(unsigned)(sizeof(fields)/sizeof(fields[0])),a->count);
+ return true;
+}
+static bool modbus_run(bool change){
+ DriveInitSnapshot s={0};DriveInitProfile p={0};uint32_t flag;
+ if(!baseline(&s,&p)||!exact_read(0x2600,0,2,&flag)||flag>1U)return fail("MODBUS_BASELINE");
+ printf("DMODBUS_COLD,nmt=%02X,cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",modbus=%" PRIu32 "\n",(unsigned)nmt,s.cw,s.sw,s.pwm,flag);
+ if(!change||flag==0U)return true;
+ int32_t anchor;memcpy(&anchor,&s.position,sizeof anchor);
+ /* CW0 is a temporary preparation only, not a saved parameter change. */
+ if(s.cw==2U&&!write_once(0x6040,0U))return false;
+ Config before={0},after={0};
+ if(!stable_disabled(anchor)||!snap(&before)||!stable_disabled(anchor)||
+    !exact_read(0x2600,0,2,&flag)||flag!=1U)return fail("PREWRITE");
+ if(!write_once(0x2600,0U))return false;
+ if(!exact_read(0x2600,0,2,&flag)||flag!=0U)return fail("MODBUS_READBACK");
+ printf("DMODBUS_READBACK,2600=0\n");
+ if(!stable_disabled(anchor)||!snap(&after)||!compare(&before,&after)||
+    !stable_disabled(anchor)||!exact_read(0x2600,0,2,&flag)||flag!=0U)return fail("POSTWRITE");
+ puts("DMODBUS_VOLATILE_CHANGE_VERIFIED,no_save=1");
+ return true;
+}
+void app_main(void){
+ setvbuf(stdin,NULL,_IONBF,0);
+ puts("DMODBUS_READY,J3/node3 only; a=read-only cold check, r=one isolated configuration change if flag1, 0=cancel. Qualified cold entry and independently established pending-target clearance; continuous independent physical torque isolation with logic powered; sole actuator/controller, rated supply. No motion, save, reset or enable.");
+ if(TEST_JOINT!=3U||NODE!=3U){puts("DMODBUS_END,BLOCKED");return;}
+ const int cmd=choice();
+ if(cmd!='a'&&cmd!='r'){puts("DMODBUS_END,CANCELLED");return;}
+ if(!d2d_bus_init()){puts("DMODBUS_END,BUS_INIT_FAIL");return;}
+ deadline=now()+20000000LL;
+ const int64_t end=now()+3500000LL;
+ bool ok=true;
+ while(!hb&&now()<end&&ok){ok=drain();if(ok&&!hb&&now()<end)(void)d2d_wait(end);}
+ ok=ok&&fresh()&&modbus_run(cmd=='r');
+ D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
+ ok=ok&&info&&quiet&&b.state==0&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&d2d_no_error_events();
+ d2d_print_errors();d2d_print_arbitration();
+ printf("DMODBUS_END,%s,tx=%u,reads=%u,disable_attempts=%u,modbus_attempts=%u,save_attempts=0,errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
+ ok?(modbus_attempts?"COMPLETE_VOLATILE_CHANGE":"COMPLETE_NO_CHANGE"):"INCOMPLETE",tx,reads,disable_attempts,modbus_attempts,b.errors,b.drops,(unsigned)quiet,why);
+ puts("Maintain independent isolation. No motion authorization or restart clearance. On ambiguity do not repeat a download.");
+}
+#else
 void app_main(void){
  setvbuf(stdin,NULL,_IONBF,0);
  printf("DINIT_READY,joint=%u,node=%u; a = SDO upload-only audit; 0 cancels. Sole selected actuator, continuous independent physical torque isolation, no writes or motion.\n",(unsigned)TEST_JOINT,(unsigned)NODE);
@@ -178,3 +320,5 @@ void app_main(void){
  ok?(aborts?"COMPLETE_WITH_UNSUPPORTED":"COMPLETE_READ_ONLY"):"INCOMPLETE",(unsigned)TEST_JOINT,(unsigned)NODE,(unsigned)nmt,tx,reads,aborts,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
  puts("Maintain isolation. Live readbacks do not establish persistent storage, safe stop or restart clearance.");
 }
+
+#endif
