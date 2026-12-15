@@ -99,6 +99,8 @@ typedef struct
      */
     CanopenMaster *canopen_master;
     const AvatarMPositionScale *avatar_position_scales;
+    /* Physical AVATAR capability policy. Simulation retains its modeled 6061. */
+    bool mode_display_unavailable;
 
     const RobotConfig *robot;
     const HomingConfig *homing_config;

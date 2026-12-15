@@ -563,7 +563,8 @@ StateStepResult state_boot_step(
             {
                 boot_advance(
                     boot,
-                    requested ? BOOT_PHASE_VERIFY_INTERPOLATION_MODE
+                    requested && !commissioning->mode_display_unavailable
+                              ? BOOT_PHASE_VERIFY_INTERPOLATION_MODE
                               : BOOT_PHASE_CONFIGURE_RPDO4,
                     now_ms
                 );
@@ -627,6 +628,15 @@ StateStepResult state_boot_step(
 
         case BOOT_PHASE_REQUEST_OPERATIONAL:
         {
+            /* An unavailable display is a known capability, not a timeout
+             * or proof of mode activation. Complete PRE-OP configuration
+             * readback, then deny motion commissioning until independently
+             * validated vendor-specific mode evidence is implemented. */
+            if (commissioning->mode_display_unavailable)
+            {
+                printf("BOOT: mode display unavailable; requested mode verified only; active mode qualification required\n");
+                return boot_fail(boot, BOOT_ERROR_MODE_VERIFICATION, 0);
+            }
             if (!drive_commissioning_port_network_command(
                     commissioning, DRIVE_NETWORK_START))
             {

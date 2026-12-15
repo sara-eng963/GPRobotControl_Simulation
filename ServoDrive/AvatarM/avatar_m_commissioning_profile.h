@@ -10,6 +10,11 @@
 #define AVATAR_M_REQUIRED_HEARTBEAT_MS 100U
 #define AVATAR_M_REQUIRED_RPDO4_TYPE 1U
 #define AVATAR_M_REQUIRED_TPDO4_TYPE 255U
+/* J1/J2 bench evidence: 6061 is nonresponsive, including healthy
+ * Operational/disabled mode7. Manual v1.6 lists 6060, not 6061.
+ * This capability exception is scoped to the installed hardware profile;
+ * it is NOT a claim of mode activation or all AVATAR firmware variants. */
+#define AVATAR_M_TESTED_MODE_DISPLAY_UNAVAILABLE 1
 
 typedef struct {
     uint16_t index;

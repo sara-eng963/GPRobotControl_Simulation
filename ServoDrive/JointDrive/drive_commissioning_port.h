@@ -82,6 +82,8 @@ typedef struct {
     uint32_t expected_product_code;
     uint32_t expected_heartbeat_consumer;
     uint8_t expected_mode_display; /* expected value for both requested and active mode */
+    /* True only for a qualified hardware capability exception; never active-mode proof. */
+    bool mode_display_unavailable;
     uint16_t required_heartbeat_period_ms;
     uint8_t startup_check_count;
     bool (*startup_requirement)(void *context, size_t axis, unsigned check,
@@ -110,6 +112,7 @@ static inline bool drive_commissioning_port_begin(
     size_t axis, uint32_t argument, uint32_t now_ms)
 {
     return drive_commissioning_port_valid(port) && axis < JOINT_DRIVE_AXES &&
+           !(port->mode_display_unavailable && operation == DRIVE_COMMISSION_READ_MODE_DISPLAY) &&
            port->begin_operation(port->context, operation, axis, argument, now_ms);
 }
 

@@ -1862,6 +1862,7 @@ bool supervisor_task_init(const SupervisorTaskConfig *config)
         canopen_joint_drive_port_make(config->canopen_master);
     g_supervisor.commissioning =
         canopen_drive_commissioning_port_make(config->canopen_master);
+    g_supervisor.commissioning.mode_display_unavailable = config->mode_display_unavailable;
     state_machine_init(&g_supervisor.machine);
     state_machine_enable_unified_execution(&g_supervisor.machine);
     g_supervisor.initialized = true;

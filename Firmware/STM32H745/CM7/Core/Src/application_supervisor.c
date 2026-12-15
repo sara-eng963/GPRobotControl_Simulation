@@ -10,6 +10,7 @@
 #define IPC_FREERTOS_BACKEND 1
 #include "application_supervisor.h"
 #include "board_commissioning.h"
+#include "../../../../../ServoDrive/AvatarM/avatar_m_commissioning_profile.h"
 #include "../../../../../HandGuiding/admittance_matlab_reference.h"
 #include "fdcan_classic_backend.h"
 #include "ipc_mailbox.h"
@@ -349,6 +350,9 @@ bool application_supervisor_start(const SupervisorTaskConfig *board)
      * verification remains mandatory before any board operation. */
     static SupervisorTaskConfig config;
     config = *board;
+    /* Do not repeatedly query 6061 on the tested physical AVATAR drives.
+     * BOOT retains the independent active-mode qualification gate. */
+    config.mode_display_unavailable = AVATAR_M_TESTED_MODE_DISPLAY_UNAVAILABLE != 0;
     config.ipc = shared;
     /* The actual board provider remains mandatory: timing cannot spoof
      * safety conditions, a CAN transport or physical drive feedback. */

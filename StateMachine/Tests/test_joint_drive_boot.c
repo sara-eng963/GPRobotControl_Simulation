@@ -26,6 +26,7 @@ typedef struct {
     unsigned requested_mode_case, requested_mode_reads;
     uint8_t requested_mode[JOINT_DRIVE_AXES];
     unsigned mode_display_case; /* 0 normal, 1 timeout, 2 wrong value, 3 wrong width */
+    unsigned mode_display_requests;
     bool faulted_statusword;
     bool feedback_valid;
     unsigned poll_count;
@@ -150,6 +151,7 @@ static bool begin(void *ctx,DriveCommissionOperation operation,
     f->operation_arg=arg;
     f->active_operation=true;
     ++f->transactions;
+    if(operation==DRIVE_COMMISSION_READ_MODE_DISPLAY)++f->mode_display_requests;
     if(operation==DRIVE_COMMISSION_WRITE_CONTROLWORD){
         ++f->controlword_writes;
         if(f->neutral_reads!=JOINT_DRIVE_AXES)return false;
@@ -546,6 +548,26 @@ int main(void)
               fake.controlword_writes==0U && fake.commands==0U,
               "Failed mode verification does not automatically restart BOOT");
     }
+    /* Physical AVATAR capability: no 6061 transaction, no fabricated
+     * active mode, all safe PRE-OP readbacks completed, no NMT Start. */
+    fake_init(&fake);
+    commissioning.mode_display_unavailable=true;
+    fake.mode_display_case=1U;
+    state_boot_enter(&boot);
+    CHECK(simulate(&boot,&commissioning,&motion,1000U)==STATE_STEP_FAILED &&
+          boot.error==BOOT_ERROR_MODE_VERIFICATION && boot.failed_axis==0 &&
+          fake.requested_mode_reads==JOINT_DRIVE_AXES &&
+          fake.startup_reads==JOINT_DRIVE_AXES*AVATAR_M_STARTUP_CHECK_COUNT &&
+          fake.mode_display_requests==0U && !fake.operational_seen &&
+          fake.controlword_writes==0U && fake.commands==0U,
+          "Unavailable AVATAR 6061 completes PRE-OP readbacks without authorizing operation");
+    CHECK(!drive_commissioning_port_begin(&commissioning,DRIVE_COMMISSION_READ_MODE_DISPLAY,0U,0U,1000U) &&
+          fake.mode_display_requests==0U,
+          "Unavailable mode-display capability refuses direct port query");
+    CHECK(state_boot_step(&boot,&commissioning,&motion,1001U)==STATE_STEP_FAILED &&
+          !fake.operational_seen && fake.controlword_writes==0U && fake.commands==0U,
+          "Unavailable active-mode evidence never restarts or enables");
+    commissioning.mode_display_unavailable=false;
     for(unsigned failure=1;failure<=4;failure++){
         fake_init(&fake);fake.neutral_failure=failure;
         state_boot_enter(&boot);now=0U;status=STATE_STEP_RUNNING;
