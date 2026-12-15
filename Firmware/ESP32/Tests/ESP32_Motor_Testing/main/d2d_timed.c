@@ -26,12 +26,14 @@ static bool error_cb(twai_node_handle_t h,const twai_error_event_data_t *e,void 
     if(xQueueSendFromISR(errorq,&event,&wake)!=pdTRUE)++error_trace_drops;
     return wake==pdTRUE;
 }
+static void print_tx_failure(void);
 /* Called only after the experiment has stopped; no ISR or motion-loop prints. */
 void d2d_print_errors(void){
 #ifdef D2D_TX_IDLE_FENCE
     printf("D2D_TX_FENCE,enabled=1,before=%" PRIu32 ",after=%" PRIu32 ",fail=%" PRIu32 "\n",fence_before,fence_after,fence_fail);
 #endif
     printf("D2D_ERROR_SUMMARY,events=%" PRIu32 ",trace_drops=%" PRIu32 "\n",error_events,error_trace_drops);
+    print_tx_failure();
     D2dErrorEvent e;
     while(errorq&&xQueueReceive(errorq,&e,0)==pdTRUE){
         printf("D2D_BUS_ERROR,t_us=%" PRId64 ",flags=%08" PRIX32 ",arb_lost=%u,bit_err=%u,form_err=%u,stuff_err=%u,ack_err=%u\n",e.us,(uint32_t)e.flags.val,(unsigned)e.flags.arb_lost,(unsigned)e.flags.bit_err,(unsigned)e.flags.form_err,(unsigned)e.flags.stuff_err,(unsigned)e.flags.ack_err);
@@ -44,9 +46,30 @@ static bool failed;
 static uint32_t arbitration_recovered;
 static int64_t arbitration_last_us;
 uint32_t d2d_arbitration_recovered(void){return arbitration_recovered;}
-static D2dTxDiagnostic last_tx;
+static D2dTxDiagnostic last_tx,last_submitted;
+static CanFrame last_submitted_frame;
+static bool submit_called,have_submitted;
 D2dTxDiagnostic d2d_last_tx(void){return last_tx;}
-static bool tx_result(unsigned stage,bool ok){last_tx.stage=stage;last_tx.return_us=esp_timer_get_time();return ok;}
+static bool tx_result(unsigned stage,bool ok){
+    last_tx.stage=stage;last_tx.return_us=esp_timer_get_time();
+    if(submit_called){last_submitted=last_tx;have_submitted=true;}
+    return ok;
+}
+static void print_tx_failure(void){
+    if(!failed&&!drops&&error_events==arbitration_recovered&&!error_trace_drops)return;
+    printf("D2D_TX_FAILURE,attempt_id=%03" PRIX32 ",stage=%u,submitted=%u,errors=%" PRIu32 ",classified_arb=%" PRIu32 "\n",
+        last_tx.id,last_tx.stage,(unsigned)have_submitted,error_events,arbitration_recovered);
+    if(!have_submitted)return;
+    printf("D2D_LAST_SUBMITTED,id=%03X,dlc=%u,data=",
+        (unsigned)last_submitted_frame.id,(unsigned)last_submitted_frame.dlc);
+    for(unsigned i=0;i<last_submitted_frame.dlc;++i)
+        printf("%02X",(unsigned)last_submitted_frame.data[i]);
+    printf(",stage=%u,submit_rc=%d,start_us=%" PRId64 ",deadline_us=%" PRId64
+        ",callback_seen=%u,callback_ok=%u,callback_us=%" PRId64 ",return_us=%" PRId64 "\n",
+        last_submitted.stage,last_submitted.submit_rc,last_submitted.start_us,last_submitted.deadline_us,
+        (unsigned)last_submitted.callback_seen,(unsigned)last_submitted.callback_ok,
+        last_submitted.callback_us,last_submitted.return_us);
+}
 static twai_frame_t tx;
 static uint8_t data[8];
 typedef struct {int64_t us; bool ok,matched;} TxDone;
@@ -81,22 +104,33 @@ static bool bus_init(bool loopback){
 }
 bool d2d_bus_init(void){return bus_init(false);}
 bool d2d_bus_init_loopback(void){return bus_init(true);}
-bool d2d_transport_ok(void){return !failed&&!drops;}
+/* During a single in-flight upload, error classification is deferred
+ * until its matching TX callback. Outside that window, an unexplained
+ * error must be visible immediately, not only on the next submission. */
+static bool transport_base_ok(void){return !failed&&!drops;}
+bool d2d_transport_ok(void){
+    return transport_base_ok()&&error_events==arbitration_recovered&&!error_trace_drops;
+}
 bool d2d_no_error_events(void){return !error_events&&!error_trace_drops;}
 bool d2d_pop(D2dRx *r){return xQueueReceive(rxq,r,0)==pdTRUE;}
-bool d2d_wait(int64_t deadline){
+static bool wait_event(int64_t deadline,bool in_tx){
     int64_t left=deadline-esp_timer_get_time();if(left<=0)return false;
     (void)esp_timer_stop(timer);
     if(esp_timer_start_once(timer,(uint64_t)left)!=ESP_OK){failed=true;return false;}
     /* Notifications are retained if an ISR runs between queue check and wait.
      * Timer task delay is measured, not assumed to be zero. */
     (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS((uint32_t)(left/1000)+20)+1);
-    (void)esp_timer_stop(timer);return d2d_transport_ok()&&esp_timer_get_time()<deadline;
+    (void)esp_timer_stop(timer);
+    return (in_tx?transport_base_ok():d2d_transport_ok())&&esp_timer_get_time()<deadline;
 }
+bool d2d_wait(int64_t deadline){return wait_event(deadline,false);}
 static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allow_arb){
-    last_tx=(D2dTxDiagnostic){.start_us=esp_timer_get_time(),.deadline_us=deadline,.id=f->id,.submit_rc=-1};
-    if(!d2d_transport_ok()||xTaskGetCurrentTaskHandle()!=owner||
-       esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff)return tx_result(1,false);
+    submit_called=false;
+    last_tx=(D2dTxDiagnostic){.start_us=esp_timer_get_time(),.deadline_us=deadline,.id=f?f->id:0,.submit_rc=-1};
+    if(!f||!done||!d2d_transport_ok()||xTaskGetCurrentTaskHandle()!=owner||
+       esp_timer_get_time()>=deadline||f->dlc>8||f->id>0x7ff){
+        failed=true;return tx_result(1,false);
+    }
     TxDone d;if(xQueueReceive(txq,&d,0)==pdTRUE){failed=true;return tx_result(2,false);}
     D2dBusInfo before={0};
     const uint32_t event_before=error_events;
@@ -114,6 +148,7 @@ static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allo
     ++fence_before;
 #endif
     memset(&tx,0,sizeof tx);memcpy(data,f->data,f->dlc);tx.header.id=f->id;tx.header.dlc=f->dlc;tx.buffer=data;tx.buffer_len=f->dlc;
+    last_submitted_frame=*f;submit_called=true;
     last_tx.submit_rc=twai_node_transmit(node,&tx,0);
     if(last_tx.submit_rc!=ESP_OK){failed=true;return tx_result(3,false);}
     do {
@@ -126,12 +161,12 @@ static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allo
             }
             ++fence_after;
 #endif
-            if(d.matched&&d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&d2d_transport_ok()&&
+            if(d.matched&&d.ok&&d.us<=deadline&&esp_timer_get_time()<deadline&&transport_base_ok()&&
                error_events==event_before&&!error_trace_drops)return tx_result(7,true);
             /* Single-shot failed before a full frame was transmitted.
              * Accept only one positively correlated pure arbitration loss.
              * Never clear failed after an ambiguous timeout or bus error. */
-            if(allow_arb&&d.matched&&!d.ok&&d2d_transport_ok()&&
+            if(allow_arb&&d.matched&&!d.ok&&transport_base_ok()&&
                esp_timer_get_time()+1000LL<deadline&&error_events==event_before+1U&&!error_trace_drops){
                 D2dBusInfo after={0};D2dErrorEvent e;
                 if(d2d_info(&after)&&!after.tec&&!after.rec&&!after.drops&&after.state==before.state&&
@@ -144,7 +179,7 @@ static bool send_once(const CanFrame *f,int64_t deadline,int64_t *done,bool allo
             }
             failed=true;return tx_result(d.ok?5:4,false);
         }
-    }while(d2d_wait(deadline));
+    }while(wait_event(deadline,true));
     /* Outstanding frame may still complete. Never reuse its buffer or retry. */
     failed=true;return tx_result(6,false);
 }
@@ -153,7 +188,7 @@ bool d2d_send(const CanFrame *f,int64_t deadline,int64_t *done){
 }
 bool d2d_send_read_retry(const CanFrame *f,int64_t deadline,int64_t *done){
     /* Exact expedited SDO upload request only; never a write, PDO or NMT. */
-    if(f->id<0x601U||f->id>0x67FU||f->dlc!=8U||f->data[0]!=0x40U||
+    if(!f||!done||f->id<0x601U||f->id>0x67FU||f->dlc!=8U||f->data[0]!=0x40U||
        f->data[4]||f->data[5]||f->data[6]||f->data[7]){failed=true;return false;}
     if(send_once(f,deadline,done,true))return true;
     if(last_tx.stage!=8U)return false;
