@@ -106,7 +106,11 @@ static bool observe(const D2dRx *r){
     if(f->id==0x701U){
         if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
         if(f->data[0]!=state){
-            if(!changing||f->data[0]!=next_state)return fail("HEARTBEAT_STATE");
+            if(!changing||f->data[0]!=next_state){
+                printf("MODE7_HEARTBEAT_DETAIL,received=%02X,expected=%02X,next=%02X,transition=%u,armed=%u,tx=%" PRIu32 ",t_us=%" PRId64 "\n",
+                    (unsigned)f->data[0],(unsigned)state,(unsigned)next_state,(unsigned)changing,(unsigned)armed,tx,r->us);
+                return fail("HEARTBEAT_STATE");
+            }
             state=next_state;changing=false;
         }
         hb_last=r->us;return true;
