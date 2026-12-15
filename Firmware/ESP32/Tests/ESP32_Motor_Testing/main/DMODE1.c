@@ -64,10 +64,19 @@ static bool fail(const char *s){
     hb_enabled=false;
     return false;
 }
+/* Only J3's attended Mode1 candidate may account for the transport's
+ * positively classified pure arbitration losses on SDO uploads.
+ * No general bus-error suppression: matched retry and transport health
+ * are still required, and raw errors remain in the terminal log. */
+static bool mode1_events_ok(const D2dBusInfo *b){
+    if(TEST_JOINT==3U)
+        return d2d_transport_ok()&&b->errors==d2d_arbitration_recovered();
+    return !b->errors&&d2d_no_error_events();
+}
 static bool clean(void){
     D2dBusInfo b={0};
-    return (clock_us()<deadline && d2d_transport_ok() && d2d_no_error_events() &&
-            d2d_info(&b) && b.state==0 && !b.tec && !b.rec && !b.errors && !b.drops)
+    return (clock_us()<deadline && d2d_transport_ok() &&
+            d2d_info(&b) && b.state==0 && !b.tec && !b.rec && !b.drops && mode1_events_ok(&b))
         || fail("BUS_OR_DEADLINE");
 }
 static bool fresh(void){
@@ -139,7 +148,13 @@ static bool tx_frame(const CanFrame *f,int64_t *done){
         }
     }
     ++tx;
-    return (d2d_send(f,clock_us()+50000LL,done)&&clean())||fail("TX");
+    const int64_t tx_deadline=clock_us()+50000LL;
+    const bool feedback_upload=TEST_JOINT==3U&&armed&&!cleanup&&!boot_discovery&&
+        f->id==0x600U+NODE&&f->dlc==8U&&f->data[0]==0x40U&&
+        !f->data[4]&&!f->data[5]&&!f->data[6]&&!f->data[7];
+    const bool sent=feedback_upload?d2d_send_read_retry(f,tx_deadline,done):
+        d2d_send(f,tx_deadline,done);
+    return (sent&&clean())||fail("TX");
 }
 static bool service(void){
     if(!hb_enabled||!consumer_required||clock_us()<hb_due)return true;
@@ -590,7 +605,7 @@ void app_main(void){
     if(!J2_CONFIG_ONLY){printf("DMODE1_END,BLOCKED,reason=CONFIG_JOINT\n");return;}
 #endif
     if(TEST_JOINT==3U)
-        printf("J3 Mode1 candidate: J1 raw-count campaign, not calibrated travel. Independently verify J3 physical travel/stopping envelope for the full profile, known clean command history, secured fixture and independent fault containment before arming. No production release.\n");
+        printf("J3 Mode1 candidate: J1 raw-count campaign, not calibrated travel. Independently verify J3 physical travel/stopping envelope for the full profile, known clean command history, secured fixture and independent fault containment before arming. No production release. Feedback uploads only: one classified arbitration retry; all writes and heartbeat remain single-shot.\n");
     if(TEST_JOINT==2U&&!J2_CONFIG_ONLY)
         printf("J2 Mode1 candidate: same raw-count campaign as J1, not calibrated travel. Local authorization requires independently verified physical travel/stopping envelope for the full raw profile, known clean command history, and reviewed independent fault containment for prior moving CAN/driver faults. No production release.\n");
     if(J2_CONFIG_ONLY)printf("J2 configuration-only: a audits; r verifies known clean entry and independently maintained physical torque isolation, disables with CW0 if required, sets 1016:01 to node127/1000ms, verifies readback. No motion, HB restoration or persistent save.\n");
@@ -652,7 +667,7 @@ void app_main(void){
     D2dBusInfo bus={0};bool info=d2d_info(&bus);
     bool quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
-    ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
+    ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.drops&&bus.state==0&&mode1_events_ok(&bus);
     printf("DMODE1_END,%s,moves=%" PRIu32 ",tx=%" PRIu32 ",hb=%" PRIu32 ",disable_verified=%u,stop_attempted=%u,fault_cw0_readback=%u,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
            ok?"COMPLETE_REVIEW_REQUIRED":"STOPPED",moves,tx,hb_tx,(unsigned)disable_verified,(unsigned)stop_attempted,(unsigned)fault_cw0_readback,
            bus.tec,bus.rec,bus.errors,bus.drops,(unsigned)quiet,why);
