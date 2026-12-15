@@ -33,10 +33,16 @@
 /* Single-variable diagnostic candidate: 6081 is documented for mode1,
  * not confirmed as a mode7 speed limiter. Keep trajectory/guards unchanged. */
 #define PROFILE_RPM 100U
-#ifdef DMODE7I_IMAGE
+#if defined(DM7D3_IMAGE)
+#define ISOLATED_ONLY 1U
+#define RUN_CYCLES 3U
+#define IMAGE_NAME "DM7D3"
+#elif defined(DMODE7I_IMAGE)
+#define IMAGE_NAME "DMODE7I"
 #define ISOLATED_ONLY 1U
 #define RUN_CYCLES 8U
 #else
+#define IMAGE_NAME "DMODE7"
 #define ISOLATED_ONLY 0U
 #define RUN_CYCLES TOTAL_CYCLES
 #endif
@@ -434,15 +440,35 @@ static int32_t trajectory(unsigned k){
     return reference+(int32_t)d;
 }
 static bool isolated_snapshot(const char *tag){
-    uint32_t cw=0,sw=0,cache=0,pos=0,sync=0,pwm=0,vel=0,cur=0,alarm=0;
-    if(!rd(0x6040,0,2,&cw)||!rd(0x6041,0,2,&sw)||!rd(0x607A,0,4,&cache)||
-       !rd(0x6064,0,4,&pos)||!rd(0x261C,0,2,&sync)||!rd(0x2613,0,2,&pwm)||
-       !rd(0x606C,0,2,&vel)||!rd(0x6078,0,2,&cur)||!rd(0x260E,0,2,&alarm))return false;
+    /* Sequential SDO observations, not simultaneous. Read PWM and
+     * position first. No added PDO or SYNC after finite burst.
+     * Any failed guard terminates the sweep. */
+    const struct {uint16_t index;uint8_t width;const char *name;} items[]={
+       {0x2613,2,"pwm"},{0x6064,4,"position"},{0x607A,4,"cache"},
+       {0x261C,2,"sync"},{0x6040,2,"cw"},{0x6041,2,"sw"},
+       {0x606C,2,"velocity"},{0x6078,2,"current"},{0x260E,2,"alarm"}
+    };
+    uint32_t v[9]={0};int64_t t[9]={0};unsigned n=0;
+    int64_t begin=clock_us();
+    for(unsigned i=0;i<9U;++i){
+        if(!serial_stop()||!rd(items[i].index,0,items[i].width,&v[i]))break;
+        t[i]=clock_us();++n;
+        if((i==1U&&dist(signed_pos(v[i]),reference)>TOLERANCE)||
+           (i==2U&&v[i]!=(uint32_t)reference)||
+           (i==3U&&v[i]!=(sync_count?1U:0U))||
+           (i==4U&&v[i]!=15U&&v[i]!=47U)||
+           (i==5U&&!enabled(v[i]))||(i==6U&&!idle(v[i]))||
+           (i==7U&&v[i]>CURRENT_CANDIDATE)||(i==8U&&v[i]!=0U)){
+            (void)fail("ISOLATED_SNAPSHOT");break;
+        }
+    }
+    printf("MODE7I_SNAPSHOT_TIMING,%s,begin_us=%" PRId64 ",last_sync_us=%" PRId64 ",reads=%u\n",tag,begin,sync_last_us,n);
+    for(unsigned i=0;i<n;++i)
+        printf("MODE7I_REG,%s,%04X,%s,t_us=%" PRId64 ",raw=%08" PRIX32 "\n",tag,(unsigned)items[i].index,items[i].name,t[i],v[i]);
+    if(n!=9U||strcmp(why,"NONE"))return fail("ISOLATED_SNAPSHOT");
     printf("MODE7I_SNAPSHOT,%s,cw=%04" PRIX32 ",sw=%04" PRIX32 ",cache=%" PRId32 ",actual=%" PRId32 ",sync=%" PRIu32 ",pwm_signed=%" PRId32 ",velocity_raw=%" PRId32 ",current_raw=%" PRIu32 ",alarm=%04" PRIX32 "\n",
-       tag,cw,sw,signed_pos(cache),signed_pos(pos),sync,speed_signed(pwm),speed_signed(vel),cur,alarm);
-    return (!alarm&&cur<=CURRENT_CANDIDATE&&enabled(sw)&&(cw==15U||cw==47U)&&
-       cache==(uint32_t)reference&&sync==(sync_count?1U:0U)&&
-       dist(signed_pos(pos),reference)<=TOLERANCE&&idle(vel))||fail("ISOLATED_SNAPSHOT");
+       tag,v[4],v[5],signed_pos(v[2]),signed_pos(v[1]),v[3],speed_signed(v[0]),speed_signed(v[6]),v[7],v[8]);
+    return true;
 }
 static bool stream(void){
     int64_t release=clock_us()+CYCLE_US;
@@ -501,16 +527,16 @@ static bool normal_disable(void){
 }
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("%s_READY,joint=%u,node=%u\n",ISOLATED_ONLY?"DMODE7I":"DMODE7",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
+    printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
-    if(ISOLATED_ONLY)printf("DMODE7I: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, eight neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n");
+    if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
     else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
     bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&
         (!ISOLATED_ONLY||isolated_snapshot("BEFORE_SYNC"))&&stream()&&
-        (!ISOLATED_ONLY||isolated_snapshot("AFTER_8_SYNC"))&&normal_disable();
+        (!ISOLATED_ONLY||isolated_snapshot(RUN_CYCLES==3U?"AFTER_3_SYNC":"AFTER_8_SYNC"))&&normal_disable();
     bool disable_verified=ok,stop_attempted=false,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&(armed||arm_window)){
