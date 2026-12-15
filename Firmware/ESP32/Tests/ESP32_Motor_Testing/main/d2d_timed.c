@@ -82,6 +82,7 @@ static bool bus_init(bool loopback){
 bool d2d_bus_init(void){return bus_init(false);}
 bool d2d_bus_init_loopback(void){return bus_init(true);}
 bool d2d_transport_ok(void){return !failed&&!drops;}
+bool d2d_no_error_events(void){return !error_events&&!error_trace_drops;}
 bool d2d_pop(D2dRx *r){return xQueueReceive(rxq,r,0)==pdTRUE;}
 bool d2d_wait(int64_t deadline){
     int64_t left=deadline-esp_timer_get_time();if(left<=0)return false;

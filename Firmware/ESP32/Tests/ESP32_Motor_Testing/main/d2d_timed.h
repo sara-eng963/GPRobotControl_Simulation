@@ -27,4 +27,6 @@ bool d2d_pop(D2dRx *r);
 bool d2d_wait(int64_t deadline); /* wait for RX/TX event or absolute deadline */
 bool d2d_info(D2dBusInfo *out);
 bool d2d_transport_ok(void);
+/* Cumulative diagnostic event gate; does not change existing transport policy. */
+bool d2d_no_error_events(void);
 #endif
