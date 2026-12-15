@@ -1,0 +1,156 @@
+/* DMODESW: one J1/node1 inhibited register-level mode-switch campaign.
+ * Only requested modes 1,3,7; no enable, target changes, NMT, heartbeat
+ * restoration, SYNC, reset, or fault recovery. Mode6 excluded because
+ * selecting homing can initiate motion. Continuous independently
+ * verified physical torque isolation required. */
+#include "d2d_timed.h"
+#include "canopen_sdo.h"
+#include "esp_timer.h"
+#include "test_console.h"
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <inttypes.h>
+#include <string.h>
+#include <limits.h>
+#define NODE 1U
+static const char *why="NONE";
+static int64_t deadline,last_hb,hb_limit=1500000LL;
+static uint8_t state;
+static unsigned hb,reads,requests,writes,positions,edges;
+static int32_t pos_min=INT32_MAX,pos_max=INT32_MIN;
+static int64_t now(void){return esp_timer_get_time();}
+static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
+static bool clean(void){
+    D2dBusInfo b={0};
+    return (now()<deadline&&d2d_transport_ok()&&d2d_no_error_events()&&d2d_info(&b)&&
+            b.state==0&&!b.tec&&!b.rec&&!b.errors&&!b.drops)||fail("TRANSPORT");
+}
+static bool fresh(void){return (hb&&now()-last_hb<=hb_limit)||fail("HEARTBEAT_STALE");}
+static bool observe(const D2dRx *r){
+    const CanFrame *f=&r->frame;
+    if(f->id==0x701U){
+        if(f->dlc!=1U||(f->data[0]!=4U&&f->data[0]!=5U&&f->data[0]!=0x7FU))
+            return fail("HEARTBEAT_STATE");
+        if(hb&&state!=f->data[0])return fail("HEARTBEAT_CHANGED");
+        state=f->data[0];last_hb=r->us;++hb;return true;
+    }
+    if(f->id==0x181U&&f->dlc==6U){
+        uint32_t raw=(uint32_t)f->data[0]|((uint32_t)f->data[1]<<8)|((uint32_t)f->data[2]<<16)|((uint32_t)f->data[3]<<24);
+        int32_t p;memcpy(&p,&raw,sizeof p);
+        if(p<pos_min)pos_min=p;
+        if(p>pos_max)pos_max=p;
+        ++positions;return true;
+    }
+    if((f->id==0x281U&&f->dlc==6U)||(f->id==0x381U&&(f->dlc==6U||f->dlc==8U))||
+       (f->id==0x481U&&f->dlc==6U))return true;
+    return fail("UNEXPECTED_RX");
+}
+static bool drain(void){
+    D2dRx r;
+    for(unsigned i=0;i<128U;++i){if(!d2d_pop(&r))return clean();if(!observe(&r))return false;}
+    return fail("RX_BACKLOG");
+}
+
+static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t *value){
+    CanFrame f={0};int64_t sent=0;
+    if(!drain()||!fresh())return false;
+    if(write){
+        if((state!=5U&&state!=0x7FU)||idx!=0x6060U||sub!=0U||width!=1U||
+           (*value!=1U&&*value!=3U&&*value!=7U))
+            return fail("WRITE_GUARD");
+        if(!canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f))return fail("BUILD");
+    }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("BUILD");
+    const int64_t end=now()+50000LL;
+    ++requests;
+    if(write)++writes;
+    if(!d2d_send(&f,end,&sent))return fail("SDO_TX");
+    while(now()<end){
+        D2dRx r;CanopenSdoResponse q={0};
+        if(!d2d_pop(&r)){(void)d2d_wait(end);continue;}
+        if(r.frame.id!=0x581U){if(!observe(&r))return false;continue;}
+        if(r.us<=sent||!canopen_sdo_parse_response(NODE,&r.frame,&q)||
+           q.index!=idx||q.subindex!=sub||
+           (write?q.type!=CANOPEN_SDO_RESPONSE_WRITE_OK:
+             (q.type!=CANOPEN_SDO_RESPONSE_READ||q.data_size!=width)))
+            return fail("SDO_CORRELATION_OR_REPLY");
+        if(!write){*value=q.value;++reads;}
+        return drain()&&fresh();
+    }
+    printf("MODESW_TIMEOUT,index=%04X,sub=%u,write=%u\n",(unsigned)idx,(unsigned)sub,(unsigned)write);
+    return fail("SDO_TIMEOUT");
+}
+static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){return exchange(idx,sub,width,false,v);}
+typedef struct {uint32_t cw,sw,pwm,alarm,mode,sync,cache,velocity_target,position,velocity,current;} Snapshot;
+static int32_t signed32(uint32_t x){int32_t p;memcpy(&p,&x,sizeof p);return p;}
+static int32_t signed16(uint32_t x){return x&0x8000U?(int32_t)(x&0xffffU)-65536:(int32_t)(x&0xffffU);}
+static bool snapshot(Snapshot *s){
+    return rd(0x6040,0,2,&s->cw)&&rd(0x6041,0,2,&s->sw)&&
+        rd(0x2613,0,2,&s->pwm)&&rd(0x260E,0,2,&s->alarm)&&
+        rd(0x6060,0,1,&s->mode)&&rd(0x261C,0,2,&s->sync)&&
+        rd(0x607A,0,4,&s->cache)&&rd(0x60FF,0,4,&s->velocity_target)&&
+        rd(0x6064,0,4,&s->position)&&rd(0x606C,0,2,&s->velocity)&&
+        rd(0x6078,0,2,&s->current);
+}
+static void report(const char *tag,const Snapshot *s){
+    printf("MODESW_SNAPSHOT,%s,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",alarm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%" PRId32 ",velocity_target=%" PRId32 ",position=%" PRId32 ",velocity_raw=%" PRId32 ",current_raw=%" PRIu32 "\n",
+       tag,(unsigned)state,s->mode,s->cw,s->sw,s->pwm,s->alarm,s->sync,signed32(s->cache),signed32(s->velocity_target),signed32(s->position),signed16(s->velocity),s->current);
+}
+static bool disabled(const Snapshot *s){
+    return ((state==5U||state==0x7FU)&&s->cw==0U&&
+        (s->sw==0x0414U||s->sw==0x0434U)&&s->pwm==0U&&s->alarm==0U&&
+        s->velocity_target==0U&&(s->mode==1U||s->mode==3U||s->mode==7U)&&
+        s->sync<=1U)||fail("DISABLED_ENTRY_OR_STATE");
+}
+static bool switch_campaign(void){
+    Snapshot prev={0},next={0};
+    if(!snapshot(&prev))return false;
+    report("ENTRY",&prev);
+    if(!disabled(&prev))return false;
+    /* Six directed edges of the three-mode graph, rotated to the
+     * observed initial mode. Never reset or recover the drive. */
+    const uint32_t ring[]={7U,1U,3U,7U,3U,1U};
+    unsigned start=0;
+    while(start<6U&&ring[start]!=prev.mode)++start;
+    if(start>=6U)return fail("START_MODE");
+    const uint32_t initial=prev.mode;
+    const int32_t anchor=signed32(prev.position);
+    for(unsigned k=1;k<=6U;++k){
+        if(!drain()||!fresh()||!disabled(&prev))return false;
+        int c=getchar();if(c==EOF)clearerr(stdin);else if(c=='0')return fail("OPERATOR_CANCEL");
+        uint32_t mode=ring[(start+k)%6U];
+        if(!exchange(0x6060U,0U,1U,true,&mode))return false;
+        if(!snapshot(&next))return false;
+        report("AFTER",&next);
+        if(!disabled(&next)||next.mode!=mode)return fail("MODE_OR_DISABLE_READBACK");
+        int64_t delta=(int64_t)signed32(next.position)-anchor;
+        if(delta>32LL||delta< -32LL)return fail("POSITION_CONTAINMENT");
+        if(next.cache!=prev.cache)return fail("CACHE_CHANGED");
+        printf("MODESW_EDGE,from=%" PRIu32 ",to=%" PRIu32 ",status=PASS_REQUESTED_MODE,retained_sync_before=%" PRIu32 ",retained_sync_after=%" PRIu32 ",position_delta=%" PRId64 ",velocity_raw=%" PRId32 "\n",
+            prev.mode,next.mode,prev.sync,next.sync,delta,signed16(next.velocity));
+        ++edges;prev=next;
+    }
+    return (prev.mode==initial&&edges==6U)||fail("FINAL_MODE");
+}
+void app_main(void){
+    setvbuf(stdin,NULL,_IONBF,0);
+    printf("DMODESW_READY,J1/node1; independently verified continuous physical torque isolation with CAN logic powered, healthy verified disabled entry, no unresolved prior pending demand, rated supply, sole controller and independent cutoff required. No enable, motion, heartbeat restoration or homing. r authorizes six requested-mode changes; 0 cancels.\n");
+    if(TEST_JOINT!=1U||TEST_NODE!=1U||!test_confirm_run()){printf("DMODESW_END,CANCELLED,tx=0\n");return;}
+    if(!d2d_bus_init()){printf("DMODESW_END,BUS_INIT_FAIL,tx=0\n");return;}
+    deadline=now()+15000000LL;
+    int64_t end=now()+3500000LL;
+    bool ok=true;
+    while(!hb&&now()<end&&ok){ok=drain();if(ok&&!hb&&now()<end)(void)d2d_wait(end);}
+    ok=ok&&fresh();
+    if(ok){
+        uint32_t p=0;ok=rd(0x1017,0,2,&p);
+        if(ok){if(p==100U)hb_limit=300000LL;else if(p==1000U)hb_limit=1500000LL;else ok=fail("HB_PERIOD");}
+    }
+    if(ok)ok=switch_campaign();
+    D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
+    ok=ok&&info&&quiet&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&b.state==0&&d2d_no_error_events();
+    d2d_print_errors();d2d_print_arbitration();
+    printf("DMODESW_END,%s,edges=%u,expected=6,requests=%u,reads=%u,mode_write_attempts=%u,enable=0,hb_tx=0,nmt=0,rpdo=0,sync=0,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
+       ok?"COMPLETE_REQUESTED_MODE_SWITCH":"INCOMPLETE",edges,requests,reads,writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
+    printf("Maintain independent isolation; no automatic rearm, motion, active-mode or pending-clearance proof.\n");
+}

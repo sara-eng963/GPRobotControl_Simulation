@@ -2,6 +2,8 @@
 set(TEST "D01" CACHE STRING "ESP32 motor test (D01-D12)")
 if("${TEST}" STREQUAL "DPROD")
     set(TEST_SRCS "DPROD.c")
+elseif("${TEST}" STREQUAL "DMODESW")
+    set(TEST_SRCS "DMODESW.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DMODE1")
     set(TEST_SRCS "DMODE1.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DMODE3")
@@ -160,4 +162,8 @@ endif()
 
 if("${TEST}" STREQUAL "DM7D2" AND (NOT "${TEST_JOINT}" STREQUAL "1" OR NOT "${TEST_NODE}" STREQUAL "1" OR NOT D2D_TX_IDLE_FENCE))
     message(FATAL_ERROR "DM7D2 requires J1/node1 and D2D_TX_IDLE_FENCE=ON")
+endif()
+
+if("${TEST}" STREQUAL "DMODESW" AND (NOT "${TEST_JOINT}" STREQUAL "1" OR NOT "${TEST_NODE}" STREQUAL "1" OR NOT D2D_TX_IDLE_FENCE))
+    message(FATAL_ERROR "DMODESW requires J1/node1 and D2D_TX_IDLE_FENCE=ON")
 endif()
