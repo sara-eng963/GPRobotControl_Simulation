@@ -1,0 +1,12 @@
+{
+  "sdk_reference": "051e4c4eb20346e043cdd47bc388fde75ff8af63",
+  "sdk_files_sha256": {
+    "components/esp_driver_twai/esp_twai.c": "a3f82d4c301d6bc83306e94ec520ddc191e3f0f87b4514826ac493e52df43a9b",
+    "components/esp_driver_twai/esp_twai_onchip.c": "99ed427efff74bdfe3664e831d17059efa330b6ba5238c46ff95e942748d5ffc",
+    "components/esp_hal_twai/twai_hal_v1.c": "229465dec2a2c8e9a38dc8c6ffd9bed1f588ce6598df46d3d71a34d767f03c86",
+    "components/esp_hal_twai/esp32/include/hal/twai_ll.h": "2f8250ab97e69a7a27b4de7d298dadd8844542c19a8ae00ee403d1dfda0e9ee3"
+  },
+  "evidence_snapshot": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+  "sara_reference": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+  "warning": "Reference hashes do not certify all original tested binaries or local worktrees."
+}

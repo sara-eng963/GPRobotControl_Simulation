@@ -1,0 +1,4 @@
+requested=0 bitrate=1000000 BRP=4 PROP=4 SEG1=10 SEG2=5 SJW=2 sample=75.00%
+requested=750 bitrate=1000000 BRP=4 PROP=4 SEG1=10 SEG2=5 SJW=2 sample=75.00%
+requested=800 bitrate=1000000 BRP=4 PROP=4 SEG1=11 SEG2=4 SJW=2 sample=80.00%
+requested=875 bitrate=1000000 BRP=4 PROP=4 SEG1=12 SEG2=3 SJW=1 sample=85.00%

@@ -1,0 +1,725 @@
+{
+  "scope": "Read-only source and evidence snapshot; hashes authenticate repository copies, not original hardware runs",
+  "documents": [
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/EXTENDED_TESTS.md",
+      "sha256": "4786f12f777c7c7010729c7b4edb825584c16849c160867bb91aca8cbae781ee",
+      "bytes": 20816
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH06V_NEXT_PLAN_2026-12-15.md",
+      "sha256": "d7f1515f02447ef081bffee681addbd1bfb2ca1e0f1e436981515b2bd2e8ffe1",
+      "bytes": 1655
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_BUILD_RESULT_2026-12-15.md",
+      "sha256": "5d4721e47efdb818200de32f44fdd019cfe843851d17e901af710eb07b113c81",
+      "bytes": 1316
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_BUILD_VERIFICATION_2026-12-15.md",
+      "sha256": "5149ed2ebfdb7c6826879e1fd2c2badcb4e200d7d0150823f0287010014218c8",
+      "bytes": 1546
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_FULL_EVIDENCE_2026-12-15.md",
+      "sha256": "14d14bc5377f30059adf331e00117c7ade5b0f6787889cfc3edd0fc48298b43d",
+      "bytes": 2866
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_HARDWARE_RESULT_2026-12-15.md",
+      "sha256": "fc78a1cdeedd01877344ab2c951524707b6387e706f3ff860c73aa66e629c00e",
+      "bytes": 2845
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_LOCAL_PREPARATION_2026-12-15.md",
+      "sha256": "626938d34592abe980d43dbefb0a6af0bbb4560843289ff2ea82daeafa83b464",
+      "bytes": 889
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_CH15_READ_ONLY_PLAN_2026-12-15.md",
+      "sha256": "cbb0fdd92bd21c3f29a0da2f3883af3d4971c73832d5f941a272c6e1635c3225",
+      "bytes": 2986
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_COMMON_REGRESSION_REFERENCE_2026-12-15.md",
+      "sha256": "414b260d57923cd1beef6bf2bd43dd57ad7b0411f1452aabe60fae6e7ecbc812",
+      "bytes": 2749
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D02_POST_REPAIR_750_FAILURE_2026-12-15.md",
+      "sha256": "484d236c496db6b5ac120ea5f7efc54303249b04ce18429958efa66734ae9d20",
+      "bytes": 2475
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D02_POST_REPAIR_FENCE_FAILURE_2026-12-15.md",
+      "sha256": "1cbee931e7971fa16efd27dde6564cd09f6eab8cbcfd1a12b69c2f2257b9af44",
+      "bytes": 2637
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D02_POST_REPAIR_STRICT_FAILURE_2026-12-15.md",
+      "sha256": "f769303ee60eb7c6806f7b21f75f25ba442dd07e54206cb01b69c58cc2b459a1",
+      "bytes": 3123
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D02_STATUS_ONLY_COMPARISON_PLAN_2026-12-15.md",
+      "sha256": "2ff609677d02c06f5dea9a896f9b03cf107d1c3e3f786bcf495dbc482e6bb8cc",
+      "bytes": 2070
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D02_STATUS_ONLY_RESULT_2026-12-15.md",
+      "sha256": "98dc922d384fc6cc25d22e0663d1092f54b1a896a63b15f588c2fcd8bb54bf23",
+      "bytes": 2316
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D03R_POST_WIRING_REPAIR_RESULT_2026-12-15.md",
+      "sha256": "c970ec547786ad8526eb13fdca67a736e80ed2350cb4874b6d53a8836e1871b5",
+      "bytes": 2485
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D03S_REGRESSION_RESULT_2026-12-15.md",
+      "sha256": "17420c222c692e796a51ede96253d29dca807d3e965d3d2ced095f6440abc2c2",
+      "bytes": 3967
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04E_120S_REPEATED_SILENCE_2026-12-15.md",
+      "sha256": "2c7c17a4f5814d4000a4e3a603ae8b6a80bbce0cca8491facf00a02ca7e5efb3",
+      "bytes": 2595
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04E_NO_TRAFFIC_RESULT_2026-12-15.md",
+      "sha256": "1e20deb1e21717cbb81207a79b541a3481197112094ebcb172bce6a39c59a676",
+      "bytes": 2070
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04E_REPEAT_PROVENANCE_2026-12-15.md",
+      "sha256": "211a31c8121dacd3e67bf03f320455783966fd8da89bff5795177413213b8122",
+      "bytes": 1067
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04E_TRAFFIC_RETURN_2026-12-15.md",
+      "sha256": "a612c57bf2a1ef4e8c0ec85db7256a3fc0ea35b1025afb0ccca7adb2e61e464c",
+      "bytes": 2380
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04E_WIRING_REPAIR_PASS_2026-12-15.md",
+      "sha256": "312cd6770e930479e2a624eb1122a0bd094bf1d0e7310807bde0e9403b7b7a5d",
+      "bytes": 1803
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D04_FINAL_BATCH1_FAILURE_2026-12-15.md",
+      "sha256": "a67d89cca85b90739f8823cd1e52991171568e1c8b015cc7b47b06abb7e86878",
+      "bytes": 2467
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D05D_AUTHORIZATION_CANCELLED_2026-12-15.md",
+      "sha256": "ef13b425d6d8b8c1c030441f3aaef8ed87e7da7cc59a020fe8f142a45a4eb706",
+      "bytes": 814
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D05D_REGRESSION_RESULT_2026-12-15.md",
+      "sha256": "c81433093fbbb4956793ec8df7e7b5bae38fe97029c7701e86670e4c5060d552",
+      "bytes": 3632
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D06C_ACK_FAILURE_DETAIL_2026-12-15.md",
+      "sha256": "a1fde625f9fa8d078e44a2242b07b3db18a83d920d88494b6d1146f4cc99c88e",
+      "bytes": 1493
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D06C_FAIL_SUMMARY_2026-12-15.md",
+      "sha256": "b43aefc9afc6eea5c7925fd1a1ffea6b786bfe1c4c4f2578d92d1045e3136af8",
+      "bytes": 872
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_D08Y_ISOLATED_RESULT_2026-12-15.md",
+      "sha256": "f2d73fbc9a0a0f0687f4a73231bb05aa3296265e2cafc245a7c72407f54d4541",
+      "bytes": 4532
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DACKN_BUILD_RESULT_2026-12-15.md",
+      "sha256": "04027b9278e7ddccf4330021593dc2706187bc6e7900d801cf298e99fb740656",
+      "bytes": 2342
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DACKN_HARDWARE_RESULT_2026-12-15.md",
+      "sha256": "a4d262353062e4073943c76cbd3fc9a5d0444df1f0e773043d7c4edc185dafb6",
+      "bytes": 5282
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DACKN_PLAN_2026-12-15.md",
+      "sha256": "f05ef0581e81685ca924aa935cf848b6a9b9901329bcd855d40de39b1ee82e21",
+      "bytes": 4153
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DACKS_BUILD_RESULT_2026-12-15.md",
+      "sha256": "e2d79a3803accae91e8674434cb03e28c6f475e41061686a16b6579d14d7242e",
+      "bytes": 2227
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DACKS_HARDWARE_RESULT_2026-12-15.md",
+      "sha256": "e1d639a5cf4a8c89dbf956296e1c562f139e3267f682fec6b87729116c8c9682",
+      "bytes": 4541
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_BUILD_RESULT_2026-12-15.md",
+      "sha256": "56c06dbf4b17652026fe821dd442d35a1b47854e8e92e0cb47713dadc6b765cc",
+      "bytes": 2102
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_IMPLEMENTATION_PLAN_2026-12-15.md",
+      "sha256": "627a242bff002cde4ef3e7e194c0cba755e449757b0521366649facee70d73a8",
+      "bytes": 3996
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_PREPARATION_BLOCKED_2026-12-15.md",
+      "sha256": "fc85b2e6a8f3d9cae73a13029d36d221e74964bc18ec3a5478c411e613836cff",
+      "bytes": 1696
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_PREPARATION_RESULT_2026-12-15.md",
+      "sha256": "69480a0971aea53bb0251dd12c4ac8b9861377727a88472ba87f8ddcb48c538b",
+      "bytes": 1579
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_R_CONNECTED_RESULT_2026-12-15.md",
+      "sha256": "403c5538d97a08997c6e56194f35b9f06996e01a551f532080ed175185e9a80e",
+      "bytes": 4599
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DECC_X_ISOLATED_RESULT_2026-12-15.md",
+      "sha256": "31d1473bdd0a9a1b167d13103c9f0f9984650e6c9a972eb5c281ce9931bb74a7",
+      "bytes": 3557
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DPROD_CLEAN_TRANSPORT_2026-12-15.md",
+      "sha256": "37e56be25b12dce849d90d5b1f5c842d83490d40a7577ee91fc3e4f9042bfded",
+      "bytes": 1872
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DPROD_FULL_ASSESSMENT_2026-12-15.md",
+      "sha256": "541c083da00cdef096350b93b62023e0776721ab2e4b9563e731a3a152072937",
+      "bytes": 3088
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DPROD_TPDO4_MAPPING_CONFIRMED_2026-12-15.md",
+      "sha256": "62dc40a02876cc808b1bf2fbe2509445dcde3fbadcc428faf6dca71e2db072c7",
+      "bytes": 945
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DREG4P_BUILD_REVIEW_2026-12-15.md",
+      "sha256": "b8d5bbbb962552e3a0e4a47457d60c1c80823bc86d20d2b21f878dcb39c09f36",
+      "bytes": 4926
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_DREG4P_HARDWARE_RESULT_2026-12-15.md",
+      "sha256": "0d5ac35a2f0bf42d9d8af216e7c7635305ce4961e3c6f6f2fa1e3e9518ec1f0b",
+      "bytes": 5087
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_LOCAL_PARAMETER_SEARCH_RESULT_2026-12-15.md",
+      "sha256": "c1ac4df59101bca6ea9d1facd59da473413e8d12f8c55046ff1c02dda58cbf4b",
+      "bytes": 1187
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_NEXT_PRODUCTION_PROBE_PLAN_2026-12-15.md",
+      "sha256": "8d422b22efc4961fad676ffa5f2eb29bf15d36efb9722dea7784db00ddf62b92",
+      "bytes": 2370
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_OPTIMIZED_REGRESSION_PLAN_2026-12-15.md",
+      "sha256": "52e46697ee9a6f3d947634fc0079cee5fbf95d60cafcd00454ab3997eb10fed5",
+      "bytes": 4040
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_OPTIMIZED_REGRESSION_RETURN_2026-12-15.md",
+      "sha256": "46c7d78bfe3eb8a0da99e292c342e15f6ef5477843a0d9130540acc8c31fc3af",
+      "bytes": 2342
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PARAMETER_EVIDENCE_MATRIX_2026-12-15.md",
+      "sha256": "dfad4e5c19b4d45bd1346480f6b912a3ba028a7e4127f667702e4e80a1ef2ae1",
+      "bytes": 5127
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_POST_REPAIR_TYPE255_READBACK_PREOP_RESTORE_PLAN_2026-12-15.md",
+      "sha256": "d55d0b9a585c7fa76352e973361e8598fa3105daeac69afaddac0006749024b5",
+      "bytes": 2675
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_POST_REPAIR_VERIFY_HANDSHAKE_BLOCKED_2026-12-15.md",
+      "sha256": "e66fbea0988fcdd76a5f671e670899d4ed95117edde71553eda6972313c9137f",
+      "bytes": 1179
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_MAX_POSITION_TIMEOUT_2026-12-15.md",
+      "sha256": "957154bcf7bc55681468c4a5df259097727467400364ab2dbf19179d149adf5e",
+      "bytes": 1698
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_MODE_DISPLAY_HEARTBEAT_BLOCKED_2026-12-15.md",
+      "sha256": "ee8216d4ec7b5898db80d40207edf2f6188302d5729d1a8d64535519a265cb8f",
+      "bytes": 2284
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_MODE_DISPLAY_HEARTBEAT_REPEAT_2026-12-15.md",
+      "sha256": "3f18aaa862c3bd899e59183b3766cb60729d4bb8d00c2b0c54ade76cb5931954",
+      "bytes": 1587
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_MODE_DISPLAY_TIMEOUT_2026-12-15.md",
+      "sha256": "591ca7c1ab5e6f7b4f1a7d75901c6173ee7f954b57df718d5395ce404b5995a2",
+      "bytes": 1865
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_REGRESSION_PLAN_2026-12-15.md",
+      "sha256": "b23c3daec7ff6aea7eb5efc39c65664d2c59c3f2a22a1c5cf6a4e890047b6f22",
+      "bytes": 3521
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_RESTORE_VERIFIED_2026-12-15.md",
+      "sha256": "7ca1b85c787fb566a25ead36066ca93667862c10ef44e3b3bdaa6219fd2bf2fc",
+      "bytes": 2456
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_V21_FIRST_CAMPAIGN_RESULT_2026-12-15.md",
+      "sha256": "ab83376c0bc10795529dbd071c477cec44a4becdddbeb0f713a5f43b9571fd21",
+      "bytes": 3042
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_V22_LIVE_RESET_CAPTURE_2026-12-15.md",
+      "sha256": "566dec527cb4663ab7c5643e44b2035f969b667cd76c3c40dad04e558137f5f9",
+      "bytes": 2131
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_PREOP_V2_STARTUP_FIX_2026-12-15.md",
+      "sha256": "ec2a32eaf195c0d7b1e7d31c9d9282df2a36b73a14bfedfa2fde02183bceacb3",
+      "bytes": 2577
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RECOVERY_REGRESSION_V1_2026-12-15.md",
+      "sha256": "4c59fe131903fd59d0bb6de8668c77ee38a27c93580b4a3ff624757803c40568",
+      "bytes": 4251
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_REGRESSION_OFFLINE_CHECK_2026-12-15.md",
+      "sha256": "b997b7ff4d9a71844586f7b358609df3e7bec218370892c703952c9207f5b8c4",
+      "bytes": 1990
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RPDO4_POST_REPAIR_WRITE_UNCONFIRMED_2026-12-15.md",
+      "sha256": "2b68e436738921fdd30377041b6785d69aee890352335df89b29275d7463324d",
+      "bytes": 2827
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RPDO4_RESTORE_PLAN_2026-12-15.md",
+      "sha256": "e6a9f602de436e4b1c59d381c727dc6f181ee28e228dc3ff6aef3eaa5ee92e39",
+      "bytes": 2888
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RPDO4_RESTORE_RESULT_2026-12-15.md",
+      "sha256": "5a83697ba94b9dd2c1b207f63954b142d4a70071d979e5c468246d4576003808",
+      "bytes": 2728
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_BUILD_RESULT_2026-12-15.md",
+      "sha256": "323a03c6d6f1ae79dfad70b7ebf00135863342ff4107466d72df71af1b3e3b42",
+      "bytes": 1779
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_D03R_HANDSHAKE_BLOCKED_2026-12-15.md",
+      "sha256": "5e320708a78907428f16a8333f257dea6c3f1480737819300cd1fd3510572058",
+      "bytes": 1716
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_D03R_RESULT_2026-12-15.md",
+      "sha256": "c96ecbfebf317471bb735b81b186d3d019c40995d1a1d310d86c2929f53efb91",
+      "bytes": 2594
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_D03S_HANDSHAKE_BLOCKED_2026-12-15.md",
+      "sha256": "d31502decb246c031c358105da5da502ae04d0a0ae650a6e302bb76cc2312e3c",
+      "bytes": 1594
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_D03S_RESULT_2026-12-15.md",
+      "sha256": "f9a760f6e628fcebf665f118cbb565f05d3c6ee4e68eeb4a8ed955aba28629e9",
+      "bytes": 3876
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_RREG_FIRST_CAMPAIGN_RESULT_2026-12-15.md",
+      "sha256": "c028be7a7e83b45a81ca8e446e44344ad0a27cfd41d3b59edaeddc21e21c79f1",
+      "bytes": 4020
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_SINGLE_CONTROLLER_ISOLATION_PLAN_2026-12-15.md",
+      "sha256": "853f563387a65c103727b19f4806e49d53847b0a1e3f7ab3ef4d3a8809869709",
+      "bytes": 3657
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_TARGETED_PARAMETER_PLAN_2026-12-15.md",
+      "sha256": "20097471ae07ff958fff73759b785169c6bb0622e6d0dae6974d43a85ca6fa95",
+      "bytes": 2319
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_TEST_COVERAGE_AND_REMAINING_GATES_2026-12-15.md",
+      "sha256": "ae55934c55b9aa6470632f5ed956c828f686afa1ac5ecccbfa1ca3d3adefe07f",
+      "bytes": 5493
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_TRANSPORT_INVESTIGATION_2026-12-15.md",
+      "sha256": "20114ff268c775d600c8157b9d3bd182279fcb540e2d8653eb2cd8d069bfeaa7",
+      "bytes": 11083
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_TWAI_ECC_SOURCE_AUDIT_2026-12-15.md",
+      "sha256": "a2ea55b77a5660ce7f0d9e5ba184f61086e276519a40e6cca161d2b5b08f54de",
+      "bytes": 2800
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/OFFLINE_ESP32_BATCH3_J6_PASS_2026-12-15.md",
+      "sha256": "475589662e58ac7aa5f6d349a7296a4f115bb01f8c058be1996ec0c70ad4c579",
+      "bytes": 2225
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/OFFLINE_HOST_BATCH3_FAILURE_2026-12-15.md",
+      "sha256": "7d9d3e0de5d45c9ae0d545a52c414d5674f735d1b14f935199beb4def60d3e86",
+      "bytes": 1066
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/OFFLINE_HOST_BATCH3_WSL_PASS_2026-12-15.md",
+      "sha256": "6c5301007d1f763870733fb01b8a3c1e34b7df04987aa0a0dbb15f2b3a7076c8",
+      "bytes": 1352
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/OFFLINE_HOST_COMPILER_INVESTIGATION_2026-12-15.md",
+      "sha256": "a132a7c70cdfd48a43b8a7e017e8357ccaa384158386f5415f5d7416a1ec39ee",
+      "bytes": 1272
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/OFFLINE_HOST_WSL_WORKTREE_FIX_2026-12-15.md",
+      "sha256": "acc8aa11d2cce056e8a401df6a37a1ab3d8d17a0f2d5c6341e8944455d29460b",
+      "bytes": 1984
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/PAIRED_TESTS.md",
+      "sha256": "7ddea0f0b730605c88fd55b066779ced74362f783db1ab2f867f146cef0e3972",
+      "bytes": 2646
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/README.md",
+      "sha256": "c7f067a0c283fb7cd6e91c76becf7e29474e88456ff42855292227e1575931d9",
+      "bytes": 3526
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/CAN_HARDWARE_AUDIT.md",
+      "sha256": "43b3ec4317b1008937a161f7bd6ff302ca99453b94b88aeae1ee5bddea3c7b80",
+      "bytes": 73887
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/CAN_HARDWARE_AUDIT_J4.md",
+      "sha256": "806a26937c23d264ce01243da196404f9eca940f0f805a309cbd659cdd2294b3",
+      "bytes": 36243
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/CAN_HARDWARE_AUDIT_J5.md",
+      "sha256": "7af6a74a3d8221276d0cff9d90547de21900358c8a692661ba24135b242211bb",
+      "bytes": 5266
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/CAN_HARDWARE_AUDIT_J6.md",
+      "sha256": "2dfd7632183a206bf750b1af7848321f04bd7113bffd3c0b9461fff4361b0e64",
+      "bytes": 81146
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/D01A_ACK_ISOLATION_PROPOSAL.md",
+      "sha256": "3db40febd93cf62bbc2ae82edb90bcfab8ca08acc5ea40481655e09f66c45e9c",
+      "bytes": 4643
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/J4_D01A/README.md",
+      "sha256": "8275e153caa2802cd7df93c36a8a9fa3707ddeccbedfc0702f224b3a3a9c3923",
+      "bytes": 3758
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01.md",
+      "sha256": "d0559bfb9c5a8c2c24aecf0708d9afe6ea6d71740b990fef06c42a6f381a2c3f",
+      "bytes": 1485
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_A.md",
+      "sha256": "fb60d479488bfb8ea849af4beb294cd45c78b6cbea822337653999f23b643fa6",
+      "bytes": 2388
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_B.md",
+      "sha256": "be41e9dedd750b5bae45a2fa136de5b80b2948ceac7b5a7e6745ed24cd1f6ec5",
+      "bytes": 2345
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_P.md",
+      "sha256": "c8fb584d16c2a93f6534bb0dc5b23921f96c8188d2bd079c1ce079eaf3a2d3ca",
+      "bytes": 1509
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_P_new_hardware.md",
+      "sha256": "1a80b99c7a4a869e91a11af6c6fa22cf69ddb58dfe2296f6fb707cd2e8105800",
+      "bytes": 1344
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_P_post_config.md",
+      "sha256": "96a7e54e07aed90600974b1004231adb9390a08c8aa5e009083e4b6020a3e8cf",
+      "bytes": 1284
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01A_P_post_config_corrected.md",
+      "sha256": "3873ad2a19953c45da89a6b0d94f38b203c8577720d455525c369187dd64b56d",
+      "bytes": 1785
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D01_new_hardware.md",
+      "sha256": "b92e22f679a496a047a2d78569df82c5efbd1d555b2ad061d5a883ce431f14b5",
+      "bytes": 1088
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D02_run01.md",
+      "sha256": "333146cf6fac39f72e91f2643c74e510e2e3f3533f503d1a68cbec90e439ac53",
+      "bytes": 3464
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D02_run02.md",
+      "sha256": "f2ec89ca0c0233d309914e7e8ab92931f0a4b760cf142932d93615541332b09f",
+      "bytes": 2256
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D02_run03.md",
+      "sha256": "d9a282a152249af8fde8ad0a6e88ec39498b01cebb09aba11a321dbb37a6d8d0",
+      "bytes": 2178
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D02_run04_post_config.md",
+      "sha256": "a5f71044ba129deeaec672a3b444d729baa3dfdbbd8b084ebebc4a2bc9650c83",
+      "bytes": 2570
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_all_partial.md",
+      "sha256": "6cb78a4a53306c5c2c6afd577a0c678837d598e43916668a6f3c76df83786ba8",
+      "bytes": 2723
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_new_hardware.md",
+      "sha256": "5242a725489b9733df186573a58287851095aa0fdc8950ec8cff2e587dc3b354",
+      "bytes": 1771
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_post_config.md",
+      "sha256": "a5dcc49b2ba146abca99064c2d5f5131181eeb32e61aba2f9fd29d007d4246c7",
+      "bytes": 1857
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_post_config_cold_pass.md",
+      "sha256": "823768e53a9753f80d9aca2a87e5554bc7d51126eb2a24b5a851df6db4a0089e",
+      "bytes": 2360
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_post_config_preflight.md",
+      "sha256": "a3134e55f755cc51308a9ae8f12f27d5e5002f9d72575ba0f52d5dd16874d444",
+      "bytes": 2227
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D03_snapshot_partial.md",
+      "sha256": "bf190c004ec190a0efa6d8043235a6f17586879da56ebc8303f8ca5da9f438eb",
+      "bytes": 2378
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_D04B_precheck_stop.md",
+      "sha256": "eb86404e5ebb69cb8ae14b3dbe753664f98dd26d9beb955ab4331da54f8c8c9c",
+      "bytes": 1892
+    },
+    {
+      "revision": "e42e71268bf3dff6aadf4b08d874a450755216ce",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/evidence/j4/2026-12-12_vendor_configuration.md",
+      "sha256": "4249a6ad05b96b3500e5f821fbe0c13d7613e4060132b272351c8167ffea2510",
+      "bytes": 1822
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/CAN_HARDWARE_AUDIT.md",
+      "sha256": "eaa76bc43862ee275ec02bb569fc0858584d75715d1da7c402534d11cf48bdd3",
+      "bytes": 308775
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/ESP32_TWAI_BACKEND_AUDIT.md",
+      "sha256": "711bfc9398037a2f106d3480a347dab3975e3b818e4bc63d81cc1ee31cffbd25",
+      "bytes": 42289
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/IMPLEMENTATION_CHECKPOINT.md",
+      "sha256": "09994a5ccc8a2ed0bd3121e270de30bf2a0e991d26f932f1ef0b20e07a813e82",
+      "bytes": 4022
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/J1_Qualification.md",
+      "sha256": "aced7f2900fdea6b5f532489e1ee86bfa691b1f334e3696c030043da14d817d2",
+      "bytes": 11738
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/J2_Qualification.md",
+      "sha256": "6d202350fd448663af0a8a3f3aeda809d4a0a0564f69cdd736a3b4146b2b3597",
+      "bytes": 26354
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/J3_Qualification.md",
+      "sha256": "0d733d6fd42abb984697c5b6e996a3d4f8c386edf8d969fd9b9df2a88b55783d",
+      "bytes": 3389
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/REGRESSION_RUNBOOK.md",
+      "sha256": "6f59b36b8212ce7455ee1297868027927120856d0fee2859997dbc1d6cb74a65",
+      "bytes": 42033
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/SHARED_TEST_RUNBOOK.md",
+      "sha256": "b16549ab672cae3261e0030c538fdacc95029fac6ecf03da2c4f49a2d6303327",
+      "bytes": 8019
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/tools/REGRESSION_WORKFLOW.md",
+      "sha256": "bdc083866500a5f8dd881a4aee5dfc44445750d5dc133ce1831e6071a43c4402",
+      "bytes": 5520
+    },
+    {
+      "revision": "0a7918807e034129e9f0c3e9170582d4cfef2864",
+      "path": "Firmware/ESP32/Tests/ESP32_Motor_Testing/tools/regression_inventory.json",
+      "sha256": "d4c72efb3036e734b6a56b8ffc29014fc7cad45923f5c9aff429e26bf5714a28",
+      "bytes": 69678
+    },
+    {
+      "revision": "1b24c41e57e8e49c49e5a4d6001a40f3f3919a76",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_STATIONARY_RECOVERY_BUILD_PASS_2026-12-15.md",
+      "sha256": "ff5b4e7772923fd6be36f9756d834e26ce1a7e232b76e94fb6bd4cbda228b392",
+      "bytes": 1176
+    },
+    {
+      "revision": "1b24c41e57e8e49c49e5a4d6001a40f3f3919a76",
+      "path": "Firmware/ESP32/Tests/CAN_Characterization/J6_STATIONARY_RECOVERY_CANDIDATE_2026-12-15.md",
+      "sha256": "c9719d3f88480919cb494dc985808c1c924179dad1be57684ceb398f649350f9",
+      "bytes": 3986
+    }
+  ]
+}
