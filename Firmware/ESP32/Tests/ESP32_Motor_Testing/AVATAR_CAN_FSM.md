@@ -95,7 +95,7 @@ stateDiagram-v2
 | 1603:01 RPDO4 map | 607A0020 | 607A0020 | Target position |
 | 1803:02 TPDO4 type | FF | FF | Verified |
 | 1A03:01/02 TPDO4 map | 60640020 / 60410010 | Same | Actual position and status |
-| 261C vendor SYNC control | 0 | 0 at D04K | No SYNC sent; later value not sampled in D04N |
+| 261C vendor SYNC control | 0 | 0 at D04K and post-N10 D05-d | No SYNC sent; independent of RPDO4 type1 |
 | 6081 profile speed | 1500 | 0 at D04N | Cause of change unisolated |
 | 6083 acceleration | 20000 | 20000 | Observed retained |
 | 607A target cache | 0 | 0 at D04N | Not equal to 6064; NOT neutral |
@@ -125,7 +125,8 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
 | P04 | Actual-mode verification | Open, 6061 timeout | Open, 6061 timeout | Not run |
-| P05 | SYNC/cache behavior, 261C semantics | Open | Partial AS/AT/AF | Not run |
+| P05 | SYNC/cache behavior, 261C semantics | 261C=0 retained post-N10; functional SYNC open | Partial AS/AT/AF | Not run |
+| P06 | Alarm-state fresh actual-position cache write/readback, CW0000 | Pending D05-f | Review exact context | Not run |
 
 All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Revised D05-b uses five signed-velocity/position samples in each of the alarm-entry, recovered PRE-OP, and post-disable windows, plus the control response sample. Diagnostic raw velocity values restricted to 0/+1/-1 and a total encoder span of at most two counts across the session, based on J1 prior stationary evidence and existing neutral-reference convention. All other inhibition/state/zero-demand checks retained, with rated-voltage readback and explicit RPDO4 type check. This is not a calibrated movement limit or proof of physical inhibition. Revised D05-b stopped at 3 samples with encoder span 3 (bound 2), no heartbeat restoration or write, 19/19 TX. D05-n completed 60 feedback pairs in 04/0020: span4, net delta2, 59/60 near-zero, clean transport. Outlier raw value unavailable in supplied summary. Do not widen C07 guard; C08 is a distinct alarm-state disable-only observation with no heartbeat restoration. Corrected D05-q completed on J1: one CW0000 acknowledged and read back, HB04/alarm0020 retained, 38/38 TX, no errors/drops. Exact final SW omitted from summary (accepted set 0414/0434). Encoder endpoints differ by three counts; not physical stop proof. C07 remains open. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
 

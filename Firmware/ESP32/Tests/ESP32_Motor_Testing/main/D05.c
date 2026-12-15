@@ -536,6 +536,69 @@ done:
     printf("No further heartbeat or commands. Maintain independent inhibition. No physical stop, target neutrality, motion or restart qualification.\n");
 }
 
+/* P06: isolated alarm-state cache write/readback, not a motion test.
+ * Reuse existing C07 diagnostic feedback envelope without relaxation.
+ * No heartbeat restoration, NMT, enable, RPDO or SYNC. */
+static void j1_alarm_cache(void){
+    uint32_t sw=0,old_target=0,pos=0,speed=0,after_sw=0,after_target=0,after_pos=0,after_speed=0;
+    uint32_t sync=0;
+    unsigned attempted=0,acked=0;
+    bool ok=false;
+    CanFrame tx={0};
+    if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_CACHE_BLOCKED\n");return;}
+    can_twai_init(&prep_bus);
+    prep_require_alarm=true;
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(4U)||
+       !j1_c09_snapshot(0x20U,&sw,&old_target,&pos,&speed)||
+       sw!=0x0414U||old_target!=0U||
+       !prep_read_eq(0x1005,0,4,0x80U)||
+       !prep_read_eq(0x1403,1,4,0x501U)||
+       !prep_read_eq(0x1603,0,1,1U)||
+       !prep_read_eq(0x1603,1,4,0x607A0020U)||
+       !prep_read_eq(0x261C,0,2,0U))goto done;
+    for(unsigned i=0;i<5U;++i){
+        if(i&&!wait_until(esp_timer_get_time()+50000LL))goto done;
+        if(!prep_read_object(0x606C,0,2,&speed)||
+           !prep_read_object(0x6064,0,4,&pos)||
+           !j1_stationary_value(speed,pos))goto done;
+    }
+    if(!prep_read_eq(0x6040,0,2,0U)||!prep_read_eq(0x6041,0,2,sw)||
+       !prep_read_eq(0x260E,0,2,0x20U)||!prep_read_eq(0x6060,0,1,7U)||
+       !prep_read_eq(0x607A,0,4,old_target)||!prep_read_eq(0x6081,0,4,0U)||
+       !prep_read_eq(0x60FF,0,4,0U)||
+       !prep_read_object(0x606C,0,2,&speed)||
+       !prep_read_object(0x6064,0,4,&pos)||
+       !j1_stationary_value(speed,pos))goto done;
+    int64_t sampled=esp_timer_get_time();
+    if(!canopen_sdo_build_write_u32(NODE,0x607A,0,pos,&tx)||
+       tx.id!=0x601U||tx.dlc!=8U||tx.data[0]!=0x23U||
+       tx.data[1]!=0x7AU||tx.data[2]!=0x60U||tx.data[3]!=0U||
+       tx.data[4]!=(uint8_t)pos||tx.data[5]!=(uint8_t)(pos>>8)||
+       tx.data[6]!=(uint8_t)(pos>>16)||tx.data[7]!=(uint8_t)(pos>>24)||
+       !prep_before_sdo()||esp_timer_get_time()-sampled>20000LL){
+        prep_fail("P06_FRESH_CACHE_GUARD");goto done;
+    }
+    ++attempted;
+    if(!prep_exchange(&tx,0x607A,0,0,true,NULL))goto done;
+    ++acked;
+    if(!j1_c09_snapshot(0x20U,&after_sw,&after_target,&after_pos,&after_speed)||
+       after_sw!=sw||after_target!=pos||
+       !j1_stationary_value(after_speed,after_pos)||
+       !prep_read_object(0x261C,0,2,&sync)||sync!=0U||
+       !prep_observe_state(4U)||
+       !prep_read_eq(0x6040,0,2,0U)||!prep_read_eq(0x6041,0,2,sw)||
+       !prep_read_eq(0x260E,0,2,0x20U)||!prep_read_eq(0x607A,0,4,pos)||
+       !prep_read_eq(0x261C,0,2,0U)){
+        prep_fail("P06_POST_WRITE_GUARD");goto done;
+    }
+    ok=true;
+done:
+    can_twai_print_status();
+    printf("D05_J1_CACHE_END,%s,attempted=%u,acked=%u,old=%08" PRIX32 ",sample=%08" PRIX32 ",readback=%08" PRIX32 ",actual=%08" PRIX32 ",sync=%04" PRIX32 ",span=%" PRId64 ",reason=%s\n",
+        ok?"COMPLETE_REGISTER_ONLY":"STOPPED",attempted,acked,old_target,pos,after_target,after_pos,sync,j1_position_max-j1_position_min,prep_failure?prep_failure:"NONE");
+    printf("No recovery, SYNC or further commands. Maintain independent hardware inhibition. A target readback is not physical neutrality or motion qualification.\n");
+}
+
 static bool setup_j1_disable_entry(void){
     uint32_t voltage=0;
     if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
@@ -1146,7 +1209,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n'||first=='q'||first=='h')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n'||first=='q'||first=='h'||first=='f')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -1212,6 +1275,7 @@ void app_main(void){
     printf("n = J1/node1 04/0020 read-only feedback characterization (60 pairs; no recovery or writes).\n");
     printf("q = J1/node1 04/0020 alarm-state disable-only observation; one CW0000, no recovery.\n");
     printf("h = J1/node1 watchdog recovery with CW0000 retained (N10); heartbeat only and SDO uploads.\n");
+    printf("f = J1/node1 alarm-state fresh actual-position cache write/readback (P06); no recovery or SYNC.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     run_selected(choose_test());
@@ -1219,6 +1283,15 @@ void app_main(void){
 static void run_selected(int choice){
     if(!choice)return;
     if(choice=='n'){j1_stationary_observe();return;}
+    if(choice=='f'){
+        if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_CACHE_BLOCKED\n");return;}
+        printf("D05-f: one fresh actual-position cache write in existing 04/0020 with CW0000. Target write may have undocumented effects. ONLY with independently verified continuous hardware torque inhibition with CAN logic alive, rated supply, secured unloaded fixture, independent cutoff and sole controller. No heartbeat restoration, NMT, enable, RPDO or SYNC. Enter F then Enter to confirm; otherwise cancel.\n");
+        fflush(stdout);
+        int first=0;unsigned count=0;
+        for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(count)break;continue;}if(!count)first=c;if(count<2U)++count;}
+        if(count!=1U||first!='F'){printf("D05_J1_CACHE_CANCELLED\n");return;}
+        j1_alarm_cache();return;
+    }
     if(choice=='h'){
         if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_RECOVERY_BLOCKED\n");return;}
         printf("D05-h: recovery with CW0000 in 04/0020. Retained target may be non-neutral; heartbeat restoration may reactivate demand. ONLY with independently verified continuous hardware torque inhibition with logic powered, rated supply, secured unloaded fixture, independent cutoff and sole controller. Software disable or emergency cutoff alone is insufficient. Enter H then Enter to confirm; otherwise cancel.\n");
