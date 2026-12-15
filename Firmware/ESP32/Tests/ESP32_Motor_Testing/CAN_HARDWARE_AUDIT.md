@@ -1208,3 +1208,16 @@ Operator-supplied DREG4REF transcript following requested 59d991d: J1/node1, NMT
 
 ### M01 startup PWM ordering correction (15 Dec 2026)
 First DMODE1 run built and executed on ESP32; operator log: initial 2613=FFC2 (signed -62), expected 0000, four successful read transactions, idle fence 4/4, no CAN error/drop, armed=0, moves=0, hb=0, no disable attempted or verified. Manual v1.6 p14 describes 2613 as signed read-only system PWM, not a safety input. Prior J1 CW0002/SW0414 startup logs show nonzero PWM followed by zero after explicit CW0000. The test now records initial PWM, rejects nonzero PWM unless the previously observed cold CW0002/SW0414 pair and all other existing entry checks hold, and retains the explicit CW0000/readback, zero-PWM and stationary checks before further preparation. Nonzero PWM with CW0000 still rejects. All other motion, transport, independent inhibition, arm, and lockout conditions unchanged. No physical movement or disable proof in this run; corrected image not yet built or tested. Production BOOT hold unchanged.
+
+### M01 J1 Mode 1 SDO functional movement evidence (15 Dec 2026)
+Operator-supplied DMODE1 transcript after startup PWM ordering correction (branch head 64e9df9 at review; local build SHA not printed). Cold CW0002/SW0414, PWM0040, cache zero, initial actual 1800006, current-limit setting 7003, consumer 007F03E8. Explicit disable register check verified PWM0000 before preparation. Fresh reference 1800003, step 131072, profile 100 motor RPM / acceleration setting 1000. Six completed moves:
+| Command | Target counts | Settled feedback counts | Signed feedback minus target |
+|---|---:|---:|---:|
+| Absolute positive | 1931075 | 1931066 | -9 |
+| Absolute return | 1800003 | 1799995 | -8 |
+| Absolute negative | 1668931 | 1668928 | -3 |
+| Absolute return | 1800003 | 1800021 | +18 |
+| Native relative positive | 1931093 | 1931073 | -20 |
+| Native relative negative | 1800001 | 1800002 | +1 |
+
+Maximum absolute settled error 20 counts, all within the 32-count diagnostic tolerance. Mean absolute settled error 9.83 counts. Final reference deviation -1 count. During motion SW0037 and at completion SW0437 observed; signed velocity and position feedback follow commanded directions. The large peak_error field includes initial command-to-position error and is not a measured trajectory-following error. Final terminal COMPLETE_REVIEW_REQUIRED, moves=6, tx=3397, hb=165, disable_verified=1, stop_attempted=0, fault_cw0_readback=0, TEC/REC/errors/drops=0, quiet=1, reason=NONE. TX idle fence before/after=3397/3397, fail=0, error events/trace drops=0. Startup PWM correction verified on this run. Accept M01-SDO functional command and encoder-response evidence, with normal register-level disable and stationary feedback verified. Physical direction/visual stop observation not separately supplied; no independent angle calibration, physical safety/stop certification, fault injection, PDO movement, general transport-fault containment, or production BOOT release established. Do not rerun six SDO moves merely to repeat accepted evidence. Next requested mode is Mode 3 on J1 via ESP32, then 6, 7 and mode switching; J1 Mode 3 motion test path remains to be reviewed/implemented. Keep fault lockout and physical production commissioning hold unchanged. Documentation only.
