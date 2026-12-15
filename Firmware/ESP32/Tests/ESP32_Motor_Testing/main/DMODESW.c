@@ -1,5 +1,6 @@
 /* DMODESW: one J1/node1 inhibited register-level mode-switch campaign.
- * Only requested modes 1,3,7; no enable, target changes, NMT, heartbeat
+ * Only requested modes 1,3,7; qualified cold-profile zero-only disable;
+ * no enable, target changes, NMT, heartbeat
  * restoration, SYNC, reset, or fault recovery. Mode6 excluded because
  * selecting homing can initiate motion. Continuous independently
  * verified physical torque isolation required. */
@@ -7,6 +8,7 @@
 #include "canopen_sdo.h"
 #include "esp_timer.h"
 #include "test_console.h"
+#include "drive_init.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -17,7 +19,8 @@
 static const char *why="NONE";
 static int64_t deadline,last_hb,hb_limit=1500000LL;
 static uint8_t state;
-static unsigned hb,reads,requests,writes,positions,edges;
+static unsigned hb,reads,requests,writes,positions,edges,disable_writes;
+static bool disable_window;
 static int32_t pos_min=INT32_MAX,pos_max=INT32_MIN;
 static int64_t now(void){return esp_timer_get_time();}
 static bool fail(const char *s){if(!strcmp(why,"NONE"))why=s;return false;}
@@ -56,14 +59,20 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
     CanFrame f={0};int64_t sent=0;
     if(!drain()||!fresh())return false;
     if(write){
-        if((state!=5U&&state!=0x7FU)||idx!=0x6060U||sub!=0U||width!=1U||
-           (*value!=1U&&*value!=3U&&*value!=7U))
-            return fail("WRITE_GUARD");
-        if(!canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f))return fail("BUILD");
+        if(disable_window){
+            if(state!=5U||idx!=0x6040U||sub!=0U||width!=2U||*value!=0U||disable_writes)
+                return fail("DISABLE_WRITE_GUARD");
+            if(!canopen_sdo_build_write_u16(NODE,idx,sub,0U,&f))return fail("BUILD");
+        }else{
+            if((state!=5U&&state!=0x7FU)||idx!=0x6060U||sub!=0U||width!=1U||
+               (*value!=1U&&*value!=3U&&*value!=7U))
+                return fail("WRITE_GUARD");
+            if(!canopen_sdo_build_write_u8(NODE,idx,sub,(uint8_t)*value,&f))return fail("BUILD");
+        }
     }else if(!canopen_sdo_build_read(NODE,idx,sub,&f))return fail("BUILD");
     const int64_t end=now()+50000LL;
     ++requests;
-    if(write)++writes;
+    if(write){if(disable_window)++disable_writes;else ++writes;}
     if(!d2d_send(&f,end,&sent))return fail("SDO_TX");
     while(now()<end){
         D2dRx r;CanopenSdoResponse q={0};
@@ -81,7 +90,7 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
     return fail("SDO_TIMEOUT");
 }
 static bool rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *v){return exchange(idx,sub,width,false,v);}
-typedef struct {uint32_t cw,sw,pwm,alarm,mode,sync,cache,velocity_target,position,velocity,current;} Snapshot;
+typedef DriveInitSnapshot Snapshot;
 static int32_t signed32(uint32_t x){int32_t p;memcpy(&p,&x,sizeof p);return p;}
 static int32_t signed16(uint32_t x){return x&0x8000U?(int32_t)(x&0xffffU)-65536:(int32_t)(x&0xffffU);}
 static bool snapshot(Snapshot *s){
@@ -97,16 +106,79 @@ static void report(const char *tag,const Snapshot *s){
        tag,(unsigned)state,s->mode,s->cw,s->sw,s->pwm,s->alarm,s->sync,signed32(s->cache),signed32(s->velocity_target),signed32(s->position),signed16(s->velocity),s->current);
 }
 static bool disabled(const Snapshot *s){
-    return ((state==5U||state==0x7FU)&&s->cw==0U&&
-        (s->sw==0x0414U||s->sw==0x0434U)&&s->pwm==0U&&s->alarm==0U&&
-        s->velocity_target==0U&&(s->mode==1U||s->mode==3U||s->mode==7U)&&
-        s->sync<=1U)||fail("DISABLED_ENTRY_OR_STATE");
+    return drive_init_disabled(state,s)||fail("DISABLED_ENTRY_OR_STATE");
 }
-static bool switch_campaign(void){
+static bool read_profile(DriveInitProfile *p){
+    return rd(0x2615,0,2,&p->node)&&rd(0x1017,0,2,&p->producer)&&
+        rd(0x1016,1,4,&p->consumer)&&rd(0x261D,0,2,&p->current_limit)&&
+        rd(0x6079,0,2,&p->voltage);
+}
+static int read_choice(void){
+    unsigned count=0;int first=0;fflush(stdout);
+    for(;;){
+        int c=getchar();
+        if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
+        if(c=='\r'||c=='\n'){if(count)return count==1U?first:0;continue;}
+        if(!count)first=c;
+        if(count<2U)++count;
+    }
+}
+static bool initialize(Snapshot *s,bool audit_only){
+    DriveInitProfile p={0};
+    if(!snapshot(s)||!read_profile(&p))return false;
+    report("ENTRY",s);
+    printf("DRIVE_INIT_PROFILE,node=%" PRIu32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",current_limit=%" PRIu32 ",voltage_raw=%" PRIu32 "\n",
+        p.node,p.producer,p.consumer,p.current_limit,p.voltage);
+    DriveInitClass c=drive_init_classify(state,s,&p,NODE);
+    const int32_t anchor=signed32(s->position);
+    const uint32_t initial_cache=s->cache;
+    const uint32_t initial_mode=s->mode,initial_sync=s->sync;
+    /* Qualify three stationary observations with the same entry class,
+     * without any register download. No retry after a transport failure. */
+    for(unsigned i=0;i<2U;++i){
+        vTaskDelay(pdMS_TO_TICKS(20)+1U);
+        if(!snapshot(s))return false;
+        int64_t delta=(int64_t)signed32(s->position)-anchor;
+        if(drive_init_classify(state,s,&p,NODE)!=c||delta>32LL||delta< -32LL||
+           s->cache!=initial_cache||s->mode!=initial_mode||s->sync!=initial_sync)
+            return fail("ENTRY_UNSTABLE");
+    }
+    printf("DRIVE_INIT_CLASS,%s,stationary_samples=3,read_only=%u\n",
+        drive_init_class_name(c),(unsigned)audit_only);
+    if(audit_only)return true; /* Diagnostic complete even when blocked. */
+    if(c==DRIVE_INIT_BLOCKED)return fail("INIT_UNQUALIFIED_ENTRY");
+    if(c==DRIVE_INIT_COLD_NEEDS_DISABLE){
+        /* The initial 'r' separately certifies known cold entry or known
+         * healthy disabled entry, independent pending-target clearance
+         * and continuous physical isolation. No automatic fault recovery. */
+        uint32_t zero=0;
+        disable_window=true;
+        bool ok=exchange(0x6040U,0U,2U,true,&zero);
+        disable_window=false;
+        if(!ok||!snapshot(s))return false;
+        report("AFTER_DISABLE",s);
+        if(drive_init_classify(state,s,&p,NODE)!=DRIVE_INIT_DISABLED||
+           (int64_t)signed32(s->position)-anchor>32LL||
+           (int64_t)signed32(s->position)-anchor< -32LL||
+           s->cache!=initial_cache||s->mode!=initial_mode||s->sync!=initial_sync)
+            return fail("INIT_DISABLE_READBACK");
+        for(unsigned i=0;i<2U;++i){
+            vTaskDelay(pdMS_TO_TICKS(20)+1U);
+            if(!snapshot(s))return false;
+            int64_t delta=(int64_t)signed32(s->position)-anchor;
+            if(drive_init_classify(state,s,&p,NODE)!=DRIVE_INIT_DISABLED||
+               delta>32LL||delta< -32LL||s->cache!=initial_cache||
+               s->mode!=initial_mode||s->sync!=initial_sync)
+                return fail("INIT_DISABLE_SETTLE");
+        }
+    }
+    printf("DRIVE_INIT_READY,verified_disabled_registers=1,disable_writes=%u\n",disable_writes);
+    return true;
+}
+static bool switch_campaign(bool audit_only){
     Snapshot prev={0},next={0};
-    if(!snapshot(&prev))return false;
-    report("ENTRY",&prev);
-    if(!disabled(&prev))return false;
+    if(!initialize(&prev,audit_only))return false;
+    if(audit_only)return true;
     /* Six directed edges of the three-mode graph, rotated to the
      * observed initial mode. Never reset or recover the drive. */
     const uint32_t ring[]={7U,1U,3U,7U,3U,1U};
@@ -134,8 +206,10 @@ static bool switch_campaign(void){
 }
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
-    printf("DMODESW_READY,J1/node1; independently verified continuous physical torque isolation with CAN logic powered, healthy verified disabled entry, no unresolved prior pending demand, rated supply, sole controller and independent cutoff required. No enable, motion, heartbeat restoration or homing. r authorizes six requested-mode changes; 0 cancels.\n");
-    if(TEST_JOINT!=1U||TEST_NODE!=1U||!test_confirm_run()){printf("DMODESW_END,CANCELLED,tx=0\n");return;}
+    printf("DMODESW_READY,J1/node1; independently verified continuous physical torque isolation with CAN logic powered, rated supply, sole controller and independent cutoff required. a = read-only entry audit. r = known cold or healthy disabled entry with independently qualified pending-demand clearance; authorizes at most one CW0 preparation write on exact cold signature and six requested-mode changes. No enable, motion, heartbeat restoration or homing. 0 cancels.\n");
+    int command=read_choice();
+    if(TEST_JOINT!=1U||TEST_NODE!=1U||(command!='r'&&command!='a')){printf("DMODESW_END,CANCELLED,tx=0\n");return;}
+    const bool audit_only=command=='a';
     if(!d2d_bus_init()){printf("DMODESW_END,BUS_INIT_FAIL,tx=0\n");return;}
     deadline=now()+15000000LL;
     int64_t end=now()+3500000LL;
@@ -146,11 +220,13 @@ void app_main(void){
         uint32_t p=0;ok=rd(0x1017,0,2,&p);
         if(ok){if(p==100U)hb_limit=300000LL;else if(p==1000U)hb_limit=1500000LL;else ok=fail("HB_PERIOD");}
     }
-    if(ok)ok=switch_campaign();
+    if(ok)ok=switch_campaign(audit_only);
     D2dBusInfo b={0};bool info=d2d_info(&b),quiet=d2d_bus_quiet();
     ok=ok&&info&&quiet&&!b.tec&&!b.rec&&!b.errors&&!b.drops&&b.state==0&&d2d_no_error_events();
+    D2dTxDiagnostic tx=d2d_last_tx();
+    printf("MODESW_LAST_TX,id=%03" PRIX32 ",stage=%u,submit_rc=%d,callback_seen=%u,callback_ok=%u\n",tx.id,tx.stage,tx.submit_rc,(unsigned)tx.callback_seen,(unsigned)tx.callback_ok);
     d2d_print_errors();d2d_print_arbitration();
-    printf("DMODESW_END,%s,edges=%u,expected=6,requests=%u,reads=%u,mode_write_attempts=%u,enable=0,hb_tx=0,nmt=0,rpdo=0,sync=0,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
-       ok?"COMPLETE_REQUESTED_MODE_SWITCH":"INCOMPLETE",edges,requests,reads,writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
+    printf("DMODESW_END,%s,edges=%u,expected=6,requests=%u,reads=%u,mode_write_attempts=%u,disable_write_attempts=%u,enable=0,hb_tx=0,nmt=0,rpdo=0,sync=0,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
+       ok?(audit_only?"COMPLETE_READ_ONLY_ENTRY":"COMPLETE_REQUESTED_MODE_SWITCH"):"INCOMPLETE",edges,requests,reads,writes,disable_writes,b.tec,b.rec,b.errors,b.drops,(unsigned)quiet,why);
     printf("Maintain independent isolation; no automatic rearm, motion, active-mode or pending-clearance proof.\n");
 }
