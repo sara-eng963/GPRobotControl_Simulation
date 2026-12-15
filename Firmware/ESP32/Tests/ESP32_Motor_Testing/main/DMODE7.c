@@ -30,6 +30,9 @@
 #define HOLD_CYCLES 250U
 #define TOTAL_CYCLES (4U*LEG_CYCLES+2U*HOLD_CYCLES)
 #define CURRENT_CANDIDATE 3503U
+/* Single-variable diagnostic candidate: 6081 is documented for mode1,
+ * not confirmed as a mode7 speed limiter. Keep trajectory/guards unchanged. */
+#define PROFILE_RPM 100U
 static const char *why="NONE";
 static int64_t deadline, hb_last, hb_period=1500000LL, hb_due;
 static bool hb_enabled, consumer_required, armed, cleanup;
@@ -38,7 +41,7 @@ static uint32_t tx, hb_tx, rpdo_count, sync_count, cycles;
 static uint8_t state=5U, next_state=5U;
 static bool changing, pdo_pending, pdo_seen, active, demand_pending;
 static int64_t rpdo_done, reply_us, hb_last_tx, max_gap, max_release, max_cycle, max_reply, peak_error;
-static int32_t actual_pdo, min_pos, max_pos, last_cmd;
+static int32_t actual_pdo, min_pos, max_pos, last_cmd, staged_cmd;
 static uint32_t hold_errors;
 static int32_t reference;
 static int64_t clock_us(void){return esp_timer_get_time();}
@@ -165,7 +168,7 @@ static bool wr_sub(uint16_t idx,uint8_t sub,uint8_t width,uint32_t v){
     CanFrame f={0};
     bool cfg=!cleanup&&!armed&&!changing&&state==0x7FU&&
        ((idx==0x6060U&&sub==0U&&width==1U&&v==7U)||
-        (idx==0x6081U&&sub==0U&&width==4U&&v==0U)||
+        (idx==0x6081U&&sub==0U&&width==4U&&v==PROFILE_RPM)||
         (idx==0x1403U&&sub==2U&&width==1U&&v==1U)||
         (idx==0x1017U&&sub==0U&&width==2U&&v==100U)||
         (idx==0x1016U&&sub==1U&&width==4U&&v==0x007F07D0U)||
@@ -295,7 +298,7 @@ static bool entry(void){
     if((int64_t)reference<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)reference>INT32_MAX-TRAVEL_COUNTS||!stationary(reference,false)||
        !wr(0x261D,2,CURRENT_CANDIDATE)||!eq(0x261D,0,2,CURRENT_CANDIDATE)||
-       !eq(0x6040,0,2,0U)||!wr(0x6081,4,0U)||!eq(0x6081,0,4,0U)||
+       !eq(0x6040,0,2,0U)||!wr(0x6081,4,PROFILE_RPM)||!eq(0x6081,0,4,PROFILE_RPM)||
        !eq(0x6040,0,2,0U)||!wr(0x6060,1,7U)||!eq(0x6060,0,1,7U)||
        !eq(0x6040,0,2,0U)||!wr_sub(0x1403,2,1,1U)||!mapping(1U)||
        !wr_sub(0x1016,1,4,0x007F07D0U)||!eq(0x1016,1,4,0x007F07D0U)||
@@ -319,7 +322,7 @@ static bool arm_confirm(void){
     arm_window=true;
     printf("MODE7_PREPARED,reference=%" PRId32 ",amplitude=%" PRId32 ",period_us=2000,cycles=%u\n",
         reference,AMPLITUDE,TOTAL_CYCLES);
-    printf("Only arm with verified cold entry, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
+    printf("Only arm with verified cold entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
     fflush(stdout);
     int64_t end=clock_us()+30000000LL;unsigned count=0;int first=0;
     while(clock_us()<end){
@@ -339,6 +342,9 @@ static bool arm_confirm(void){
 }
 static bool prepare_active(void){
     Sample s={0};
+    uint32_t accel=0;
+    if(!eq(0x6081,0,4,PROFILE_RPM)||!rd(0x6083,0,4,&accel))return false;
+    printf("MODE7_PROFILE,6081=%u,6083=%" PRIu32 "\n",PROFILE_RPM,accel);
     if(!eq(0x6040,0,2,0U)||!eq(0x6060,0,1,7U)||!eq(0x261C,0,2,0U)||
        !eq(0x2613,0,2,0U)||!eq(0x607A,0,4,(uint32_t)reference)||
        !eq(0x60FF,0,4,0U)||!mapping(1U)||!stationary(reference,false)||
@@ -360,7 +366,7 @@ static bool stage(int32_t target,int64_t end){
     if(!serial_stop()||!drain()||!fresh()||pdo_pending||
        dist(target,reference)>AMPLITUDE||!avatar_m_build_rpdo4(NODE,target,&f))
         return fail("RPDO_GUARD");
-    demand_pending=true;pdo_pending=true;pdo_seen=false;
+    staged_cmd=target;demand_pending=true;pdo_pending=true;pdo_seen=false;
     if(!send_deadline(&f,end,&rpdo_done))return false;
     ++rpdo_count;
     while(clock_us()<end&&!pdo_seen){
@@ -455,7 +461,7 @@ void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE7_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
-    printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
+    printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
@@ -479,6 +485,7 @@ void app_main(void){
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
     printf("MODE7_TIMING,cycles=%" PRIu32 ",expected=%u,release_max_us=%" PRId64 ",cycle_max_us=%" PRId64 ",tpdo_max_us=%" PRId64 ",hb_gap_max_us=%" PRId64 "\n",
         cycles,TOTAL_CYCLES,max_release,max_cycle,max_reply,max_gap);
+    printf("MODE7_LAST,committed_command=%" PRId32 ",staged_command=%" PRId32 ",last_tpdo_actual=%" PRId32 ",pending=%u\n",last_cmd,staged_cmd,actual_pdo,(unsigned)demand_pending);
     printf("MODE7_TRACK,reference=%" PRId32 ",min=%" PRId32 ",max=%" PRId32 ",peak_prev_target_error=%" PRId64 ",final_hold_errors=%" PRIu32 "\n",
         reference,min_pos,max_pos,peak_error,hold_errors);
     printf("DMODE7_END,%s,cycles=%" PRIu32 ",rpdo=%" PRIu32 ",sync=%" PRIu32 ",tx=%" PRIu32 ",hb=%" PRIu32 ",disable_verified=%u,stop_attempted=%u,fault_cw0_readback=%u,pending=%u,tec=%" PRIu32 ",rec=%" PRIu32 ",errors=%" PRIu32 ",drops=%" PRIu32 ",quiet=%u,reason=%s\n",
