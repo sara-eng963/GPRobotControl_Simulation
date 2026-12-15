@@ -253,8 +253,12 @@ static bool stationary(int32_t anchor,bool active){
     static unsigned check_id;
     unsigned id=++check_id;
     int64_t until=clock_us()+1200000LL;
-    unsigned consecutive=0;
+    unsigned consecutive=0, attempts=0;
+#ifdef DM7D3_IMAGE
+    bool isolated_outlier_used=false;
+#endif
     while(clock_us()<until){
+        ++attempts;
         Sample s={0};
         if(!serial_stop()||!sample(&s)||!electrical())return false;
         bool state_ok=active?enabled(s.sw):disabled(s.sw);
@@ -262,10 +266,26 @@ static bool stationary(int32_t anchor,bool active){
         bool velocity_ok=idle(s.vel);
         if(!state_ok||!position_ok||!velocity_ok){
             printf("MODE7_STATIONARY_DETAIL,check=%u,sample=%u,nmt=%02X,armed=%u,expected_active=%u,sw=%04" PRIX32 ",anchor=%" PRId32 ",actual=%" PRId32 ",deviation=%" PRId64 ",velocity_raw=%04" PRIX32 ",velocity_signed=%" PRId32 ",alarm=%04" PRIX32 ",state_ok=%u,position_ok=%u,velocity_ok=%u,tx=%" PRIu32 "\n",
-                id,consecutive+1U,(unsigned)state,(unsigned)armed,(unsigned)active,s.sw,anchor,s.pos,dist(s.pos,anchor),s.vel,speed_signed(s.vel),s.alarm,(unsigned)state_ok,(unsigned)position_ok,(unsigned)velocity_ok,tx);
+                id,attempts,(unsigned)state,(unsigned)armed,(unsigned)active,s.sw,anchor,s.pos,dist(s.pos,anchor),s.vel,speed_signed(s.vel),s.alarm,(unsigned)state_ok,(unsigned)position_ok,(unsigned)velocity_ok,tx);
+#ifdef DM7D3_IMAGE
+            /* Isolated, pre-SYNC characterization only. One small velocity
+             * outlier may reset the settling streak; never accepted as idle.
+             * No new demand, enable edge, SYNC, or recovery in this branch. */
+            if(state_ok&&position_ok&&!velocity_ok&&!isolated_outlier_used&&
+               !sync_count&&!rpdo_count&&!demand_pending&&!pdo_pending&&
+               attempts<=3U&&speed_signed(s.vel)>=-3&&speed_signed(s.vel)<=3){
+                isolated_outlier_used=true;consecutive=0;
+                printf("MODE7_STATIONARY_RESAMPLE,check=%u,attempt=%u,velocity_signed=%" PRId32 ",required_consecutive=3\n",id,attempts,speed_signed(s.vel));
+                if(!pause_until(clock_us()+20000LL))return false;
+                continue;
+            }
+#endif
             return fail(!state_ok?"STATIONARY_STATUS":!position_ok?"STATIONARY_POSITION":"STATIONARY_VELOCITY");
         }
         if(++consecutive==3U)return true;
+#ifdef DM7D3_IMAGE
+        if(attempts>=6U)return fail("STATIONARY_SAMPLE_BUDGET");
+#endif
         if(!pause_until(clock_us()+20000LL))return false;
     }
     printf("MODE7_STATIONARY_TIMEOUT_DETAIL,check=%u,consecutive=%u,nmt=%02X,armed=%u\n",id,consecutive,(unsigned)state,(unsigned)armed);
