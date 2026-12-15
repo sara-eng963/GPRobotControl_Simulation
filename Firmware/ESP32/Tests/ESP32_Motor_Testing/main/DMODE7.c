@@ -33,7 +33,11 @@
 /* Single-variable diagnostic candidate: 6081 is documented for mode1,
  * not confirmed as a mode7 speed limiter. Keep trajectory/guards unchanged. */
 #define PROFILE_RPM 100U
-#if defined(DM7D3_IMAGE)
+#if defined(DM7DN_IMAGE)
+#define ISOLATED_ONLY 1U
+#define RUN_CYCLES HOLD_CYCLES
+#define IMAGE_NAME "DM7DN"
+#elif defined(DM7D3_IMAGE)
 #define ISOLATED_ONLY 1U
 #define RUN_CYCLES 3U
 #define IMAGE_NAME "DM7D3"
@@ -60,7 +64,7 @@ static uint32_t hold_errors;
 static int64_t sync_last_us, sync_min_us=INT64_MAX, sync_max_us, sync_sum_us, sync_max_dev_us;
 static unsigned sync_intervals;
 static int64_t sync_first_us[16];
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
 /* Candidate fixed SYNC submission phase, not a manufacturer jitter limit.
  * Keep the existing 2ms completion deadline and all demand guards. */
 #define D3_SYNC_PHASE_US INT64_C(1400)
@@ -261,7 +265,7 @@ static bool stationary(int32_t anchor,bool active){
     unsigned id=++check_id;
     int64_t until=clock_us()+1200000LL;
     unsigned consecutive=0, attempts=0;
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
     bool isolated_outlier_used=false;
 #endif
     while(clock_us()<until){
@@ -274,7 +278,7 @@ static bool stationary(int32_t anchor,bool active){
         if(!state_ok||!position_ok||!velocity_ok){
             printf("MODE7_STATIONARY_DETAIL,check=%u,sample=%u,nmt=%02X,armed=%u,expected_active=%u,sw=%04" PRIX32 ",anchor=%" PRId32 ",actual=%" PRId32 ",deviation=%" PRId64 ",velocity_raw=%04" PRIX32 ",velocity_signed=%" PRId32 ",alarm=%04" PRIX32 ",state_ok=%u,position_ok=%u,velocity_ok=%u,tx=%" PRIu32 "\n",
                 id,attempts,(unsigned)state,(unsigned)armed,(unsigned)active,s.sw,anchor,s.pos,dist(s.pos,anchor),s.vel,speed_signed(s.vel),s.alarm,(unsigned)state_ok,(unsigned)position_ok,(unsigned)velocity_ok,tx);
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
             /* Isolated, pre-SYNC characterization only. One small velocity
              * outlier may reset the settling streak; never accepted as idle.
              * No new demand, enable edge, SYNC, or recovery in this branch. */
@@ -290,7 +294,7 @@ static bool stationary(int32_t anchor,bool active){
             return fail(!state_ok?"STATIONARY_STATUS":!position_ok?"STATIONARY_POSITION":"STATIONARY_VELOCITY");
         }
         if(++consecutive==3U)return true;
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
         if(attempts>=6U)return fail("STATIONARY_SAMPLE_BUDGET");
 #endif
         if(!pause_until(clock_us()+20000LL))return false;
@@ -487,6 +491,7 @@ static const struct {uint16_t index;uint8_t width;const char *name;} snapshot_it
 typedef struct {const char *tag;uint32_t v[9];int64_t t[9],begin,last_sync;unsigned n;bool complete;} IsoSnapshot;
 static IsoSnapshot iso_snapshots[2];
 static unsigned iso_snapshot_count;
+#ifndef DM7DN_IMAGE
 static bool isolated_snapshot(const char *tag){
     if(iso_snapshot_count>=2U)return fail("SNAPSHOT_BUDGET");
     IsoSnapshot *p=&iso_snapshots[iso_snapshot_count++];
@@ -505,6 +510,7 @@ static bool isolated_snapshot(const char *tag){
     }
     p->complete=true;return true;
 }
+#endif
 static void print_iso_snapshots(void){
     for(unsigned j=0;j<iso_snapshot_count;++j){
         const IsoSnapshot *p=&iso_snapshots[j];const uint32_t *v=p->v;
@@ -534,7 +540,7 @@ static bool stream(void){
             hb_last_tx=done;hb_due=done+100000LL;++hb_tx;
         }
         int32_t target=ISOLATED_ONLY?reference:trajectory(k);
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
         const int64_t sync_slot=release+D3_SYNC_PHASE_US;
         if(!stage(target,sync_slot))return false;
 #else
@@ -552,7 +558,7 @@ static bool stream(void){
         if(actual_pdo>max_pos)max_pos=actual_pdo;
         if(k<HOLD_CYCLES&&dist(actual_pdo,reference)>TOLERANCE)return fail("INITIAL_HOLD");
         if(k>=TOTAL_CYCLES-100U&&dist(actual_pdo,reference)>TOLERANCE)++hold_errors;
-#ifdef DM7D3_IMAGE
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
         /* Wait for the absolute phase, not for a relative delay from TPDO.
          * No heartbeat or new demand inside this wait. Never catch up by
          * sending a late SYNC outside the declared slot budget. */
@@ -574,6 +580,27 @@ static bool stream(void){
        min_pos>reference-AMPLITUDE+TRACK_LIMIT)return fail("TRAJECTORY_EVIDENCE");
     return true;
 }
+#ifdef DM7DN_IMAGE
+static bool neutral_stream_complete, neutral_disable_readback;
+/* Do not leave the drive logically enabled for a post-burst performance
+ * snapshot. On clean finite completion, issue the existing guarded
+ * CW0000 immediately, then observe disabled-state feedback. */
+static bool neutral_disable(void){
+    if(demand_pending||pdo_pending||sdo_ambiguous||changing||state!=5U||
+       !armed||!active||!drain()||!fresh()||!clean())
+        return fail("NEUTRAL_DISABLE_GUARD");
+    hb_enabled=false;
+    active=false;
+    if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U))
+        return fail("NEUTRAL_DISABLE_READBACK");
+    neutral_disable_readback=true;
+    /* Preserve existing disabled-state position/velocity/electrical
+     * qualification; the readback evidence is reported separately. */
+    if(!stationary(reference,false))return fail("NEUTRAL_POST_DISABLE");
+    armed=false;arm_window=false;return true;
+}
+#endif
+#ifndef DM7DN_IMAGE
 static bool normal_disable(void){
     if(!eq(0x607A,0,4,(uint32_t)reference)||!eq(0x261C,0,2,1U)||
        !eq(0x6060,0,1,7U)||!stationary(reference,true)||
@@ -587,6 +614,7 @@ static bool normal_disable(void){
        !stationary(reference,false))return fail("FINAL_DISABLE");
     armed=false;arm_window=false;hb_enabled=false;return true;
 }
+#endif
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
@@ -596,9 +624,17 @@ void app_main(void){
     if(!test_confirm_run()){printf("DMODE7_END,CANCELLED\n");return;}
     if(!d2d_bus_init()){printf("DMODE7_END,BLOCKED,reason=BUS_INIT\n");return;}
     deadline=clock_us()+120000000LL;
+#ifdef DM7DN_IMAGE
+    /* No SDO snapshots or serial printing during the neutral stream.
+     * Three consecutive stationary samples already required by entry. */
+    bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&stream();
+    neutral_stream_complete=ok;
+    if(ok)ok=neutral_disable();
+#else
     bool ok=entry()&&arm_confirm()&&prepare_active()&&neutral_stream_entry()&&
         (!ISOLATED_ONLY||isolated_snapshot("BEFORE_SYNC"))&&stream()&&
         (!ISOLATED_ONLY||isolated_snapshot(RUN_CYCLES==3U?"AFTER_3_SYNC":"AFTER_8_SYNC"))&&normal_disable();
+#endif
     bool disable_verified=ok,stop_attempted=false,fault_cw0_readback=false;
     hb_enabled=false;
     if(!ok&&(armed||arm_window)){
@@ -616,7 +652,11 @@ void app_main(void){
     D2dBusInfo bus={0};bool info=d2d_info(&bus),quiet=d2d_bus_quiet();
     d2d_print_errors();d2d_print_arbitration();
     print_iso_snapshots();
-#ifdef DM7D3_IMAGE
+#ifdef DM7DN_IMAGE
+    printf("MODE7_NEUTRAL_RESULT,stream_complete=%u,cw0_pwm0_readback=%u,position_guard_counts=32,changed_target=0\n",
+        (unsigned)neutral_stream_complete,(unsigned)neutral_disable_readback);
+#endif
+#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
     printf("MODE7_D3_PHASE,phase_us=%" PRId64 ",slot_late_max_us=%" PRId64 ",late_limit_us=%" PRId64 "\n",D3_SYNC_PHASE_US,d3_slot_max_late,D3_SYNC_LATE_US);
 #endif
     ok=ok&&info&&quiet&&!bus.tec&&!bus.rec&&!bus.errors&&!bus.drops&&bus.state==0&&d2d_no_error_events();
