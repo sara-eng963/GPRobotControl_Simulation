@@ -15,6 +15,9 @@
 #define NODE TEST_NODE
 static CanBackend prep_bus={0};
 static bool prep_require_preop=false;
+/* Opt-in strict alarm-only receive policy for C08. Default unchanged. */
+static bool prep_require_alarm=false;
+static int64_t prep_last_alarm=0;
 static bool prep_keepalive=false;
 static unsigned prep_keepalive_sent=0;
 static int64_t prep_next_hb=0,prep_last_drive=0,prep_session_end=0;
@@ -66,6 +69,11 @@ static inline bool prep_service(void){
 static bool prep_is_sdo(const CanFrame *f){return f->id>=0x581U && f->id<=0x5FFU;}
 static bool prep_forbidden_frame(const CanFrame *f) {
     if(f->id==canopen_heartbeat_id(127U))return true;
+    if(prep_require_alarm){
+        if(f->id!=canopen_heartbeat_id(NODE)||f->dlc!=1U||f->data[0]!=4U)return true;
+        prep_last_alarm=esp_timer_get_time();
+        return false;
+    }
     if(f->id==canopen_heartbeat_id(NODE)){
         if(f->dlc!=1 || (f->data[0]!=0x7F && (prep_require_preop || f->data[0]!=0x04)))return true;
         if(f->data[0]==0x7FU)prep_last_drive=esp_timer_get_time();
@@ -93,6 +101,8 @@ static bool prep_drain(void) {
  * Existing 20 ms lateness, 300 ms freshness and 2 s drive watchdog unchanged. */
 static inline bool prep_before_sdo(void){
     if(!prep_drain()||!prep_service())return false;
+    if(prep_require_alarm&&(!prep_last_alarm||esp_timer_get_time()-prep_last_alarm>300000LL))
+        return prep_fail("ALARM_HEARTBEAT_STALE");
     if(!prep_keepalive)return true;
     int64_t now=esp_timer_get_time();
     if(prep_next_hb-now>35000)return true;
@@ -144,7 +154,8 @@ static bool prep_observe_state(uint8_t expected){
             prep_trace("HEARTBEAT",&rx);
             if(!canopen_heartbeat_parse(&rx,&h)||h.node_id!=NODE||h.state==0)return false;
             if(h.state==expected)++consecutive;else return false;
-        }
+            if(prep_require_alarm){if(h.state!=4U)return false;prep_last_alarm=esp_timer_get_time();}
+        }else if(prep_require_alarm)return prep_fail("ALARM_UNEXPECTED_TRAFFIC");
         for(unsigned i=0;i<4;i++)if(rx.id==0x180U+i*0x100U+NODE)++pdo_count;
     }
     printf("STATE_EXPECTED,0x%02X,consecutive=%u,tpdo_seen=%u\n",(unsigned)expected,consecutive,pdo_count);

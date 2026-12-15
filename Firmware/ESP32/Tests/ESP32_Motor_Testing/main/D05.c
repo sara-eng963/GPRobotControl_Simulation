@@ -400,6 +400,53 @@ done:
     printf("No heartbeat restoration or writes. Feedback variation is observational only; no motion authorization.\n");
 }
 
+/* Distinct C08 transition: test one disable write while the known
+ * alarm remains active. No heartbeat restoration or cache staging.
+ * This does not substitute for C07 or weaken its stationary guard. */
+static void j1_alarm_disable(void){
+    uint32_t voltage=0,target=0,position=0,speed=0,after_pos=0,after_speed=0;
+    uint32_t cw=0,sw=0,alarm=0;
+    unsigned attempted=0,acked=0;
+    bool ok=false;
+    if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_ALARM_DISABLE_BLOCKED\n");return;}
+    can_twai_init(&prep_bus);
+    prep_require_alarm=true;
+    if(!can_backend_valid(&prep_bus)||!prep_observe_state(4U)||
+       !prep_read_eq(0x260E,0,2,0x20U)||!prep_unchanged()||
+       !prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x60FF,0,4,0U)||
+       !prep_read_object(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U||
+       !prep_read_object(0x607A,0,4,&target)||
+       !prep_read_object(0x6064,0,4,&position)||
+       !prep_read_object(0x606C,0,2,&speed)||
+       !prep_read_eq(0x260E,0,2,0x20U)||!prep_unchanged())goto done;
+    ++attempted;
+    if(!control_write(0U))goto done;
+    ++acked;
+    if(!prep_read_object(0x6040,0,2,&cw)||
+       !prep_read_object(0x6041,0,2,&sw)||
+       !prep_read_object(0x260E,0,2,&alarm))goto done;
+    printf("J1_ALARM_DISABLE_READBACK,cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 "\n",cw,sw,alarm);
+    if(cw!=0U||(sw!=0x0414U&&sw!=0x0434U)||alarm!=0x20U){
+        prep_fail("ALARM_DISABLE_UNEXPECTED_RESPONSE");goto done;
+    }
+    if(!prep_read_eq(0x6060,0,1,7U)||
+       !prep_read_eq(0x607A,0,4,target)||
+       !prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x60FF,0,4,0U)||
+       !prep_read_eq(0x1017,0,2,100U)||!prep_read_eq(0x1016,1,4,0x007F07D0U)||
+       !prep_read_eq(0x1403,2,1,1U)||
+       !prep_read_object(0x6064,0,4,&after_pos)||
+       !prep_read_object(0x606C,0,2,&after_speed)||
+       !prep_observe_state(4U)||!prep_read_eq(0x260E,0,2,0x20U)||
+       !prep_read_eq(0x6040,0,2,cw)||!prep_read_eq(0x6041,0,2,sw))goto done;
+    printf("J1_ALARM_DISABLE_FEEDBACK,before_pos=%08" PRIX32 ",after_pos=%08" PRIX32 ",before_vel=%04" PRIX32 ",after_vel=%04" PRIX32 "\n",position,after_pos,speed,after_speed);
+    ok=true;
+done:
+    can_twai_print_status();
+    printf("D05_J1_ALARM_DISABLE_END,%s,attempted=%u,acked=%u,reason=%s\n",ok?"COMPLETE_REGISTER_ONLY":"STOPPED",attempted,acked,prep_failure?prep_failure:"NONE");
+    printf("No recovery or further commands. Maintain independent inhibition and verify safe state independently. No physical stop or motion qualification.\n");
+}
+
 static bool setup_j1_disable_entry(void){
     uint32_t voltage=0;
     if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
@@ -1010,7 +1057,7 @@ static int choose_test(void){
         if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n')?first:0;
+            return count==1U&&(first=='d'||first=='r'||first=='p'||first=='t'||first=='k'||first=='a'||first=='o'||first=='g'||first=='s'||first=='m'||first=='x'||first=='y'||first=='w'||first=='v'||first=='b'||first=='n'||first=='q')?first:0;
         }
         if(!count)first=c;
         if(count<2U)++count;
@@ -1074,6 +1121,7 @@ void app_main(void){
     printf("d = read-only discovery (all nodes); r = readiness; p = retention; t = inhibited controlword/cache characterization (reviewed J2 only); k = inhibited NMT Reset Communication; a = inhibited NMT Reset Application; o = inhibited neutral-cache refresh then isolated NMT Start; g = inhibited PRE-OP RPDO4 gate probe; s = inhibited stopped RPDO4 gate probe; m = inhibited mode request/readback; x = offline production PDO/SYNC codec qualification (no CAN); y = offline six-node addressing and reference PDO payloads; w = offline production SDO codec; v = independently inhibited zero-demand RPDO3 probe (J2 only).\n");
     printf("b = J1/node1 mode7 inhibited disable-only characterization from 04/0020. No enable or target writes.\n");
     printf("n = J1/node1 04/0020 read-only feedback characterization (60 pairs; no recovery or writes).\n");
+    printf("q = J1/node1 04/0020 alarm-state disable-only observation; one CW0000, no recovery.\n");
     printf("r/p require matching known mode1 control/status and watchdog baseline; mismatches stop rather than adapt automatically.\n");
     printf("For t: independent physical torque inhibition must remain effective even if 0007/000F energize the drive logically. Do not run t if inhibition cannot be independently established. No movement authorized; keep inhibition through shutdown.\n");
     run_selected(choose_test());
@@ -1081,6 +1129,15 @@ void app_main(void){
 static void run_selected(int choice){
     if(!choice)return;
     if(choice=='n'){j1_stationary_observe();return;}
+    if(choice=='q'){
+        if(TEST_JOINT!=1U||NODE!=1U){printf("D05_J1_ALARM_DISABLE_BLOCKED\n");return;}
+        printf("D05-q: one CW0000 in existing 04/0020; unknown vendor response possible. No controller HB or target writes. ONLY with continuous independently verified physical torque inhibition, rated supply, secured unloaded fixture, independent cutoff and sole controller. Enter Q then Enter to confirm; otherwise cancel.\n");
+        fflush(stdout);
+        int first=0;unsigned count=0;
+        for(;;){int c=getchar();if(c==EOF){clearerr(stdin);vTaskDelay(1);continue;}if(c=='\r'||c=='\n'){if(count)break;continue;}if(!count)first=c;if(count<2U)++count;}
+        if(count!=1U||first!='Q'){printf("D05_J1_ALARM_DISABLE_CANCELLED\n");return;}
+        j1_alarm_disable();return;
+    }
     if(choice=='x'){codec_probe();return;}
     if(choice=='y'){all_node_codec_probe();return;}
     if(choice=='w'){sdo_codec_probe();return;}
