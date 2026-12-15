@@ -31,8 +31,15 @@
 #define PROFILE_ACCEL 100U
 /* J3: longer observation deadlines only for zero-demand/stationary
  * settling. Nonzero segments and all acceptance limits are unchanged. */
+#ifdef DSTOP_IMAGE
+#define ZERO_SETTLE_US 4000000LL
+#define STATIONARY_SETTLE_US 2400000LL
+#define PRE_DISABLE_DWELL_REQUIRED 1
+#else
 #define ZERO_SETTLE_US ((TEST_JOINT==3U)?4000000LL:2000000LL)
 #define STATIONARY_SETTLE_US ((TEST_JOINT==3U)?2400000LL:1200000LL)
+#define PRE_DISABLE_DWELL_REQUIRED (TEST_JOINT==3U)
+#endif
 #define J3_PRE_DISABLE_DWELL_US 600000LL
 #define CURRENT_CANDIDATE 3503U
 #define BIDIRECTIONAL_ROUNDS 3U
@@ -691,7 +698,7 @@ static bool normal_disable(void){
     Sample s={0};
     if(!sample(&s)||!enabled(s.sw)||!idle(s.vel)||
        !eq(0x60FF,0,4,0U)||dist(s.pos,reference)>TRAVEL_COUNTS||
-       (TEST_JOINT==3U&&!j3_pre_disable_dwell(s.pos))||
+       (PRE_DISABLE_DWELL_REQUIRED&&!j3_pre_disable_dwell(s.pos))||
        !wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||
        !eq(0x2613,0,2,0U)||!stationary(s.pos,false))
         return fail("FINAL_DISABLE");
@@ -707,11 +714,11 @@ void app_main(void){
     printf("Mode3 candidate. Independently establish qualified mode1 entry, independently qualified pending-target clearance after any preceding fault and physical torque inhibition, secured unloaded fixture, rated supply, verified travel/stopping reserve, sole controller, independent cutoff and verified repeated-duty/thermal conditions. r prepares only; separate r arms. 0 requests termination; independent cutoff on fault.\n");
     printf("a = upload-only boot audit; r = qualified isolated preparation. b = isolated clean SDO-only shutdown watchdog restart qualification, NEVER arm. c = same qualified restart preparation followed by a separate arm decision in the SAME session. b/c require verified clean prior shutdown, known complete SDO-only command history, independently qualified pending-demand clearance, and continuous physical torque isolation with CAN logic powered during preparation. 0 cancels.\n");
 #ifdef DSTOP_IMAGE
-    puts("DSTOP_READY,J3 only; a=audit, r=qualified cold preparation, separate r=arm. b/c not admitted. Record independent physical position/motion continuously through stopping and torque removal. No automatic continuation after fault.");
+    puts("DSTOP_READY,J1/node1 or J3/node3; a=audit, r=qualified cold preparation, separate r=arm. b/c not admitted. Record independent physical position/motion continuously through stopping and torque removal. No automatic continuation after fault.");
 #endif
     const int choice=mode3_boot_choice();
 #ifdef DSTOP_IMAGE
-    if(TEST_JOINT!=3U||TEST_NODE!=3U||(choice!='a'&&choice!='r')){puts("DSTOP_END,CANCELLED_OR_BLOCKED");return;}
+    if(!((TEST_JOINT==1U&&TEST_NODE==1U)||(TEST_JOINT==3U&&TEST_NODE==3U))||(choice!='a'&&choice!='r')){puts("DSTOP_END,CANCELLED_OR_BLOCKED");return;}
 #endif
     if(!choice){printf("DMODE3_END,CANCELLED\n");return;}
     boot_audit_only=choice=='a';boot_restart_only=choice=='b';boot_restart_motion=choice=='c';
