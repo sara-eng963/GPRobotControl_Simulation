@@ -268,7 +268,9 @@ void can_twai_init(CanBackend *backend)
         .context = NULL,
         .send = backend_send,
         .receive = backend_receive,
-        .close = NULL
+        .close = NULL,
+        .confirmed_cycle_required = true,
+        .confirmed_cycle = NULL
     };
 
     printf("\nTWAI BACKEND READY\n");

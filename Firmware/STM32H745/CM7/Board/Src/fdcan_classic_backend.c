@@ -134,6 +134,10 @@ bool fdcan_classic_backend_open(FdcanClassicBackend *state,
     interface->send = fdcan_send;
     interface->receive = fdcan_receive;
     interface->close = fdcan_close;
+    /* Queue acceptance is not physical TX completion. Keep motion denied
+     * until the replacement MCU transport contract is implemented. */
+    interface->confirmed_cycle_required = true;
+    interface->confirmed_cycle = NULL;
     return true;
 }
 

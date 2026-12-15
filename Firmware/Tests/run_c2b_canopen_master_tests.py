@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 FW = ROOT / 'Firmware/STM32H745/CM7/Application'
-MASTER = FW / 'CANComm/CANopen/canopen_master.c'
+MASTER = ROOT / 'CANComm/CANopen/canopen_master.c'
 TEST = ROOT / 'Firmware/Tests/test_c2b_canopen_master.c'
 DEPS = [
     FW / 'CANComm/CANopen/canopen_heartbeat.c',
@@ -64,7 +64,7 @@ def compile_run(tmp: Path, source: Path, label: str):
     binary = tmp / 'bin'
     cmd = [os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-g',
            '-Wall', '-Wextra', '-Werror', '-pedantic',
-           '-I', str(FW / 'CANComm/CANopen'),
+           '-I', str(MASTER.parent),
            str(TEST), str(source), *map(str, DEPS), '-lm', '-o', str(binary)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode:

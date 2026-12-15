@@ -66,6 +66,18 @@ bool ipc_m7_receive(IpcShared *ipc, IpcMessage *msg)
 }
 
 static bool owner(void *unused) { (void)unused; return true; }
+
+/* These source-level Supervisor fixtures route drive I/O through FakeDrive.
+ * Supply a valid, explicitly queue-only backend descriptor for the master
+ * permission gate. It must not simulate successful CAN transmission. */
+static CanBackendResult alignment_unused_send(void *unused, const CanFrame *frame)
+{ (void)unused; (void)frame; return CAN_BACKEND_ERROR; }
+static CanBackendResult alignment_unused_receive(void *unused, CanFrame *frame)
+{ (void)unused; (void)frame; return CAN_BACKEND_WOULD_BLOCK; }
+static CanBackend alignment_unused_backend = {
+    .send = alignment_unused_send, .receive = alignment_unused_receive,
+    .confirmed_cycle_required = false
+};
 static bool stop(bool *out, void *unused)
 { (void)unused; ++stop_calls; *out = stopped; return stop_ok; }
 static bool relay(bool enabled, void *unused)
@@ -101,6 +113,7 @@ static void setup(RobotStateId state)
     fake_joint_drive_reset(&drive);
     ctx.joint_drive = fake_joint_drive_make_port(&drive);
     master.owner_check = owner;
+    master.backend = &alignment_unused_backend;
     master.drive_command_permission = true;
     ctx.restart_gate.authorized = true;
     teaching_config = (TeachingConfig){

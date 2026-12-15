@@ -1,16 +1,9 @@
 #ifndef CANOPEN_MASTER_TYPES_H
 #define CANOPEN_MASTER_TYPES_H
 
-/*
- * Canonical CANopen master type contract for both STM32 CM7 and desktop.
- * This header owns all CanopenMaster-related enum/struct/callback types.
- * All consumers, including the production master and the real drive ports,
- * must compile this single declaration; platform behavior remains in .c.
- *
- * drive_command_permission is stored in both environments to preserve the
- * ABI, but the desktop implementation does NOT enforce the firmware C2B
- * authorization policy. Only the STM32 CANopen master implements that veto.
- */
+/* Canonical CANopen master types for all platforms. All consumers compile
+ * the same root implementation. Queue-only simulation is not physical
+ * transmission-completion evidence. */
 #include "../can_backend.h"
 #include "canopen_sdo.h"
 #include "../../ServoDrive/AvatarM/avatar_m_drive.h"
@@ -98,6 +91,13 @@ typedef struct
 
     /* Software veto only. Cleared at init and every new NMT reset cycle. */
     bool drive_command_permission;
+
+    /* Strict physical-cycle fault latch survives clear_runtime/NMT reset.
+     * Recreating the master does not prove remote pending cache clearance. */
+    bool confirmed_cycle_fault;
+    bool confirmed_poll_ready;
+    uint64_t confirmed_poll_start_us;
+    uint32_t confirmed_poll_ms;
 
     bool initialized;
 

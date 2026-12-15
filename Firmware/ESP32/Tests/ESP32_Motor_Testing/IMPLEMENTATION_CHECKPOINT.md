@@ -100,6 +100,22 @@ CAN-03 first isolated change: reuse the release candidate's portable signed
 No hardware transport or motion behavior added by this change; host
 verification pending. Further master/transport reconciliation follows.
 
+## CAN-03 portable master reconciliation (15 Dec 2026)
+
+Operator reports 67/67 CTest PASS (73.64 s) after requested signed PDO
+revision cf5c9b1; HEAD not shown in excerpt. Reuse release candidate's
+canonical master, confirmed-cycle and sticky fault latch, tests and source
+ownership checks. Retain motor-regression's receive-only API and its
+no-heartbeat regression; receive-only polling does not arm a confirmed cycle.
+CM7 source/header forward to the root implementation, keeping existing build
+entry paths. Mark current physical TWAI and FDCAN backends as requiring
+confirmed-cycle callbacks but leave callbacks unset; motion permission denied
+until transport qualification. Raw diagnostic APIs and read-only DPROD remain
+separate. SIL Kit explicitly queue-only. Existing FDCAN target work deferred.
+No claims of hardware timing, EMCY containment, independent stop, remote
+cache purge or ESP32 build success. Host build/test of this integration
+pending. Review fault traffic and actual ESP32 timestamps in next work.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
