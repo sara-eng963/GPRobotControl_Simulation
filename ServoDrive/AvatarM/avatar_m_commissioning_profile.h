@@ -30,6 +30,8 @@ enum {
     AVATAR_M_STARTUP_TPDO4_COUNT,
     AVATAR_M_STARTUP_TPDO4_POSITION,
     AVATAR_M_STARTUP_TPDO4_STATUS,
+    AVATAR_M_STARTUP_VENDOR_ALARM,
+    AVATAR_M_STARTUP_SYNC_CONTROL,
     AVATAR_M_STARTUP_CHECK_COUNT
 };
 
@@ -53,7 +55,13 @@ static inline bool avatar_m_startup_requirement(uint8_t node, unsigned check,
         {CANOPEN_OD_TPDO4_COMMUNICATION, CANOPEN_PDO_SUBINDEX_TRANSMISSION_TYPE, 1U, AVATAR_M_REQUIRED_TPDO4_TYPE},
         {CANOPEN_OD_TPDO4_MAPPING, 0U, 1U, 2U},
         {CANOPEN_OD_TPDO4_MAPPING, 1U, 4U, ((uint32_t)AVATAR_M_OD_POSITION_ACTUAL_VALUE << 16) | 32U},
-        {CANOPEN_OD_TPDO4_MAPPING, 2U, 4U, ((uint32_t)AVATAR_M_OD_STATUSWORD << 16) | 16U}
+        {CANOPEN_OD_TPDO4_MAPPING, 2U, 4U, ((uint32_t)AVATAR_M_OD_STATUSWORD << 16) | 16U},
+        /* Separate vendor alarm from generic statusword. Zero 261C is the
+         * observed pre-SYNC baseline, not a proven mandatory vendor setting.
+         * Reject other retained values pending a reviewed initialization
+         * contract; never write 261C implicitly or use it as active-mode proof. */
+        {AVATAR_M_OD_ALARM, 0U, 2U, 0U},
+        {AVATAR_M_OD_SYNC_CONTROL, 0U, 2U, 0U}
     };
     *out = checks[check];
     return true;

@@ -458,9 +458,13 @@ static AvatarMNodeResult handle_sdo_read(
         );
     }
 
+    /* Explicit simulator-only pre-SYNC baseline. Real 261C evolution
+     * after SYNC is not modeled or qualified by this fixture. */
+    if (index == AVATAR_M_OD_SYNC_CONTROL && subindex == 0U)
+        return sdo_read_u16(node,index,subindex,0U,response);
     /* Model the commissioned synchronous PDO contract, not unverified
      * asynchronous actuator behavior. Heartbeat is read dynamically below. */
-    for(unsigned check=AVATAR_M_STARTUP_SYNC;check<AVATAR_M_STARTUP_CHECK_COUNT;check++){
+    for(unsigned check=AVATAR_M_STARTUP_SYNC;check<AVATAR_M_STARTUP_VENDOR_ALARM;check++){
         AvatarMStartupRequirement entry;
         if(avatar_m_startup_requirement(node->node_id,check,&entry) &&
            index==entry.index && subindex==entry.subindex){
@@ -531,7 +535,7 @@ static AvatarMNodeResult handle_sdo_read(
             AVATAR_M_SUBINDEX_0
     )
     {
-        return sdo_read_u32(
+        return sdo_read_u16(
             node,
             index,
             subindex,

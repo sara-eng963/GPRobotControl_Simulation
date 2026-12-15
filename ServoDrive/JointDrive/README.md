@@ -100,6 +100,10 @@ Register observations do not qualify torque inhibition, braking, physical
 stop, or an alternative AVATAR enable sequence. No powered motion approval
 or vendor-specific state remapping is introduced.
 
+### AVATAR conservative pre-SYNC candidate (CAN-02)
+
+The shared startup profile now additionally uploads 260E:00 (u16 alarm=0) and 261C:00 (u16 pre-SYNC baseline=0) before NMT Start. Any nonzero value, missing response or wrong width fails the existing startup gate. This is a conservative candidate restriction based on observed pre-SYNC baseline, not an asserted mandatory manufacturer value. No 261C write or implicit normalization is introduced. J2 AS/AT/AF establish cache behavior after SYNC, not actual-mode proof. A retained 1 or other value requires reviewed vendor-specific handling; do not restart automatically. J1 P06 and subsequent D05-d establish register-level cache equality and retention only. Simulation returns an explicit zero pre-SYNC fixture for 261C, not a model of its internal transitions. No changes to the active-mode, pre-enable status, motion permission or recovery restrictions. Existing 11-check DPROD captures remain historical evidence only; the revised 13-check/19-upload parser requires new schema for new captures, without rerunning accepted nominal tests now.
+
 ### Position conversion (P09 candidate)
 
 Raw RPDO4/TPDO4 use signed two's-complement 32-bit little-endian counts.

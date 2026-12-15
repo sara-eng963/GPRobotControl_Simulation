@@ -8,7 +8,7 @@ CASES = ("PROD-identity", "PROD-startup", "PROD-feedback", "PROD-heartbeat")
 IDENTITY_KEYS = [(0x1018, sub) for sub in range(1, 5)]
 STARTUP_KEYS = [(0x1017, 0), (0x1005, 0), (0x1403, 1), (0x1403, 2),
                 (0x1603, 0), (0x1603, 1), (0x1803, 1), (0x1803, 2),
-                (0x1A03, 0), (0x1A03, 1), (0x1A03, 2)]
+                (0x1A03, 0), (0x1A03, 1), (0x1A03, 2), (0x260E, 0), (0x261C, 0)]
 FEEDBACK_KEYS = [(0x6041, 0), (0x6064, 0)]
 
 
@@ -21,7 +21,7 @@ def assess_production(lines, joint, node, model):
         ("RX drops: ", "0"), ("TX blocked: ", "NO")))
     diag = records("TWAI_DIAG,")
     exact_tx = (len(diag) == 1 and re.fullmatch(
-        r"TWAI_DIAG,attempts=17,successes=17,failure=NONE,callback_drops=0,error_events=0,error_trace_drops=0,tx_queue_free=\d+",
+        rf"TWAI_DIAG,attempts={len(IDENTITY_KEYS)+len(STARTUP_KEYS)+len(FEEDBACK_KEYS)},successes={len(IDENTITY_KEYS)+len(STARTUP_KEYS)+len(FEEDBACK_KEYS)},failure=NONE,callback_drops=0,error_events=0,error_trace_drops=0,tx_queue_free=\d+",
         diag[0]))
     if (not clean or not exact_tx or any(line.startswith(FAULT_PREFIXES) for line in lines)
             or records("PROD_BEGIN,") != [f"PROD_BEGIN,joint={joint},node={node}"]
@@ -60,7 +60,7 @@ def assess_production(lines, joint, node, model):
         CASES[0]: ("PASS", "AVATAR identity uploads match the selected profile") if identity_ok else
                   ("FAIL", "AVATAR vendor/product or reviewed unit identity mismatch"),
         CASES[1]: (("REVIEW" if widths_match else "FAIL"), "; ".join(differences)) if differences else
-                  ("PASS", "All 11 live objects match the production commissioning contract"),
+                  ("PASS", "All 13 live objects match the conservative pre-SYNC commissioning candidate"),
         CASES[2]: ("PASS", "Correlated statusword and actual-position uploads") if
                   (seen[FEEDBACK_KEYS[0]][0], seen[FEEDBACK_KEYS[1]][0]) == (2, 4) else
                   ("FAIL", "Wrong statusword or position upload width"),

@@ -21,7 +21,7 @@
       "scope": "Read the production commissioning configuration",
       "reason": "",
       "acceptance": "Read every startup requirement through the master and compare exact width and value",
-      "expected": "11 production startup checks match, or report specific configuration differences for review"
+      "expected": "13 production startup checks match (including alarm and conservative pre-SYNC baseline), or report specific configuration differences for review"
     },
     {
       "batch": 1,

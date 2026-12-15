@@ -784,8 +784,9 @@ int main(void)
           memcmp(fake.tx[0].data,(uint8_t[]){0x2F,0x03,0x14,0x02,0x01,0,0,0},8)==0,
           "Startup RPDO4 type 1 exact SDO download");
     canopen_master_sdo_clear(&master);
-    static const uint16_t startup_indices[]={0x1017,0x1005,0x1403,0x1403,0x1603,0x1603,0x1803,0x1803,0x1A03,0x1A03,0x1A03};
-    static const uint8_t startup_subs[]={0,0,1,2,0,1,1,2,0,1,2};
+    static const uint16_t startup_indices[]={0x1017,0x1005,0x1403,0x1403,0x1603,0x1603,0x1803,0x1803,0x1A03,0x1A03,0x1A03,0x260E,0x261C};
+    static const uint8_t startup_subs[]={0,0,1,2,0,1,1,2,0,1,2,0,0};
+    CHECK(sizeof startup_subs==AVATAR_M_STARTUP_CHECK_COUNT,"Startup request fixtures cover all checks");
     for(unsigned check=0;check<sizeof startup_subs;check++){
         fake_clear_tx(&fake);
         CHECK(canopen_master_begin_read_startup_check(&master,1U,check,501U+check) &&

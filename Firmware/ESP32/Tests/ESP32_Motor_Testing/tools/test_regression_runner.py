@@ -567,12 +567,13 @@ class QualificationEvidenceTests(unittest.TestCase):
     def test_production_upload_fixture_and_corruption(self):
         from motor_profiles import PROFILES
         from production_probe import FEEDBACK_KEYS, IDENTITY_KEYS, STARTUP_KEYS, assess_production
-        rows=["State: 0"]+[line.replace("222","17") for line in CLEAN]+["PROD_BEGIN,joint=2,node=2"]
+        rows=["State: 0"]+[line.replace("222",str(len(IDENTITY_KEYS)+len(STARTUP_KEYS)+len(FEEDBACK_KEYS))) for line in CLEAN]+["PROD_BEGIN,joint=2,node=2"]
         for (index,sub),value in zip(IDENTITY_KEYS,PROFILES[2].identity):
             rows.append(f"PROD_SDO,{index:04X},{sub},4,{value:08X},2,12,1")
         for index,sub in STARTUP_KEYS:
-            rows += [f"PROD_EXPECT,{index:04X},{sub},4,00000001",
-                     f"PROD_SDO,{index:04X},{sub},4,00000001,2,12,1"]
+            width,value=(2,0) if index in (0x260E,0x261C) else (4,1)
+            rows += [f"PROD_EXPECT,{index:04X},{sub},{width},{value:08X}",
+                     f"PROD_SDO,{index:04X},{sub},{width},{value:08X},2,12,1"]
         for (index,sub),width in zip(FEEDBACK_KEYS,(2,4)):
             rows.append(f"PROD_SDO,{index:04X},{sub},{width},00000000,2,12,1")
         rows += ["PROD_HEARTBEAT,seen=1,state=5,controller_tx=0","PROD_END,COMPLETE"]
