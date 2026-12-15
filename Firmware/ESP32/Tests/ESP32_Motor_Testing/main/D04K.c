@@ -87,7 +87,7 @@ static bool observe_state(uint8_t expected){
     return consecutive>=3 && (expected!=CANOPEN_HEARTBEAT_PRE_OPERATIONAL || pdo_count==0);
 }
 /* Independent expected values from the audited production profile and
- * physical node-2 dictionary. No dependency on its expected-value function. */
+ * observed J1/J2 dictionaries. No dependency on production value function. */
 typedef struct { uint16_t index; uint8_t sub, width; uint32_t expected; } Entry;
 static const Entry profile[]={
     {0x1017,0,2,100},{0x1005,0,4,0x80},{0x1403,1,4,(0x500U + NODE)},
@@ -95,11 +95,11 @@ static const Entry profile[]={
     {0x1803,1,4,(0x480U + NODE)},{0x1803,2,1,255},{0x1A03,0,1,2},
     {0x1A03,1,4,0x60640020},{0x1A03,2,4,0x60410010}
 };
-static bool baseline(void){
+static bool baseline(uint32_t consumer){
     return read_eq(0x2615,0,2,NODE)&&read_eq(0x6040,0,2,2)&&
         read_eq(0x6041,0,2,0x0414)&&read_eq(0x260E,0,2,0)&&
         read_eq(0x6060,0,1,7)&&read_eq(0x1016,0,1,1)&&
-        read_eq(0x1016,1,4,0x007F07D0);
+        read_eq(0x1016,1,4,consumer);
 }
 static bool profile_matches(bool before){
     for(unsigned i=0;i<sizeof profile/sizeof profile[0];i++){
@@ -119,23 +119,39 @@ void app_main(void){
     printf("\n===== D04K: INHIBITED STARTUP PROFILE READBACK =====\n");
     printf("Node %u only. Already PRE-OP, requested mode 7; not actual-mode qualification.\n", (unsigned)NODE);
     printf("REQUIRED: approved model-specific supply, secured unloaded actuator, independent physical torque inhibition and stop, no other controller.\n");
-    printf("Two volatile writes only: 1017:00=100 and 1403:02=1. No NMT, enable, target, SYNC, save, or restore.\n");
+    const bool j1=TEST_JOINT==1U && NODE==1U;
+    if(j1) printf("J1: three volatile writes only: 1016:01=0x007F07D0, 1017:00=100 and 1403:02=1. No NMT, enable, target, SYNC, heartbeat restoration, save, or restore.\n");
+    else printf("Two volatile writes only: 1017:00=100 and 1403:02=1. No NMT, enable, target, SYNC, save, or restore.\n");
     printf("Type r then Enter only when prerequisites are verified.\n");
     if(!test_confirm_run()){printf("D04K CANCELLED\n");return;}
     can_twai_init(&bus);
     CanFrame tx={0};
+    uint32_t sync_control_before=0, sync_control_after=0;
+    const uint32_t consumer=j1?0x007F03E8U:0x007F07D0U;
     if(!can_backend_valid(&bus)||!observe_state(CANOPEN_HEARTBEAT_PRE_OPERATIONAL)||
-       !baseline()||!profile_matches(true))goto stop;
+       !baseline(consumer)||!profile_matches(true))goto stop;
+    if(j1){
+        if(!canopen_sdo_build_read(NODE,0x261C,0,&tx)||
+           !exchange(&tx,0x261C,0,2,false,&sync_control_before))goto stop;
+        if(!canopen_sdo_build_write_u32(NODE,0x1016,1,0x007F07D0U,&tx)||
+           !exchange(&tx,0x1016,1,0,true,NULL)||!baseline(0x007F07D0U))goto stop;
+        printf("CONSUMER_CONFIG_ACK_READBACK,PASS\n");
+    }
     if(!canopen_sdo_build_write_u16(NODE,0x1017,0,100U,&tx)||
        !exchange(&tx,0x1017,0,0,true,NULL)||
-       !read_eq(0x1017,0,2,100U)||!baseline())goto stop;
+       !read_eq(0x1017,0,2,100U)||!baseline(0x007F07D0U))goto stop;
     printf("HEARTBEAT_CONFIG_ACK_READBACK,PASS\n");
     if(!canopen_sdo_build_write_u8(NODE,0x1403,2,1U,&tx)||
        !exchange(&tx,0x1403,2,0,true,NULL)||
        !read_eq(0x1403,2,1,1U))goto stop;
     printf("RPDO4_CONFIG_ACK_READBACK,PASS\n");
-    if(!profile_matches(false)||!baseline()||
-       !observe_state(CANOPEN_HEARTBEAT_PRE_OPERATIONAL))goto stop;
+    if(!profile_matches(false)||!baseline(0x007F07D0U))goto stop;
+    if(j1){
+        if(!canopen_sdo_build_read(NODE,0x261C,0,&tx)||
+           !exchange(&tx,0x261C,0,2,false,&sync_control_after))goto stop;
+        printf("SYNC_CONTROL_OBSERVED,before=%04" PRIX32 ",after=%04" PRIX32 "\n",sync_control_before,sync_control_after);
+    }
+    if(!observe_state(CANOPEN_HEARTBEAT_PRE_OPERATIONAL))goto stop;
     can_twai_print_status();
     printf("D04K CONFIGURATION_READBACK,PASS (11 fields)\n");
     printf("Left PRE-OP; requested mode 7, producer 100 ms, RPDO4 type 1. No motion authorized.\n");
