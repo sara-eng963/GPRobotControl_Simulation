@@ -260,6 +260,10 @@ Added [AVATAR_CAN_FSM.md](AVATAR_CAN_FSM.md) as an evidence-driven model of inde
 
 Confirmed single behavioral FSM for J1–J3, with transition IDs independent of joint, per-model/node parameters, and per-joint evidence coverage. J3 remains unqualified. J2 historic evidence is to be reconciled before retesting. Current J1 C07 mode7 disable-only result remains STOPPED before write; test source and authorization guards unchanged in this documentation-only increment.
 
+## CAN-02 C07 revised J1 disable diagnostic (15 Dec 2026)
+
+D05-b now checks five signed velocity/position pairs in each of three windows plus the control response, total span <=2 raw counts, velocity raw restricted to 0/1/FFFF. Prior J1 D06-c stationary span1; previous D05-b stopped on FFFF. Diagnostic bounds only, not calibrated physical limits. Maintain exact alarm/mode/CW/SW, zero velocity demand and zero profile speed guards, add rated-voltage and RPDO4 type readbacks. Continuous independent physical inhibition mandatory, no target/mode/NMT/SYNC/enable writes. Existing J2 paths unchanged. C07 remains pending hardware evidence; source changes not compiled or run by reviewer.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

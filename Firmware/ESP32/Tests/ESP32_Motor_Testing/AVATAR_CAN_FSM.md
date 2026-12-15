@@ -110,14 +110,14 @@ This matrix is an index of evidence already reconciled into this model, not a ne
 | N08 | Watchdog with ongoing application traffic | Open | Partial D08-G/GP | Not run |
 | N09 | Recovery with retained enable-like state | Blocked | Blocked | Blocked |
 | C01–C06 | Logical CW/SW observations in mode 1 | Not run | Verified register-only D05-t | Not run |
-| C07 | CW0000 response from mode7 CW0002/SW0414 | Stopped before write in D05-b | Review exact context | Not run |
+| C07 | CW0000 response from mode7 CW0002/SW0414 | Prior STOPPED before write; revised diagnostic pending | Review exact context | Not run |
 | P01 | Requested mode1 to mode7 | Verified D04J | Observed historical mode changes | Not run |
 | P02 | Startup configuration writes/readback | Verified D04K | Verified register-level audit | Not run |
 | P03 | Checked profile retention across watchdog | Verified D04N, limited fields | Review exact context | Not run |
 | P04 | Actual-mode verification | Open, 6061 timeout | Open, 6061 timeout | Not run |
 | P05 | SYNC/cache behavior, 261C semantics | Open | Partial AS/AT/AF | Not run |
 
-All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
+All C01–C06 edges describe the exact J2 mode1 observation sequence, not J1 mode7 predictions. C07 is the current unresolved transition. Revised D05-b uses five signed-velocity/position samples in each of the alarm-entry, recovered PRE-OP, and post-disable windows, plus the control response sample. Diagnostic raw velocity values restricted to 0/+1/-1 and a total encoder span of at most two counts across the session, based on J1 prior stationary evidence and existing neutral-reference convention. All other inhibition/state/zero-demand checks retained, with rated-voltage readback and explicit RPDO4 type check. This is not a calibrated movement limit or proof of physical inhibition. No new edge until hardware evidence is accepted. Do not force an unexpected observation into an existing state; add a context-specific branch or mark the response uncharacterized. The shared production controller must retain its own explicit authorization/fault latch independent of vendor-reported recovery.
 
 ## 5. Model maintenance and closure
 

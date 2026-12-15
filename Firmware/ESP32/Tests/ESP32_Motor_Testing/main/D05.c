@@ -327,22 +327,60 @@ static bool control_characterization(void){
 /* J1-only, observed D04N exit. No NMT, mode, profile or target writes.
  * A stale target cannot be considered neutral. Only one disable request is
  * permitted, under independently maintained physical torque inhibition. */
+/* C07 stationary diagnostic envelope, not a torque inhibit or a
+ * calibrated movement limit. Earlier J1 D06-c span was one raw count,
+ * and D05-b observed signed velocity -1 after heartbeat recovery.
+ * Use the existing neutral-reference diagnostic convention (2 counts)
+ * without accepting larger velocity or encoder excursions. */
+static bool j1_reference_valid=false;
+static int64_t j1_position_min=0,j1_position_max=0;
+static unsigned j1_stationary_samples=0;
+static bool j1_stationary_value(uint32_t velocity,uint32_t position){
+    if(velocity!=0U&&velocity!=1U&&velocity!=65535U)
+        return prep_fail("J1_STATIONARY_VELOCITY");
+    /* Portable signed 32-bit decode into int64_t. */
+    int64_t pos=(position&0x80000000U)?(int64_t)position-4294967296LL:(int64_t)position;
+    if(!j1_reference_valid){
+        j1_position_min=pos;j1_position_max=pos;j1_reference_valid=true;
+    }
+    if(pos<j1_position_min)j1_position_min=pos;
+    if(pos>j1_position_max)j1_position_max=pos;
+    ++j1_stationary_samples;
+    if(j1_position_max-j1_position_min>2LL)
+        return prep_fail("J1_STATIONARY_POSITION_SPAN");
+    return true;
+}
+static bool j1_stationary_window(uint32_t alarm){
+    for(unsigned i=0;i<5U;++i){
+        uint32_t speed=0,position=0;
+        if(i&&!wait_until(esp_timer_get_time()+50000))return false;
+        if(!prep_read_object(0x606C,0,2,&speed)||
+           !prep_read_object(0x6064,0,4,&position)||
+           !j1_stationary_value(speed,position))return false;
+    }
+    return baseline(alarm)&&prep_read_eq(0x6081,0,4,0U)&&
+        prep_read_eq(0x60FF,0,4,0U);
+}
 static bool setup_j1_disable_entry(void){
+    uint32_t voltage=0;
     if(TEST_JOINT!=1U||NODE!=1U)return prep_fail("J1_DISABLE_WRONG_JOINT");
     if(!prep_observe_state(0x04U)||!prep_read_eq(0x260E,0,2,0x20U)||
        !prep_unchanged()||!prep_read_eq(0x1016,0,1,1U)||
        !prep_read_eq(0x60FF,0,4,0U)||!prep_read_eq(0x6081,0,4,0U)||
-       !prep_read_eq(0x606C,0,2,0U))return prep_fail("J1_DISABLE_ENTRY");
+       !prep_read_eq(0x1403,2,1,1U)||
+       !prep_read_object(0x6079,0,2,&voltage)||
+       voltage*10U<324U*327U||voltage*10U>396U*327U)
+        return prep_fail("J1_DISABLE_ENTRY");
     expected_mode=7U;expected_cw=2U;expected_sw=0x0414U;entry_state=4U;
-    return baseline(0x20U);
+    return j1_stationary_window(0x20U);
 }
 static bool j1_disable_characterization(void){
-    if(!recover_inhibited()||!baseline(0U)||
-       !prep_read_eq(0x6081,0,4,0U)||!prep_read_eq(0x60FF,0,4,0U)||
-       !prep_read_eq(0x606C,0,2,0U))return false;
-    /* No 0006/0007/000F, no cache staging, no enable or setpoint. */
-    if(!control_step(0U,false)||!baseline(0U)||
-       !prep_read_eq(0x606C,0,2,0U))return false;
+    if(!recover_inhibited()||!j1_stationary_window(0U)||
+       !prep_read_eq(0x1403,2,1,1U))return false;
+    /* One CW0000 only. No 0006/0007/000F, cache staging or setpoint. */
+    if(!control_step(0U,false)||
+       !j1_stationary_value(control_obs[0].velocity,control_obs[0].position)||
+       !j1_stationary_window(0U))return false;
     return true;
 }
 
@@ -1139,6 +1177,7 @@ done:
             terminal_ok?"PASS":terminal_check?"FAIL":"NOT_RUN",terminal_heartbeats);
     }
     if(can_backend_valid(&prep_bus)){printf("CAN_STATUS_AFTER_TRACE_DUMP\n");can_twai_print_status();}
+    if(j1_disable)printf("D05_J1_STATIONARY,samples=%u,reference_valid=%u,min=%" PRId64 ",max=%" PRId64 ",span=%" PRId64 "\n",j1_stationary_samples,(unsigned)j1_reference_valid,j1_position_min,j1_position_max,j1_position_max-j1_position_min);
     if(j1_disable)printf("D05_J1_DISABLE_END,%s,terminal_rx=%u,reason=%s\n",control_ok&&alarm_return&&terminal_ok&&!prep_failure?"COMPLETE_REGISTER_ONLY":"STOPPED",(unsigned)terminal_ok,prep_failure?prep_failure:"NONE");
     if(control_mode)printf("Logical controlword characterization only; keep inhibition and independently establish safe state before touching or reconfiguring the fixture.\n");
     else printf("No enable attempted. Maintain inhibition. No automatic restart.\n");
