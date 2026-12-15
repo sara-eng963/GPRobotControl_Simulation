@@ -104,7 +104,7 @@ static int full_take_command(unsigned phase){
     return 0;
 }
 static bool full_confirm_preparation(void){
-    printf("MODE7_PREP_CONFIRM; enter r only after the drive startup and preparation prerequisites are established. 0 cancels.\n");
+    printf("MODE7_PREP_CONFIRM; enter r only with verified independent physical torque inhibition, known drive entry and independently qualified pending-target clearance after any preceding fault. 0 cancels.\n");
     fflush(stdout);
     full_phase_set(FULL_INPUT_PREP);
     for(;;){
@@ -175,6 +175,15 @@ static bool observe(const D2dRx *r){
     const CanFrame *f=&r->frame;
     if(f->id==0x701U){
         if(f->dlc!=1U)return fail("HEARTBEAT_LENGTH");
+#ifdef FULL_MODE7_IMAGE
+        /* First observation only, before any application transmission.
+         * PRE-OP is not fault clearance. All cold-profile readbacks
+         * and explicit operator prerequisites still apply. */
+        if(!hb_last&&!tx&&!armed&&!changing&&f->data[0]==0x7FU){
+            state=next_state=0x7FU;
+            printf("MODE7_STARTUP_NMT,observed=7F,profile_verification_required=1\n");
+        }
+#endif
         if(f->data[0]!=state){
             if(!changing||f->data[0]!=next_state){
                 printf("MODE7_HEARTBEAT_DETAIL,received=%02X,expected=%02X,next=%02X,transition=%u,armed=%u,tx=%" PRIu32 ",t_us=%" PRId64 "\n",
@@ -436,7 +445,13 @@ static bool entry(void){
     while(!hb_last&&clock_us()<end){
         D2dRx r;if(d2d_pop(&r)){if(!observe(&r))return false;}else (void)d2d_wait(end);
     }
-    if(!fresh()||state!=5U||!eq(0x2615,0,2,NODE)||
+    if(!fresh()||
+#ifdef FULL_MODE7_IMAGE
+       (state!=5U&&state!=0x7FU)||
+#else
+       state!=5U||
+#endif
+       !eq(0x2615,0,2,NODE)||
        !eq(0x6060,0,1,1U)||!eq(0x261C,0,2,0U)||
        !eq(0x1017,0,2,1000U)||!eq(0x1016,1,4,0x007F03E8U)||
        !eq(0x60FF,0,4,0U)||!rd(0x607A,0,4,&cache)||cache!=0U||
@@ -444,16 +459,32 @@ static bool entry(void){
        !rd(0x6040,0,2,&cw)||!rd(0x2613,0,2,&pwm)||
        !sample(&s)||!electrical()||!mapping(255U))
         return fail("COLD_ENTRY");
-    if((cw!=0U&&cw!=2U)||!disabled(s.sw)||!idle(s.vel)||
+    if((cw!=0U&&cw!=2U)||!disabled(s.sw)||
+#ifndef FULL_MODE7_IMAGE
+       !idle(s.vel)||
+#else
+       (state==0x7FU&&(cw!=0U||pwm!=0U))||
+#endif
        (pwm!=0U&&(cw!=2U||s.sw!=0x0414U))||
        (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)return fail("COLD_STATE");
     consumer_required=true;
     printf("MODE7_ENTRY,cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",actual=%" PRId32 "\n",
         cw,s.sw,pwm,s.pos);
+#ifdef FULL_MODE7_IMAGE
+    /* No single velocity sample decides cold-entry readiness. Use
+     * the same bounded stationary observation before any write. */
+    if(!stationary(s.pos,false))return false;
+    if(state==0x7FU)
+        printf("MODE7_PREOP_ALREADY_DISABLED; no redundant NMT transition\n");
+    else if(!nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU))return false;
+    if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !sample(&s)||!disabled(s.sw))return fail("PREOP_DISABLE");
+#else
     if(!nmt(CANOPEN_NMT_PRE_OPERATIONAL,0x7FU)||
        !wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
        !sample(&s)||!disabled(s.sw)||!idle(s.vel))return fail("PREOP_DISABLE");
+#endif
     reference=s.pos;reference_valid=true;min_pos=max_pos=reference;last_cmd=reference;
     if((int64_t)reference<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)reference>INT32_MAX-TRAVEL_COUNTS||!stationary(reference,false)||
