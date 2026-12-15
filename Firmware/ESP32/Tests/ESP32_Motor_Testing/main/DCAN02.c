@@ -24,6 +24,7 @@ static bool final_batch=false,final_disable_only=false;
 static bool r01_disable_session=false,r01_post_disable=false,r01_probe_permitted=false,r01_probe_attempted=false;
 static const char *r01_disable_verdict="NOT_RUN";
 static bool r01_recovery_session=false,r01_restart_permitted=false,r01_restart_attempted=false;
+static bool r01_recovery_transition=false;
 static const char *r01_recovery_verdict="NOT_RUN";
 static bool r01_control_ok=false,r01_terminal_ok=false;
 static bool final_disable_tx_attempted=false,final_partial_disable_ok=false;
@@ -97,7 +98,21 @@ static bool observe(const D2dRx *r){
                 return fail("AUDIT_HB_STATE");
             }
             if(!hb_count||seen!=state){
-                if(batch_session&&audit_state_locked&&(!changing||seen!=next_state))return fail("B_HB_STATE");
+                /* Only the explicitly inhibited H heartbeat recovery window
+                 * may observe either healthy state. All other transitions
+                 * retain their exact expected-state gate. */
+                if(r01_recovery_transition&&r01_recovery_session&&r01_post_disable&&
+                   !batch_enable_window&&state==4U&&changing&&hb_tx_last&&
+                   (seen==5U||seen==0x7FU)){
+                    printf("R01_C,RECOVERY_HEARTBEAT,observed=%02X,t_us=%" PRId64 "\n",
+                           (unsigned)seen,r->us);
+                    next_state=seen;
+                }
+                if(batch_session&&audit_state_locked&&(!changing||seen!=next_state)){
+                    printf("B_HB_STATE_REJECT,previous=%02X,observed=%02X,expected=%02X,changing=%u,t_us=%" PRId64 "\n",
+                           (unsigned)state,(unsigned)seen,(unsigned)next_state,(unsigned)changing,r->us);
+                    return fail("B_HB_STATE");
+                }
                 printf("DCAN02_AUDIT_HB,state=%02X,t_us=%" PRId64 "\n",(unsigned)seen,r->us);
                 if(hb_count)++audit_hb_changes;
                 state=seen;
@@ -1030,6 +1045,23 @@ static bool r01_c_checkpoint(const char *name,uint8_t expected_state,uint32_t al
         eq(0x1017,0,2,100U)&&eq(0x1016,1,4,0x007F07D0U)&&
         state==expected_state&&clean()&&fresh();
 }
+static bool r01_c_wait_recovery(void){
+    if(!r01_recovery_session||!r01_post_disable||batch_enable_window||
+       state!=4U||changing||hb_due||batch_hb_allowed)return fail("R01_C_RECOVERY_CONTEXT");
+    r01_recovery_transition=true;
+    next_state=0x7FU;changing=true;
+    hb_tx_last=0;batch_hb_allowed=true;hb_due=now();
+    const int64_t deadline=now()+1500000LL;
+    bool ok=true;
+    while(changing&&now()<deadline){
+        if(!drain()||!fresh()||!service()){ok=false;break;}
+        int64_t wake=deadline;if(hb_due&&hb_due<wake)wake=hb_due;
+        if(changing&&now()<wake)(void)d2d_wait(wake);
+    }
+    r01_recovery_transition=false;
+    return (ok&&!changing&&(state==5U||state==0x7FU)&&drain()&&fresh())||
+        fail("R01_C_RECOVERY_TRANSITION");
+}
 static bool r01_c_run(uint32_t marker){
     uint32_t target=0,sync=0;
     if(!r01_recovery_session||!r01_post_disable||batch_enable_window||
@@ -1046,20 +1078,26 @@ static bool r01_c_run(uint32_t marker){
     /* One bounded, explicit recovery trial. Exact disabled/alarm
      * snapshot above is mandatory, physical isolation never released.
      * Reset only the diagnostic heartbeat timing reference. */
-    hb_tx_last=0;batch_hb_allowed=true;hb_due=now();
-    if(!transition(0x7FU,now()+1500000LL)||
-       !r01_c_checkpoint("C_HEARTBEAT_RESTORED",0x7FU,0U,marker,&target,&sync))return false;
+    if(!r01_c_wait_recovery())return false;
+    const uint8_t recovered_state=state;
+    if(!r01_c_checkpoint("C_HEARTBEAT_RESTORED",recovered_state,0U,marker,&target,&sync))return false;
     if(target==marker)r01_recovery_verdict="MARKER_APPLIED_BY_HEARTBEAT_RECOVERY_CHECKPOINT";
     else if(sync!=1U)r01_recovery_verdict="SYNC_CHANGED_CLEARANCE_UNPROVEN";
     else{
         /* PREOP gates PDOs. One addressed NMT Start, no CW writes,
          * then verify disabled Operational before a single SYNC probe. */
-        r01_restart_permitted=true;
-        const bool started=b_nmt(CANOPEN_NMT_START,5U);
-        r01_restart_permitted=false;
-        if(!started||!r01_c_checkpoint("C_OPERATIONAL_DISABLED",5U,0U,marker,&target,&sync))
+        if(recovered_state==0x7FU){
+            r01_restart_permitted=true;
+            const bool started=b_nmt(CANOPEN_NMT_START,5U);
+            r01_restart_permitted=false;
+            if(!started)return false;
+        }else{
+            printf("R01_C,NMT_START_SKIPPED,already_operational=1\n");
+        }
+        if(!r01_c_checkpoint("C_OPERATIONAL_DISABLED",5U,0U,marker,&target,&sync))
             return false;
-        if(target==marker)r01_recovery_verdict="MARKER_APPLIED_BY_NMT_START_CHECKPOINT";
+        if(target==marker)r01_recovery_verdict=recovered_state==0x7FU?
+            "MARKER_APPLIED_BY_NMT_START_CHECKPOINT":"MARKER_APPLIED_BY_OPERATIONAL_CHECKPOINT";
         else if(sync!=1U)r01_recovery_verdict="SYNC_CHANGED_CLEARANCE_UNPROVEN";
         else{
             if(!reserve()||!marker_feedback()||!eq(0x6040,0,2,0U)||
