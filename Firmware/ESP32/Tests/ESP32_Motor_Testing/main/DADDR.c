@@ -86,7 +86,8 @@ static bool exchange(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t 
            (r.frame.id==0x581U||r.frame.id==0x583U))
             reply_node=(uint8_t)(r.frame.id-0x580U);
         if(!reply_node||r.frame.id!=(0x580U+reply_node)){
-            if(!observe(&r))return false;continue;
+            if(!observe(&r))return false;
+            continue;
         }
         if(r.us<=sent||!canopen_sdo_parse_response(reply_node,&r.frame,&q)||
            q.index!=idx||q.subindex!=sub||
