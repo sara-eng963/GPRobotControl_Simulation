@@ -44,6 +44,18 @@ are not established by these results.
   with cyclic/transport integration. No motion or physical release authorized.
 
 
+## 15 December 2026 — CAN-02 commissioning reconciliation
+
+CAN-02 remains IN PROGRESS. Imported reviewed requested/active mode checks,
+pre-enable/early-enable rejection, and calibrated conversion helpers with
+negative regression cases in `459438033deb45453e90103668406408dc8c137d`.
+Operator reported 67/67 host CTest PASS (84.12 s) after the requested pull/build;
+the submitted excerpt does not show HEAD, so exact local revision is not
+independently confirmed. No hardware or ESP-IDF build evidence is added.
+Exact J1–J3 nameplates, 6061 behavior, 261C disposition, physical calibration
+and appropriate supply remain open. Do not assume the J2 101:1 provisional
+profile is correct or waive active-mode and safe-state checks.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
