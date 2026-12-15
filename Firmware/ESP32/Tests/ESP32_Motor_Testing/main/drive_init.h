@@ -75,6 +75,21 @@ static inline bool drive_init_sdo_watchdog_signature(uint8_t nmt,
         s->sync==0U&&s->velocity_target==0U&&p->producer==1000U&&
         p->consumer==0x007F03E8U&&p->current_limit==3503U;
 }
+/* Candidate for a VERIFIED clean Mode7 shutdown only. Retained SYNC
+ * is expected, not a clearance mechanism. Caller must independently
+ * establish completed command history, pending-demand clearance and
+ * continuous physical torque inhibition. Never use for interrupted
+ * streaming or unknown history. */
+static inline bool drive_init_mode7_clean_watchdog_signature(uint8_t nmt,
+    const DriveInitSnapshot *s,const DriveInitProfile *p,uint8_t node)
+{
+    const int64_t gap=(int64_t)s->position-(int64_t)s->cache;
+    return nmt==4U&&drive_init_profile_ok(p,s,node)&&drive_init_idle(s)&&
+        s->cw==0U&&(s->sw==0x0414U||s->sw==0x0434U)&&s->pwm==0U&&
+        s->alarm==0x0020U&&s->mode==7U&&s->sync==1U&&s->velocity_target==0U&&
+        p->producer==100U&&p->consumer==0x007F07D0U&&p->current_limit==3503U&&
+        gap>=-32LL&&gap<=32LL;
+}
 /* Interrupted absolute SDO position trial: admission to ONE zero
  * controlword download under independent continuous torque isolation.
  * This is not a restart signature or proof of pending-target clearance.
