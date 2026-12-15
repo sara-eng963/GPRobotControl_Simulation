@@ -20,6 +20,26 @@ typedef enum {
     DRIVE_INIT_COLD_NEEDS_DISABLE
 } DriveInitClass;
 
+/* Shared upload-only discovery, including alarmed entry. No NMT,
+ * heartbeat, target or controlword writes. Transport/freshness is
+ * enforced by the caller's correlated SDO upload implementation. */
+typedef bool (*DriveInitRead)(uint16_t,uint8_t,uint8_t,uint32_t *);
+static inline bool drive_init_read_entry(DriveInitRead rd,
+    DriveInitSnapshot *s,DriveInitProfile *p)
+{
+    return rd(0x2615,0,2,&p->node)&&rd(0x6060,0,1,&s->mode)&&
+        rd(0x261C,0,2,&s->sync)&&rd(0x2613,0,2,&s->pwm)&&
+        rd(0x6040,0,2,&s->cw)&&rd(0x6041,0,2,&s->sw)&&
+        rd(0x260E,0,2,&s->alarm)&&rd(0x607A,0,4,&s->cache)&&
+        rd(0x60FF,0,4,&s->velocity_target)&&rd(0x6064,0,4,&s->position)&&
+        rd(0x606C,0,2,&s->velocity)&&rd(0x1017,0,2,&p->producer)&&
+        rd(0x1016,1,4,&p->consumer)&&rd(0x261D,0,2,&p->current_limit)&&
+        rd(0x6078,0,2,&s->current)&&rd(0x6079,0,2,&p->voltage);
+}
+static inline bool drive_init_observable_nmt(uint8_t nmt)
+{
+    return nmt==5U||nmt==0x7FU||nmt==4U;
+}
 static inline bool drive_init_disabled(uint8_t nmt,const DriveInitSnapshot *s)
 {
     return (nmt==5U||nmt==0x7FU)&&s->cw==0U&&
