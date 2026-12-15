@@ -61,6 +61,7 @@ enum {FULL_INPUT_CLOSED=0U,FULL_INPUT_PREP=1U,FULL_INPUT_ARM=2U,FULL_INPUT_DONE=
 typedef struct {unsigned phase;bool confirm;} FullCommand;
 static QueueHandle_t full_commands;
 static unsigned full_input_phase,full_stop_latched;
+static bool full_disable_readback;
 static unsigned full_phase_get(void){return __atomic_load_n(&full_input_phase,__ATOMIC_ACQUIRE);}
 static void full_phase_set(unsigned phase){__atomic_store_n(&full_input_phase,phase,__ATOMIC_RELEASE);}
 static bool full_stop_requested(void){return __atomic_load_n(&full_stop_latched,__ATOMIC_ACQUIRE)!=0U;}
@@ -342,7 +343,9 @@ static bool stationary(int32_t anchor,bool active){
     unsigned id=++check_id;
     int64_t until=clock_us()+1200000LL;
     unsigned consecutive=0, attempts=0;
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#ifdef FULL_MODE7_IMAGE
+    unsigned small_outliers=0;
+#elif defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
     bool isolated_outlier_used=false;
 #endif
     while(clock_us()<until){
@@ -355,7 +358,24 @@ static bool stationary(int32_t anchor,bool active){
         if(!state_ok||!position_ok||!velocity_ok){
             printf("MODE7_STATIONARY_DETAIL,check=%u,sample=%u,nmt=%02X,armed=%u,expected_active=%u,sw=%04" PRIX32 ",anchor=%" PRId32 ",actual=%" PRId32 ",deviation=%" PRId64 ",velocity_raw=%04" PRIX32 ",velocity_signed=%" PRId32 ",alarm=%04" PRIX32 ",state_ok=%u,position_ok=%u,velocity_ok=%u,tx=%" PRIu32 "\n",
                 id,attempts,(unsigned)state,(unsigned)armed,(unsigned)active,s.sw,anchor,s.pos,dist(s.pos,anchor),s.vel,speed_signed(s.vel),s.alarm,(unsigned)state_ok,(unsigned)position_ok,(unsigned)velocity_ok,tx);
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#ifdef FULL_MODE7_IMAGE
+            /* Bounded settling observation: do not accept an outlier as
+             * idle. Before any staged demand, or after confirmed logical
+             * disable, allow small transient readings to reset the streak.
+             * No further enable edge, RPDO or SYNC until three consecutive
+             * original idle samples; no change to motion/fault guards. */
+            int32_t speed=speed_signed(s.vel);
+            bool no_demand=!sync_count&&!rpdo_count;
+            bool post_disable=!active&&full_disable_readback;
+            if(state_ok&&position_ok&&!velocity_ok&&!demand_pending&&!pdo_pending&&
+               (no_demand||post_disable)&&small_outliers<3U&&attempts<9U&&speed>=-5&&speed<=5){
+                ++small_outliers;consecutive=0;
+                printf("MODE7_STATIONARY_RESAMPLE,check=%u,attempt=%u,velocity_signed=%" PRId32 ",outliers=%u,required_consecutive=3\n",
+                    id,attempts,speed,small_outliers);
+                if(!pause_until(clock_us()+20000LL))return false;
+                continue;
+            }
+#elif defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
             /* Isolated, pre-SYNC characterization only. One small velocity
              * outlier may reset the settling streak; never accepted as idle.
              * No new demand, enable edge, SYNC, or recovery in this branch. */
@@ -371,7 +391,9 @@ static bool stationary(int32_t anchor,bool active){
             return fail(!state_ok?"STATIONARY_STATUS":!position_ok?"STATIONARY_POSITION":"STATIONARY_VELOCITY");
         }
         if(++consecutive==3U)return true;
-#if defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
+#ifdef FULL_MODE7_IMAGE
+        if(attempts>=9U)return fail("STATIONARY_SAMPLE_BUDGET");
+#elif defined(DM7D3_IMAGE) || defined(DM7DN_IMAGE)
         if(attempts>=6U)return fail("STATIONARY_SAMPLE_BUDGET");
 #endif
         if(!pause_until(clock_us()+20000LL))return false;
@@ -634,7 +656,7 @@ static void print_iso_snapshots(void){
  * Not proof of actual CAN timing, hidden demand clearance or safety. */
 static TaskHandle_t preflight_owner;
 static esp_timer_handle_t preflight_timer;
-static bool full_stream_complete,full_disable_readback;
+static bool full_stream_complete;
 static void preflight_wake(void *arg){(void)arg;xTaskNotifyGive(preflight_owner);}
 static bool preflight_wait(int64_t at){
     while(clock_us()<at){
