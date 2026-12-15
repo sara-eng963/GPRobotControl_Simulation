@@ -2,6 +2,8 @@
 set(TEST "D01" CACHE STRING "ESP32 motor test (D01-D12)")
 if("${TEST}" STREQUAL "DPROD")
     set(TEST_SRCS "DPROD.c")
+elseif("${TEST}" STREQUAL "DADDR")
+    set(TEST_SRCS "DADDR.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DMODESW")
     set(TEST_SRCS "DMODESW.c" "d2d_timed.c")
 elseif("${TEST}" STREQUAL "DMODE1" OR "${TEST}" STREQUAL "DMODE1CFG")
@@ -171,4 +173,8 @@ endif()
 
 if("${TEST}" STREQUAL "DMODESW" AND ("${TEST_JOINT}" STREQUAL "0" OR NOT D2D_TX_IDLE_FENCE))
     message(FATAL_ERROR "DMODESW requires assigned physical joint and D2D_TX_IDLE_FENCE=ON")
+endif()
+
+if("${TEST}" STREQUAL "DADDR" AND (NOT "${TEST_JOINT}" STREQUAL "3" OR NOT ("${TEST_NODE}" STREQUAL "1" OR "${TEST_NODE}" STREQUAL "3") OR NOT D2D_TX_IDLE_FENCE))
+    message(FATAL_ERROR "DADDR requires J3, node1 or node3, and D2D_TX_IDLE_FENCE=ON")
 endif()
