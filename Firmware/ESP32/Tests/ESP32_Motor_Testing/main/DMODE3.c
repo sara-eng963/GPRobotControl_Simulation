@@ -145,7 +145,14 @@ static bool eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t expected){
     return true;
 }
 static bool wr(uint16_t idx,uint8_t width,uint32_t v){
-    if(boot_discovery|| (boot_restart_only&&armed))return fail("BOOT_WRITE_GUARD");
+    if(boot_discovery)return fail("BOOT_WRITE_GUARD");
+    if(boot_restart_only&&(armed||!restart_heartbeat_verified||
+       !((idx==0x6081U&&width==4U&&v==PROFILE_RPM)||
+         (idx==0x6083U&&width==4U&&v==PROFILE_ACCEL)||
+         (idx==0x60FFU&&width==4U&&v==0U)||
+         (idx==0x6060U&&width==1U&&v==3U)||
+         (idx==0x607AU&&width==4U&&reference_valid&&v==(uint32_t)reference))))
+        return fail("RESTART_WRITE_GUARD");
     CanFrame f={0};
     /* Small explicit write allowlist, no generic console downloads. On
      * a fault, only one explicit zero-controlword attempt is available. */
@@ -330,6 +337,18 @@ static bool restart_prepare(const DriveInitSnapshot *initial,const DriveInitProf
            !eq(0x6083,0,4,PROFILE_ACCEL)||!pause_until(clock_us()+20000LL))
             return fail("RESTART_FINAL_READBACK");
     }
+    /* Observe two additional heartbeat periods with the same disabled
+     * profile, no new downloads. Freshness is checked throughout. */
+    const int64_t healthy_since=hb_last;
+    if(!pause_until(clock_us()+2200000LL)||hb_last-healthy_since<1500000LL||
+       !drive_init_read_entry(rd,&final,&p)||
+       drive_init_classify(boot_nmt,&final,&p,NODE)!=DRIVE_INIT_DISABLED||
+       boot_nmt!=5U||final.mode!=3U||final.sync!=0U||
+       final.cache!=(uint32_t)reference||dist(signed_pos(final.position),reference)>TOLERANCE||
+       p.current_limit!=CURRENT_CANDIDATE||p.producer!=profile->producer||
+       p.consumer!=profile->consumer||!eq(0x6081,0,4,PROFILE_RPM)||
+       !eq(0x6083,0,4,PROFILE_ACCEL))
+        return fail("RESTART_HEALTHY_HOLD");
     printf("MODE3_RESTART_READY,mode=3,cw=0000,pwm=0000,alarm=0000,sync=0,neutral=%" PRId32 ",velocity_target=0,enable=0\n",reference);
     return true;
 }
