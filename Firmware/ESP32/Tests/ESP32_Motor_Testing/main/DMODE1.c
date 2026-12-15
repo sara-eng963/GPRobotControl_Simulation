@@ -149,8 +149,10 @@ static bool tx_frame(const CanFrame *f,int64_t *done){
     }
     ++tx;
     const int64_t tx_deadline=clock_us()+50000LL;
+    const uint16_t idx=(uint16_t)f->data[1]|((uint16_t)f->data[2]<<8);
     const bool feedback_upload=TEST_JOINT==3U&&armed&&!cleanup&&!boot_discovery&&
-        f->id==0x600U+NODE&&f->dlc==8U&&f->data[0]==0x40U&&
+        f->id==0x600U+NODE&&f->dlc==8U&&f->data[0]==0x40U&&f->data[3]==0U&&
+        (idx==0x6064U||idx==0x6041U||idx==0x606CU||idx==0x260EU)&&
         !f->data[4]&&!f->data[5]&&!f->data[6]&&!f->data[7];
     const bool sent=feedback_upload?d2d_send_read_retry(f,tx_deadline,done):
         d2d_send(f,tx_deadline,done);
