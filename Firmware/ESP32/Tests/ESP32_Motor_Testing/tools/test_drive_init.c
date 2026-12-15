@@ -39,6 +39,40 @@ int main(void)
     assert(drive_init_classify(5,&s,&p,1)==DRIVE_INIT_BLOCKED);
     s.cw=0;s.pwm=0;s.mode=7;s.sync=1;
     assert(drive_init_classify(5,&s,&p,1)==DRIVE_INIT_DISABLED);
-    puts("drive_init: 18 assertions passed");
+    const DriveInitSnapshot watchdog={.cw=0,.sw=0x0434,.alarm=0x20,
+        .mode=1,.cache=0xFFFE0000U,.position=1844588,.current=16};
+    const DriveInitProfile warm={.node=1,.producer=1000,.consumer=0x007F03E8,
+        .current_limit=3503,.voltage=11259};
+    s=watchdog;p=warm;
+    assert(drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    assert(!drive_init_sdo_watchdog_signature(5,&s,&p,1));
+    assert(drive_init_classify(4,&s,&p,1)==DRIVE_INIT_BLOCKED);
+    s.mode=3;
+    assert(drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s.mode=7;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.sync=1;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.cw=0x2F;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.pwm=1;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.alarm=0x21;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.velocity_target=1;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;s.velocity=2;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    s=watchdog;p.consumer=0x007F07D0;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    p=warm;p.current_limit=7003;
+    assert(!drive_init_sdo_watchdog_signature(4,&s,&p,1));
+    p=warm;s=watchdog;s.alarm=0;
+    assert(drive_init_same_sdo_restart_profile(&watchdog,&s,&warm,&p));
+    s.cache=0;
+    assert(!drive_init_same_sdo_restart_profile(&watchdog,&s,&warm,&p));
+    s=watchdog;p.producer=100;
+    assert(!drive_init_same_sdo_restart_profile(&watchdog,&s,&warm,&p));
+    puts("drive_init: 34 assertions passed");
     return 0;
 }
