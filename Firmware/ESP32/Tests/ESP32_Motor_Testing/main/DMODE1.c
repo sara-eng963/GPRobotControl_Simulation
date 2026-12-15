@@ -194,7 +194,7 @@ static bool settle(int32_t start,int32_t target,bool drive_enabled,uint32_t time
     return fail("SETTLE_TIMEOUT");
 }
 static bool entry(void){
-    uint32_t cw,producer,consumer=0,current,cache,v,cur;
+    uint32_t cw,producer,consumer=0,current,cache,v,cur,startup_pwm;
     Sample s={0};
     const int64_t end=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<end){
@@ -203,12 +203,20 @@ static bool entry(void){
         else (void)d2d_wait(end);
     }
     if(!fresh()||!eq(0x2615,0,2,NODE)||!eq(0x6060,0,1,1U)||
-       !eq(0x261C,0,2,0U)||!eq(0x2613,0,2,0U)||
+       !eq(0x261C,0,2,0U)||!rd(0x2613,0,2,&startup_pwm)||
        !eq(0x60FF,0,4,0U)||!rd(0x6040,0,2,&cw)||
        !rd(0x607A,0,4,&cache)||!sample(&s)||
        !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
        !rd(0x261D,0,2,&current)||!rd(0x6079,0,2,&v)||
        !rd(0x6078,0,2,&cur))return false;
+    printf("MODE1_STARTUP_PWM,cw=%04" PRIX32 ",sw=%04" PRIX32 ",raw=%04" PRIX32 "\n",cw,s.sw,startup_pwm);
+    /* Prior J1 cold-entry evidence: CW0002/SW0414 can report signed
+     * PWM even before any controller write. This is not physical
+     * torque-off evidence. Only the observed cold CW0002/SW0414
+     * pair may reach the existing explicit disable with independent
+     * torque inhibition active. CW0000 with nonzero PWM is rejected. */
+    if(startup_pwm!=0U&&(cw!=2U||s.sw!=0x0414U))
+        return fail("UNEXPECTED_STARTUP_PWM");
     if((cw!=0U&&cw!=2U)||!disabled(s.sw)||!idle(s.vel)||
        (cache!=0U&&dist(signed_pos(cache),s.pos)>4)||
        (producer!=100U&&producer!=1000U)||
@@ -224,6 +232,7 @@ static bool entry(void){
     if(!wr(0x6040,2,0U)||!eq(0x6040,0,2,0U)||
        !sample(&s)||!disabled(s.sw)||!idle(s.vel)||!eq(0x2613,0,2,0U))
         return fail("DISABLE_CHECK");
+    printf("MODE1_DISABLE_CHECK,VERIFIED_REGISTER,pwm=0000\n");
     if(current==7003U&&(!wr(0x261D,2,CURRENT_CANDIDATE)||
        !eq(0x261D,0,2,CURRENT_CANDIDATE)||!eq(0x6040,0,2,0U)))return false;
     if(!wr(0x6081,4,PROFILE_RPM)||!eq(0x6081,0,4,PROFILE_RPM)||
