@@ -143,8 +143,8 @@ static bool initialize(Snapshot *s,bool audit_only){
            s->cache!=initial_cache||s->mode!=initial_mode||s->sync!=initial_sync)
             return fail("ENTRY_UNSTABLE");
     }
-    printf("DRIVE_INIT_CLASS,%s,stationary_samples=3,read_only=%u\n",
-        drive_init_class_name(c),(unsigned)audit_only);
+    printf("DRIVE_INIT_CLASS,%s,observations=3,qualified_stationary=%u,read_only=%u\n",
+        drive_init_class_name(c),(unsigned)(c!=DRIVE_INIT_BLOCKED),(unsigned)audit_only);
     if(audit_only)return true; /* Diagnostic complete even when blocked. */
     if(c==DRIVE_INIT_BLOCKED)return fail("INIT_UNQUALIFIED_ENTRY");
     if(c==DRIVE_INIT_COLD_NEEDS_DISABLE){
