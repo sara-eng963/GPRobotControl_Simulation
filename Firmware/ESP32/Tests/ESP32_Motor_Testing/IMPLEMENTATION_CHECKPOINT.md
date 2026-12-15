@@ -4,6 +4,46 @@ Branch `hardware/motor-regression`. Implementation and offline verification only
 
 Current qualification covers one ESP32-connected actuator. STM32 FDCAN, six-axis integration and robot-level coordination are out of scope. The current J2 continuation is `--phase 2C-remaining`. The older grouped `--remaining-j2` sequence is available for a fixture that still needs the cold map audit and 2B.
 
+
+## 15 December 2026 — CAN-01 baseline and requirements freeze
+
+**CAN-01: CLOSED (baseline scope only).** Operator-reported Ubuntu/WSL results for
+`hardware/motor-regression` at `0a7918807e034129e9f0c3e9170582d4cfef2864`:
+clean initial Git status, host Debug build with ENABLE_SILKIT=OFF, CTest 67/67
+(0 failures, 79.14 s), and `python3 -m unittest test_regression_runner -v`
+60/60 (0 failures, 0.106 s). These are operator transcripts, not independently
+executed by the reviewing agent. SIL Kit, ESP32 build and physical verification
+are not established by these results.
+
+- Working branch remains hardware/motor-regression. Ubuntu ~/freertos-pc-test
+  is for host/simulation/Python tests; the Windows clone is for ESP-IDF and
+  hardware execution. No new branches and no changes to teammate branches.
+- Required production scope: six-axis Classical CANopen, 1 Mbit/s, AVATAR mode 7,
+  nominal 500 Hz / 2 ms cycles, verified RPDO4/TPDO4 mapping and SYNC behavior,
+  bounded execution, per-axis fresh feedback, fault latch and explicit
+  authorization before restart. Physical scope J1–J3 only.
+- Existing candidate configuration (not a qualified safety limit): node 127,
+  controller and drive producer heartbeat 100 ms, drive consumer 2000 ms,
+  host heartbeat timeout 300 ms, RPDO4 type 1, TPDO4 type 255, current path
+  feedback age limit 20 ms. CAN-02/03 must resolve the vendor mode/status,
+  261C, freshness, transport completion, timing and stop/recovery contracts.
+  Per-unit calibration, rated supply, physical limits and independent stop
+  remain open. Position/velocity service modes require an explicit use case.
+- Important branch comparison: release/can-production-finalization at
+  ae69dde4e9af has 12 commits unique relative to motor-regression and is 550
+  commits behind it; merge base a84b235e0cc6f23c8c9b3992157853b94210b18b.
+  Its portable master, confirmed-cycle, commissioning, strict PDO and
+  conversion changes overlap CAN-02/03. Review and reconcile those changes
+  against current motor-regression before implementing duplicates. Do not
+  delete the release branch or blindly merge divergent history; no branch
+  deletion authorized by this checkpoint. Its historical verification does
+  not qualify the integrated revision.
+- Next work package CAN-02: compare existing release candidate changes with
+  motor-regression, retain applicable verified improvements, resolve actual
+  actuator variant/profile and vendor commissioning evidence. CAN-03 follows
+  with cyclic/transport integration. No motion or physical release authorized.
+
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
