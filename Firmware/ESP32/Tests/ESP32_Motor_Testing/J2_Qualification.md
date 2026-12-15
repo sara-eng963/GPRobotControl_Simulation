@@ -8,6 +8,18 @@
 
 **Tracker:** [Motor Testing — 05 Joint verification](https://docs.google.com/spreadsheets/d/1qWkT1-qarhgvgO4xDyINfiQd4TCtGEFTHb7IwXttxQk/edit?gid=104#gid=104), with `03 Actuators` and `04 Findings` for profile data and common defects. The spreadsheet uses BLOCKED for unresolved REVIEW where the full row criterion is unmet; retain original report verdicts below.
 
+### Historical SYNC evidence (cross-reference, 15 Dec 2026)
+
+CAN_HARDWARE_AUDIT.md records D08-AS PASS_CACHE_ONLY, D08-AT
+PASS_STREAM_CACHE_ONLY (5000 cycles, 2 ms, max cycle 557 us, max feedback
+266 us), and D08-AF PASS_CACHE_ONLY (5/5 checks) on 13 Dec. These support
+J2 inhibited cache behavior, not physical tracking or current-campaign
+closure. AS observed 261C=1 after SYNC without an explicit 261C write;
+261C is separate from RPDO4 transmission type. Preserve the current
+campaign verdicts below and do not repeat nominal accepted historical
+tests solely for more samples. 6061, qualified enable, calibration,
+transport fault containment and measured stop remain open.
+
 ## 1. Identity and commissioning profile
 
 | Item | Observed / recorded | Qualification limit |

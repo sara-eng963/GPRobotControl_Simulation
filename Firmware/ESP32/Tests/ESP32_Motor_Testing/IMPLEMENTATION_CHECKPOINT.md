@@ -60,6 +60,46 @@ profile is correct or waive active-mode and safe-state checks.
 
 Operator confirmed J1/J3 M8010BE17B100L and J2 M8025BE25B100L. AVATAR catalogue pp. 6 and 9 specify 101:1 mechanical reduction for all three, 36 V ±10%, 3.5 A for J1/J3 and 7 A for J2. J1/J3 Python profiles now record these ratings and accept the exact suffix; J2 ratio remains unchanged. Added regression coverage for profile recognition and supply bounds. Historical aliases and verdicts preserved. Exact label information is operator-reported, not independent photographic evidence. The ratio is nominal, not measured command/feedback calibration. No motion limits or new physical authorization inferred. Specifications table left to operator. Python regression verification pending; CAN-02 stays IN PROGRESS for vendor commissioning and qualification gates.
 
+## CAN-02 verification and disposition (15 Dec 2026)
+
+Operator transcript confirms fast-forward to 6001d8b and Python 61/61 PASS
+(0.089 s); host 67/67 previously reported. Profile and software commissioning
+corrections verified to the extent of these host tests. CAN-02 remains BLOCKED
+for full actuator commissioning acceptance, not failed on software. Continue
+independent CAN-03 work; do not authorize powered motion.
+
+Manual v1.6 pp. 14–15: 261C:00 is u16, independent of 1403:02;
+zero disables internal synchronization, nonzero enables the internal 2 ms
+time benchmark synchronization, 255 selects the external DIR mechanism.
+Section 10.3 pp. 28–29 specifies one RPDO4/TPDO4 pair per addressed actuator,
+then SYNC within the 2 ms interpolation period. It does not specify a
+mandatory 261C initialization value for mode 7. Do not write an assumed
+value or equate it with RPDO transmission type. Historical J2 AS/AT/AF
+records in CAN_HARDWARE_AUDIT.md support cache-level synchronization only:
+AS delayed cache until SYNC, 261C observed 1 afterward with no explicit
+261C write; AT 5000/5000 changed-cache cycles at 2 ms, max cycle 557 us,
+max feedback 266 us; AF withheld/replacement/duplicate SYNC checks 5/5.
+Retain those historical observations without upgrading current campaign
+BLOCKED rows or repeating accepted nominal trials. W showed retained
+261C=1 at velocity entry and explicit clear/readback for mode 3; no general
+production mode-switch policy is yet qualified.
+
+Mode 6060=7 requested readback observed, 6061 silent in tested J2 states;
+manual's work-mode list does not establish a substitute active-mode check.
+Keep fail-closed BOOT. Observed 0007/0437 and 0414/0434 require vendor
+controlword/state disposition and independently qualified safe enable/stop.
+Do not treat heartbeat recovery as authorization (manual p. 30 explicitly
+describes resumed operation on heartbeat return). Carry per-unit inhibited
+configuration/evidence to CAN-06 and independent motion/stop/calibration
+to CAN-07; unresolved actual-mode and enable criteria remain blockers.
+Vendor clarification or reviewed equivalent evidence is required before
+releasing a production commissioning sequence.
+
+CAN-03 first isolated change: reuse the release candidate's portable signed
+32-bit wire decode and boundary tests. Existing strict DLC checks retained.
+No hardware transport or motion behavior added by this change; host
+verification pending. Further master/transport reconciliation follows.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.

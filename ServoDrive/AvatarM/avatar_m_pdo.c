@@ -52,6 +52,15 @@ static uint16_t read_u16_le(
 }
 
 
+/* Interpret the CAN wire's signed two's-complement 32-bit integer
+ * without implementation-defined unsigned-to-signed overflow or relying
+ * on the host's byte representation. */
+static int32_t decode_i32(uint32_t raw)
+{
+    if (raw <= (uint32_t)INT32_MAX) return (int32_t)raw;
+    return (int32_t)((int64_t)raw - INT64_C(4294967296));
+}
+
 bool avatar_m_build_rpdo4(
     uint8_t node_id,
     int32_t target_position,
@@ -108,11 +117,7 @@ bool avatar_m_parse_rpdo4(
     uint32_t raw_position =
         read_u32_le(frame->data);
 
-    memcpy(
-        target_position,
-        &raw_position,
-        sizeof(raw_position)
-    );
+    *target_position = decode_i32(raw_position);
 
     return true;
 }
@@ -180,11 +185,7 @@ bool avatar_m_parse_tpdo4(
     uint32_t raw_position =
         read_u32_le(frame->data);
 
-    memcpy(
-        &feedback->actual_position,
-        &raw_position,
-        sizeof(raw_position)
-    );
+    feedback->actual_position = decode_i32(raw_position);
 
     feedback->statusword =
         read_u16_le(&frame->data[4]);
