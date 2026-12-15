@@ -246,6 +246,10 @@ Candidate source reviewed, not compiled or hardware validated by reviewer.
 A PASS would establish only the observed register-level disable response,
 not active mode, physical stop or enable semantics.
 
+## CAN-02 J1 D05-b result (15 Dec 2026)
+
+15 Dec 2026 J1/node1 D05-b operator transcript Pasted text(20261215-101534).txt: adapted b/B path built and executed. Initial HB04/0020, mode7, CW0002/SW0414, producer100ms, consumer127/2000ms, RPDO4 type1, 6081=0, 60FF=0, 606C=0. Inhibited controller HB recovery observed PRE-OP/alarm0 and unchanged baseline. Post-recovery 606C returned signed16 raw FFFF (-1 count, nominal -0.1 motor rpm per manual); exact-zero guard correctly stopped before any controlword or target write. D05_CONTROL_END STOPPED steps=0, cache_ack=0; D05_J1_DISABLE_END STOPPED reason READBACK_MISMATCH. 68/68 TX and zero TEC/REC/bus errors/RX drops/callback drops before and after trace; terminal RX NOT_RUN, final alarm recurrence not verified by this run. Do not treat this as a failed disable command, CAN transport fault, confirmed motion, or successful stop. Independent physical inhibition and final safe state must be maintained/verified; no further heartbeat restoration authorized here. Review stationary signed velocity variation and position evidence before defining a defensible guard; no unconditional bypass. Exact firmware HEAD not printed. CAN-02 remains open.
+
 ## After J2_Qualification_Next.zip
 
 - Reuse the accepted D08-a and 2B through D04N captures. Run `--phase 2C-remaining` for 2C only. Type `cold` at the physical checkpoint after actual motor repower. The latest state `04` with mode 7 and alarm `0020` is the expected D04N exit and cannot authorize 2C by heartbeat restoration.
