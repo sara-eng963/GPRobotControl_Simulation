@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "test_console.h"
+#include "drive_init.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -440,7 +441,7 @@ static bool mapping(uint32_t type){
     return eq(0x1403,2,1,type);
 }
 static bool entry(void){
-    uint32_t cw,pwm,cur,cache;Sample s={0};
+    uint32_t cw,pwm,cur,cache,node,mode,sync,producer,consumer,velocity,actual_current,voltage;Sample s={0};
     int64_t end=clock_us()+3500000LL;
     while(!hb_last&&clock_us()<end){
         D2dRx r;if(d2d_pop(&r)){if(!observe(&r))return false;}else (void)d2d_wait(end);
@@ -451,21 +452,29 @@ static bool entry(void){
 #else
        state!=5U||
 #endif
-       !eq(0x2615,0,2,NODE)||
-       !eq(0x6060,0,1,1U)||!eq(0x261C,0,2,0U)||
-       !eq(0x1017,0,2,1000U)||!eq(0x1016,1,4,0x007F03E8U)||
-       !eq(0x60FF,0,4,0U)||!rd(0x607A,0,4,&cache)||cache!=0U||
-       !rd(0x261D,0,2,&cur)||cur!=7003U||
+       !rd(0x2615,0,2,&node)||
+       !rd(0x6060,0,1,&mode)||!rd(0x261C,0,2,&sync)||
+       !rd(0x1017,0,2,&producer)||!rd(0x1016,1,4,&consumer)||
+       !rd(0x60FF,0,4,&velocity)||!rd(0x607A,0,4,&cache)||
+       !rd(0x261D,0,2,&cur)||
        !rd(0x6040,0,2,&cw)||!rd(0x2613,0,2,&pwm)||
-       !sample(&s)||!electrical()||!mapping(255U))
+       !sample(&s)||!rd(0x6078,0,2,&actual_current)||!rd(0x6079,0,2,&voltage)||!mapping(255U))
         return fail("COLD_ENTRY");
-    if((cw!=0U&&cw!=2U)||!disabled(s.sw)||
-#ifndef FULL_MODE7_IMAGE
-       !idle(s.vel)||
+    const DriveInitSnapshot init={.cw=cw,.sw=s.sw,.pwm=pwm,.alarm=s.alarm,
+        .mode=mode,.sync=sync,.cache=cache,.velocity_target=velocity,.position=(uint32_t)s.pos,
+        .velocity=s.vel,.current=actual_current};
+    const DriveInitProfile profile={.node=node,.producer=producer,.consumer=consumer,
+        .current_limit=cur,.voltage=voltage};
+#ifdef FULL_MODE7_IMAGE
+    /* Preserve the existing bounded stationary qualification below.
+     * Register classification alone does not qualify motion readiness. */
+    const DriveInitClass entry_class=drive_init_classify_registers(state,&init,&profile,NODE);
 #else
-       (state==0x7FU&&(cw!=0U||pwm!=0U))||
+    const DriveInitClass entry_class=drive_init_classify(state,&init,&profile,NODE);
 #endif
-       (pwm!=0U&&(cw!=2U||s.sw!=0x0414U))||
+    printf("MODE7_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
+    if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||cache!=0U||
+       producer!=1000U||consumer!=0x007F03E8U||cur!=7003U||
        (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)return fail("COLD_STATE");
     consumer_required=true;
