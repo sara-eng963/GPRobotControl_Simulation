@@ -21,7 +21,11 @@
 #include <string.h>
 
 #define NODE ((uint8_t)TEST_NODE)
-#define J2_CONFIG_ONLY (TEST_JOINT==2U && TEST_NODE==2U)
+#ifdef DMODE1_CONFIG_IMAGE
+#define J2_CONFIG_ONLY (TEST_JOINT==2U)
+#else
+#define J2_CONFIG_ONLY 0
+#endif
 #define STEP_COUNTS INT32_C(131072)
 #define TOLERANCE INT64_C(32)
 #define OVERSHOOT INT64_C(4096)
@@ -458,7 +462,12 @@ static bool normal_disable(void){
 void app_main(void){
     setvbuf(stdin,NULL,_IONBF,0);
     printf("DMODE1_READY,joint=%u,node=%u\n",(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
-    if((TEST_JOINT!=1U||TEST_NODE!=1U)&&!J2_CONFIG_ONLY){printf("DMODE1_END,BLOCKED,reason=JOINT\n");return;}
+    if(TEST_JOINT!=1U&&TEST_JOINT!=2U){printf("DMODE1_END,BLOCKED,reason=JOINT_PROFILE\n");return;}
+#ifdef DMODE1_CONFIG_IMAGE
+    if(!J2_CONFIG_ONLY){printf("DMODE1_END,BLOCKED,reason=CONFIG_JOINT\n");return;}
+#endif
+    if(TEST_JOINT==2U&&!J2_CONFIG_ONLY)
+        printf("J2 Mode1 candidate: same raw-count campaign as J1, not calibrated travel. Local authorization requires independently verified physical travel/stopping envelope for the full raw profile, known clean command history, and reviewed independent fault containment for prior moving CAN/driver faults. No production release.\n");
     if(J2_CONFIG_ONLY)printf("J2 configuration-only: a audits; r verifies known clean entry and independently maintained physical torque isolation, disables with CW0 if required, sets 1016:01 to node127/1000ms, verifies readback. No motion, HB restoration or persistent save.\n");
     else printf("Mode1 only. Confirm known cold or qualified healthy disabled entry and independently qualified pending-target clearance after any preceding fault, independent torque inhibition active, rated supply, secured unloaded actuator, sole controller, independent cutoff. Verify rated repeated-duty and thermal conditions. No human near moving parts. Enter r to prepare; then a separate r to arm after preparation. 0 during motion requests stop.\n");
     if(!J2_CONFIG_ONLY)printf("a = upload-only boot audit; r = qualified isolated preparation.\n");
