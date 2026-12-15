@@ -65,10 +65,11 @@
  * Explicit command phases prevent preparation input being reused for arm.
  * Stop is sticky for the entire image lifetime; no automatic rearm. */
 enum {FULL_INPUT_CLOSED=0U,FULL_INPUT_PREP=1U,FULL_INPUT_ARM=2U,FULL_INPUT_DONE=3U};
-typedef struct {unsigned phase;bool confirm;} FullCommand;
+typedef struct {unsigned phase;int selection;} FullCommand;
 static QueueHandle_t full_commands;
 static unsigned full_input_phase,full_stop_latched;
 static bool full_disable_readback;
+static bool full_restart_requested,full_restart_transition,full_restart_verified;
 static unsigned full_phase_get(void){return __atomic_load_n(&full_input_phase,__ATOMIC_ACQUIRE);}
 static void full_phase_set(unsigned phase){__atomic_store_n(&full_input_phase,phase,__ATOMIC_RELEASE);}
 static bool full_stop_requested(void){return __atomic_load_n(&full_stop_latched,__ATOMIC_ACQUIRE)!=0U;}
@@ -91,7 +92,8 @@ static void full_console_task(void *arg){
         if((phase!=FULL_INPUT_PREP&&phase!=FULL_INPUT_ARM)||sent)continue;
         if(c=='\r'||c=='\n'){
             if(!count)continue;
-            FullCommand cmd={.phase=phase,.confirm=(count==1U&&first=='r')};
+            FullCommand cmd={.phase=phase,.selection=count!=1U?-1:
+                first=='r'?1:(phase==FULL_INPUT_PREP&&first=='c'?2:-1)};
             if(xQueueSend(full_commands,&cmd,0)!=pdTRUE)full_latch_stop();
             sent=true;count=0;
         }else{
@@ -106,17 +108,21 @@ static int full_take_command(unsigned phase){
     FullCommand cmd;
     for(unsigned i=0;i<4U;++i){
         if(xQueueReceive(full_commands,&cmd,0)!=pdTRUE)return 0;
-        if(cmd.phase==phase)return cmd.confirm?1:-1;
+        if(cmd.phase==phase)return cmd.selection;
     }
     return 0;
 }
 static bool full_confirm_preparation(void){
-    printf("MODE7_PREP_CONFIRM; enter r only with verified independent physical torque inhibition, known drive entry and independently qualified pending-target clearance after any preceding fault. 0 cancels.\n");
+    printf("MODE7_PREP_CONFIRM; r = qualified cold/healthy baseline; c = qualified clean SDO-only shutdown watchdog restart. Both require continuous independent physical torque isolation during preparation, known complete command history and independently qualified pending-target clearance after any preceding fault. No recovery from mode7/retained SYNC/unknown history. 0 cancels.\n");
     fflush(stdout);
     full_phase_set(FULL_INPUT_PREP);
     for(;;){
         int cmd=full_take_command(FULL_INPUT_PREP);
-        if(cmd){full_phase_set(FULL_INPUT_CLOSED);return cmd>0&&!full_stop_requested();}
+        if(cmd){
+            full_phase_set(FULL_INPUT_CLOSED);
+            full_restart_requested=cmd==2;
+            return (cmd==1||cmd==2)&&!full_stop_requested();
+        }
         vTaskDelay(1);
     }
 }
@@ -195,6 +201,11 @@ static bool observe(const D2dRx *r){
         if(!hb_last&&!tx&&!armed&&!changing&&f->data[0]==0x7FU){
             state=next_state=0x7FU;
             printf("MODE7_STARTUP_NMT,observed=7F,profile_verification_required=1\n");
+        }
+        if(full_restart_requested&&full_restart_transition&&boot_discovery&&!armed&&
+           !changing&&state==4U&&(f->data[0]==5U||f->data[0]==0x7FU)){
+            state=next_state=f->data[0];full_restart_transition=false;
+            printf("MODE7_RESTART_NMT,observed=%02X\n",(unsigned)state);
         }
 #endif
         if(f->data[0]!=state){
@@ -453,6 +464,54 @@ static bool mapping(uint32_t type){
         if(!eq(m[i].idx,m[i].sub,m[i].width,m[i].val))return false;
     return eq(0x1403,2,1,type);
 }
+#ifdef FULL_MODE7_IMAGE
+/* Explicitly authorized, independently torque-isolated clean SDO
+ * shutdown restart. Identical eligibility/retention policy to the
+ * qualified Mode3 path. No reset, SDO download, RPDO or SYNC in this
+ * phase. An old readable cache does not prove pending-buffer clearance. */
+static bool full_restart_sdo(const DriveInitSnapshot *initial,const DriveInitProfile *profile){
+    if(!full_restart_requested||!boot_discovery||armed||changing||
+       demand_pending||pdo_pending||rpdo_count||sync_count||
+       !drive_init_sdo_watchdog_signature(state,initial,profile,NODE))
+        return fail("RESTART_SIGNATURE");
+    const int32_t anchor=signed_pos(initial->position);
+    DriveInitSnapshot s={0};DriveInitProfile p={0};
+    if((int64_t)anchor<INT32_MIN+TRAVEL_COUNTS||(int64_t)anchor>INT32_MAX-TRAVEL_COUNTS||
+       !mapping(255U))return fail("RESTART_MAPPING_OR_TRAVEL");
+    for(unsigned i=0;i<2U;++i){
+        if(!pause_until(clock_us()+20000LL)||!drive_init_read_entry(rd,&s,&p)||
+           !drive_init_sdo_watchdog_signature(state,&s,&p,NODE)||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE)
+            return fail("RESTART_UNSTABLE_ENTRY");
+    }
+    printf("MODE7_RESTART_ENTRY,verified_disabled_registers=1,history=OPERATOR_QUALIFIED,cache=%08" PRIX32 "\n",initial->cache);
+    if(!serial_stop()||!drain()||!fresh())return false;
+    consumer_required=true;hb_period=1500000LL;
+    full_restart_transition=true;hb_enabled=true;hb_due=clock_us();
+    if(!service())return false;
+    const int64_t end=clock_us()+2500000LL;
+    while(full_restart_transition&&clock_us()<end){
+        if(!serial_stop()||!drain()||!fresh()||!service())return false;
+        int64_t wake=clock_us()+10000LL;if(wake>end)wake=end;
+        if(full_restart_transition)(void)d2d_wait(wake);
+    }
+    if(full_restart_transition||!(state==5U||state==0x7FU))
+        return fail("RESTART_HEARTBEAT_TRANSITION");
+    for(unsigned i=0;i<3U;++i){
+        if(!drive_init_read_entry(rd,&s,&p)||
+           drive_init_classify(state,&s,&p,NODE)!=DRIVE_INIT_DISABLED||
+           !drive_init_same_sdo_restart_profile(initial,&s,profile,&p)||
+           dist(signed_pos(s.position),anchor)>TOLERANCE||
+           !pause_until(clock_us()+20000LL))
+            return fail("RESTART_RECOVERED_READBACK");
+    }
+    if(!mapping(255U)||!serial_stop())return false;
+    full_restart_verified=true;
+    printf("MODE7_RESTART_COMMUNICATION,PASS,nmt=%02X,cache_retained=%08" PRIX32 ",pending_clearance=NOT_INFERRED\n",(unsigned)state,s.cache);
+    return true;
+}
+#endif
 static bool entry(void){
     Sample s={0};
     int64_t end=clock_us()+3500000LL;
@@ -468,7 +527,19 @@ static bool entry(void){
     const uint32_t producer=profile.producer,consumer=profile.consumer;
     printf("MODE7_BOOT_SNAPSHOT,nmt=%02X,mode=%" PRIu32 ",cw=%04" PRIX32 ",sw=%04" PRIX32 ",alarm=%04" PRIX32 ",pwm=%04" PRIX32 ",sync=%" PRIu32 ",cache=%08" PRIX32 ",velocity_target=%" PRIu32 ",actual=%" PRId32 ",velocity_raw=%04" PRIX32 ",producer=%" PRIu32 ",consumer=%08" PRIX32 ",limit=%" PRIu32 ",current=%" PRIu32 ",voltage=%" PRIu32 "\n",
         (unsigned)state,mode,cw,s.sw,s.alarm,init.pwm,sync,cache,init.velocity_target,s.pos,s.vel,producer,consumer,profile.current_limit,init.current,profile.voltage);
-    const uint32_t cur=profile.current_limit,pwm=init.pwm;
+    const uint32_t cur=profile.current_limit;
+#ifdef FULL_MODE7_IMAGE
+    if(full_restart_requested){
+        if(!full_restart_sdo(&init,&profile))return false;
+        if(!drive_init_read_entry(rd,&init,&profile)||
+           drive_init_classify(state,&init,&profile,NODE)!=DRIVE_INIT_DISABLED||
+           init.sync!=0U||init.velocity_target!=0U||
+           (init.mode!=1U&&init.mode!=3U)||profile.current_limit!=CURRENT_CANDIDATE||
+           dist(signed_pos(init.position),s.pos)>TOLERANCE)
+            return fail("RESTART_DISABLED_RECHECK");
+        s.pos=signed_pos(init.position);s.sw=init.sw;s.vel=init.velocity;s.alarm=init.alarm;
+    }
+#endif
     if(state==4U)return fail("BOOT_WATCHDOG_LOCKOUT");
     if(state!=5U&&state!=0x7FU)return fail("BOOT_NMT_UNKNOWN");
 #ifndef FULL_MODE7_IMAGE
@@ -483,13 +554,22 @@ static bool entry(void){
     const DriveInitClass entry_class=drive_init_classify(state,&init,&profile,NODE);
 #endif
     printf("MODE7_INIT_CLASS,%s\n",drive_init_class_name(entry_class));
-    if(entry_class==DRIVE_INIT_BLOCKED||mode!=1U||sync!=0U||cache!=0U||
-       producer!=1000U||consumer!=0x007F03E8U||cur!=7003U||
+    const bool cold_profile=mode==1U&&sync==0U&&cache==0U&&
+        producer==1000U&&consumer==0x007F03E8U&&cur==7003U;
+#ifdef FULL_MODE7_IMAGE
+    const bool qualified_restart=full_restart_requested&&full_restart_verified&&
+        entry_class==DRIVE_INIT_DISABLED&&(init.mode==1U||init.mode==3U)&&
+        init.sync==0U&&init.velocity_target==0U&&profile.current_limit==CURRENT_CANDIDATE&&
+        profile.producer==1000U&&profile.consumer==0x007F03E8U;
+#else
+    const bool qualified_restart=false;
+#endif
+    if(entry_class==DRIVE_INIT_BLOCKED||(!cold_profile&&!qualified_restart)||
        (int64_t)s.pos<INT32_MIN+TRAVEL_COUNTS||
        (int64_t)s.pos>INT32_MAX-TRAVEL_COUNTS)return fail("COLD_STATE");
     consumer_required=true;
     printf("MODE7_ENTRY,cw=%04" PRIX32 ",sw=%04" PRIX32 ",pwm=%04" PRIX32 ",actual=%" PRId32 "\n",
-        cw,s.sw,pwm,s.pos);
+        init.cw,s.sw,init.pwm,s.pos);
 #ifdef FULL_MODE7_IMAGE
     /* No single velocity sample decides cold-entry readiness. Use
      * the same bounded stationary observation before any write. */
@@ -520,12 +600,26 @@ static bool entry(void){
        !wr(0x607A,4,(uint32_t)reference)||!eq(0x607A,0,4,(uint32_t)reference)||
        !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||!stationary(reference,false))
         return fail("NEUTRAL_PREPARE");
-    /* No heartbeat recovery allowed: only known healthy PRE-OP. */
+    /* Healthy PRE-OP commissioning; watchdog restart, when explicitly
+     * requested, has already completed under isolation above. */
     hb_enabled=true;hb_due=clock_us();
     if(!service()||!nmt(CANOPEN_NMT_START,5U)||
        !eq(0x6040,0,2,0U)||!eq(0x2613,0,2,0U)||
        !eq(0x607A,0,4,(uint32_t)reference)||!stationary(reference,false))
         return fail("OP_PREPARE");
+#ifdef FULL_MODE7_IMAGE
+    if(full_restart_requested){
+        DriveInitSnapshot final={0};DriveInitProfile p={0};
+        if(!full_restart_verified||!drive_init_read_entry(rd,&final,&p)||
+           drive_init_classify(state,&final,&p,NODE)!=DRIVE_INIT_DISABLED||
+           state!=5U||final.mode!=7U||final.sync!=0U||
+           final.cache!=(uint32_t)reference||dist(signed_pos(final.position),reference)>TOLERANCE||
+           p.current_limit!=CURRENT_CANDIDATE||p.producer!=100U||p.consumer!=0x007F07D0U||
+           !mapping(1U)||!eq(0x6081,0,4,PROFILE_RPM)||!serial_stop())
+            return fail("RESTART_MODE7_READBACK");
+        printf("MODE7_RESTART_READY,mode=7,cw=0000,pwm=0000,alarm=0000,sync=0,neutral=%" PRId32 ",enable=0\n",reference);
+    }
+#endif
     return true;
 }
 static bool arm_confirm(void){
@@ -533,7 +627,7 @@ static bool arm_confirm(void){
     printf("MODE7_PREPARED,reference=%" PRId32 ",amplitude=%" PRId32 ",period_us=2000,cycles=%u\n",
         reference,ISOLATED_ONLY?0:AMPLITUDE,RUN_CYCLES);
     if(ISOLATED_ONLY)printf("REGISTER DIAGNOSTIC ONLY: maintain continuous independently verified physical torque isolation, including during logical enable and all SYNC. Never release inhibition. Verified cold entry, sole controller, independent cutoff. Separate r within 30 s authorizes isolated observation only; 0 cancels.\n");
-    else printf("Only arm with verified cold entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance and independent cutoff. Separate r within 30 s; 0 cancels.\n");
+    else printf("Only arm with verified qualified entry and independently qualified pending-target clearance after any preceding fault, independent physical travel/stopping reserve, secured unloaded fixture, full shaft/cable clearance, rated repeated-duty/thermal conditions and independent cutoff. Separate r within 30 s; 0 cancels.\n");
     fflush(stdout);
 #ifdef FULL_MODE7_IMAGE
     full_phase_set(FULL_INPUT_ARM);
@@ -909,7 +1003,7 @@ static void mode7_run(void){
     printf("%s_READY,joint=%u,node=%u\n",IMAGE_NAME,(unsigned)TEST_JOINT,(unsigned)TEST_NODE);
     if(TEST_JOINT!=1U||TEST_NODE!=1U){printf("DMODE7_END,BLOCKED,reason=JOINT\n");return;}
     if(ISOLATED_ONLY)printf("%s: ONLY with independent physical torque isolation maintained continuously, CAN logic powered, secured fixture, rated supply, sole controller and independent cutoff. No physical motion authorized. No changed target, %u neutral 2ms cycles. r prepares, separate r authorizes isolated diagnostic; 0 cancels.\n",IMAGE_NAME,RUN_CYCLES);
-    else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve, verified repeated-duty/thermal conditions and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
+    else printf("Mode7 candidate: independent physical torque inhibition during preparation, verified cold or qualified clean SDO-only restart entry and independently qualified pending-target clearance after any preceding fault, rated supply, sole controller, secured unloaded actuator, physical travel/stopping reserve, verified repeated-duty/thermal conditions and independent cutoff required. r prepares only, separate r arms; 0 terminates.\n");
 #ifdef FULL_MODE7_IMAGE
     if(!full_preflight()){printf("DMODE7_END,BLOCKED,reason=OFFLINE_PREFLIGHT,tx=0\n");return;}
     printf("MODE7_PREFLIGHT_COMPLETE; no CAN initialized. Preparation remains separately authorized and motion prerequisites unchanged.\n");
@@ -954,6 +1048,9 @@ static void mode7_run(void){
     d2d_print_errors();d2d_print_arbitration();
     print_iso_snapshots();
 #ifdef FULL_MODE7_IMAGE
+    if(full_restart_requested)
+        printf("MODE7_RESTART_CONTINUATION,communication=%u,trajectory_complete=%u,disable_verified=%u\n",
+            (unsigned)full_restart_verified,(unsigned)full_stream_complete,(unsigned)disable_verified);
     printf("MODE7_ROUNDS,complete=%u,expected=%u,block_cycles=%u\n",trajectory_rounds_complete,TRAJECTORY_ROUNDS,BLOCK_CYCLES);
     printf("MODE7_FULL_RESULT,trajectory_complete=%u,cw0_pwm0_readback=%u,expected_cycles=%u,pending=%u\n",
         (unsigned)full_stream_complete,(unsigned)full_disable_readback,TOTAL_CYCLES,(unsigned)demand_pending);
