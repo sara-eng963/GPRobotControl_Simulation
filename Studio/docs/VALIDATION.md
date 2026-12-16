@@ -67,4 +67,4 @@ Operator-supplied activity log for 903ddc9: terminal disable verified CW0000, SW
 
 ### Strict TWAI epoch and driver race candidate
 
-Shared adapter: passive error history cannot be erased by Detect; RX quarantines immediately on error callbacks/state transitions. Portable policy cases added; execution pending. Upstream v6.1.1 SDK patch context checked against the pinned source, but no build or J4–J6 hardware result. The optional driver override is restricted to D02; default Studio driver remains unchanged. The physical ACK root cause is open.
+Shared adapter: passive error history cannot be erased by Detect; RX quarantines immediately on error callbacks/state transitions. Portable C policy test reproduced from the committed source and compiled with GCC C11, -Wall -Wextra -Werror: 112/112 cases passed (96 ownership combinations + 16 epoch-history combinations). This does not execute ESP-IDF, the ISR or hardware. Upstream v6.1.1 SDK patch context checked against the pinned source, but no build or J4–J6 hardware result. The optional driver override is restricted to D02; default Studio driver remains unchanged. The physical ACK root cause is open.
