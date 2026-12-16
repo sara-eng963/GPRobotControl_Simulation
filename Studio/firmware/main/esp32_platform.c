@@ -1,0 +1,21 @@
+#include "esp32_platform.h"
+#include "can_backend_twai.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static void wait_one_tick(void)
+{
+    vTaskDelay(1);
+}
+
+MotorServicePlatform esp32_platform_init(void)
+{
+    MotorServicePlatform platform = {
+        .transport_clean = can_twai_diag_clean,
+        .now_us = esp_timer_get_time,
+        .wait = wait_one_tick,
+    };
+    can_twai_init(&platform.can);
+    return platform;
+}

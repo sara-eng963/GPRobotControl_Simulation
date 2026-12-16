@@ -1,2 +1,4 @@
-idf_component_register(SRCS "motor_service.c" INCLUDE_DIRS "include"
-    PRIV_REQUIRES can_protocol esp_timer)
+get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+idf_component_register(SRCS "motor_service.c"
+    INCLUDE_DIRS "include" "${REPO}/CANComm"
+    PRIV_REQUIRES can_protocol)

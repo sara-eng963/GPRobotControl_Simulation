@@ -27,10 +27,10 @@ Studio/
 ├── firmware/
 │   ├── CMakeLists.txt
 │   ├── sdkconfig.defaults
-│   ├── main/main.c
+│   ├── main/                 # Entry point and ESP32 adapter
 │   └── components/
 │       ├── studio_protocol/
-│       └── motor_service/
+│       └── motor_service/   # Portable C motor logic
 └── tests/
 ```
 
@@ -54,7 +54,8 @@ GUI actions delegate to the worker, which invokes the motor service. The service
 
 | Component | Responsibility |
 | --- | --- |
-| main/main.c | Initialization, serial reception and readiness announcement |
+| main/main.c | Composition root, serial reception and readiness announcement |
+| main/esp32_platform.c | TWAI initialization, transport health, ESP timer and FreeRTOS wait |
 | studio_protocol | Command parsing, dispatch and response formatting |
 | motor_service | Node detection and validated AVATAR SDO reads |
 | Shared CANopen library | SDO encoding and decoding |
@@ -92,7 +93,7 @@ Existing shared dependencies (not copied):
 - [ESP32 CAN protocol component](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/components/can_protocol/)
 - [Motor regression runbook](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/REGRESSION_RUNBOOK.md)
 
-## 6. MCU independence: required architecture, not yet achieved
+## 6. MCU independence: platform boundary
 
 ```text
 Portable Studio protocol + AVATAR motor operations
@@ -102,12 +103,12 @@ Portable Studio protocol + AVATAR motor operations
         ESP32 TWAI or future STM32 FDCAN adapter
 ```
 
-The current motor service calls can_twai_init(), can_twai_diag_clean(), esp_timer_get_time() and vTaskDelay() directly. These are platform dependencies that must be removed from portable motor-service logic.
+The motor service now accepts a MotorServicePlatform structure at initialization. It contains the existing CanBackend interface and three callbacks: transport_clean(), now_us() and wait(). The ESP32 adapter implements them using the existing TWAI backend, ESP timer and one FreeRTOS tick. main.c constructs the adapter and injects it once. Reinitialization is rejected so it cannot clear a latched fault. The motor service source has no ESP-IDF or FreeRTOS includes.
 
-Required boundary: MCU entry point owns platform initialization; motor service receives a CAN interface, transport health access and timing/wait operations. Preserve backend failure handling and the existing TX ownership guard. Platform adapters implement these operations. STM32 is not implemented or tested; no generic motor-vendor plugin framework is required.
+The adapter must supply bounded CAN send/receive operations, honest transport health, a monotonic microsecond clock and a short bounded wait that allows time and receive processing to advance. The current service is single-owner and synchronous. The TX ownership fence remains enabled. This interface is for the current read-only diagnostic, not a real-time motion-control contract. STM32 support would require an adapter, target build configuration and serial I/O integration. The ESP-IDF build still links the shared CAN protocol component; an alternate platform must link the same generic CANopen codec. No generic motor-vendor framework is needed.
 
 The existing protocol dispatcher and AVATAR register definitions can remain common. Do not duplicate CANopen codecs or copy regression application entry points.
 
 ## 7. Verification status
 
-Initial source implementation only. ESP-IDF build, desktop tests, backend portability and hardware behavior have not been verified here. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented; a standalone CMake host test is provided in tests/firmware/ using a fake CAN backend and clock with the real shared SDO codec. Run the tests using the README instructions. ESP-IDF build, desktop tests, STM32 integration and hardware behavior remain unverified here. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.

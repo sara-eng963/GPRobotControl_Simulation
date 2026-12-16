@@ -2,15 +2,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_timer.h"
+#include "esp32_platform.h"
 #include "motor_service.h"
 #include "studio_protocol.h"
 
 void app_main(void)
 {
-    motor_service_init();
+    MotorServicePlatform platform = esp32_platform_init();
+    if (!motor_service_init(&platform)) {
+        puts("STUDIO_INIT_ERROR");
+        return;
+    }
     setvbuf(stdin, NULL, _IONBF, 0);
     char line[64];
     size_t length = 0;
@@ -18,10 +20,10 @@ void app_main(void)
     int64_t next_ready = 0;
     for (;;) {
         motor_service_idle();
-        if (esp_timer_get_time() >= next_ready && !length && !overflow) {
+        if (platform.now_us() >= next_ready && !length && !overflow) {
             puts("STUDIO_READY,1");
             fflush(stdout);
-            next_ready = esp_timer_get_time() + 1000000;
+            next_ready = platform.now_us() + 1000000;
         }
         // Bounded work per pass; continue draining CAN even while idle.
         for (unsigned i = 0; i < 64; ++i) {
@@ -43,6 +45,6 @@ void app_main(void)
                 overflow = true;
             }
         }
-        vTaskDelay(1);
+        platform.wait();
     }
 }

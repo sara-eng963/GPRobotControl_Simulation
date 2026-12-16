@@ -1,12 +1,24 @@
 #pragma once
 #include <stdint.h>
+#include "can_backend.h"
+
+/* Single-owner diagnostic platform. CAN operations must be bounded,
+ * health must report actual transport faults, time is monotonic in us,
+ * and wait() must permit time and receive processing to advance. */
+typedef struct {
+    CanBackend can;
+    bool (*transport_clean)(void);
+    int64_t (*now_us)(void);
+    void (*wait)(void);
+} MotorServicePlatform;
 
 typedef struct {
     uint8_t node, nmt, mode;
     uint16_t configured_node, controlword, statusword;
 } MotorDetection;
 
-void motor_service_init(void);
+/* Copies dependencies once; no reinitialization or lock reset. */
+bool motor_service_init(const MotorServicePlatform *dependencies);
 void motor_service_idle(void);
 // Returns NULL on success, otherwise an error token. Never writes motor state.
 const char *motor_service_detect(MotorDetection *result);

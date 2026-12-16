@@ -3,16 +3,13 @@
  * No NMT, SDO writes, PDO/SYNC, heartbeat restoration, retries or reset.
  */
 #include "motor_service.h"
-#include "can_backend_twai.h"
 #include "canopen_sdo.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include <stdbool.h>
 #include <stddef.h>
 
-static CanBackend bus;
-static bool locked;
+static MotorServicePlatform platform;
+static bool initialized;
+static bool locked = true;
 
 typedef struct {
     uint8_t node, nmt;
@@ -20,7 +17,7 @@ typedef struct {
     int64_t last_heartbeat;
 } Observation;
 
-static int64_t now(void) { return esp_timer_get_time(); }
+static int64_t now(void) { return platform.now_us(); }
 
 static const char *lock(const char *reason)
 {
@@ -51,32 +48,40 @@ static const char *observe(Observation *o, const CanFrame *f)
     return NULL;
 }
 
-void motor_service_init(void)
+bool motor_service_init(const MotorServicePlatform *dependencies)
 {
-    can_twai_init(&bus); // Existing backend permits one initialization per boot.
-    locked = !can_backend_valid(&bus);
+    // One initialization per boot; reinitialization cannot clear a fault lock.
+    if (initialized || !dependencies ||
+        !can_backend_valid(&dependencies->can) ||
+        !dependencies->transport_clean || !dependencies->now_us ||
+        !dependencies->wait) return false;
+    platform = *dependencies;
+    initialized = true;
+    locked = false;
+    return true;
 }
 
 void motor_service_idle(void)
 {
+    if (!initialized) return;
     // No SDO request is outstanding here. Stale/foreign SDO traffic is a fault.
     for (unsigned i = 0; i < 64; ++i) {
         CanFrame f = {0};
-        CanBackendResult rc = can_backend_receive(&bus, &f);
+        CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK) break;
         if (rc != CAN_BACKEND_OK) { locked = true; break; }
         if (f.id >= 0x580U && f.id <= 0x67FU) locked = true;
     }
-    if (!can_twai_diag_clean()) locked = true;
+    if (!platform.transport_clean()) locked = true;
 }
 
 static const char *drain(Observation *o)
 {
     for (unsigned i = 0; i < 64; ++i) {
         CanFrame f = {0};
-        CanBackendResult rc = can_backend_receive(&bus, &f);
+        CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK)
-            return can_twai_diag_clean() ? NULL : lock("TRANSPORT");
+            return platform.transport_clean() ? NULL : lock("TRANSPORT");
         if (rc != CAN_BACKEND_OK) return lock("RX_BACKEND");
         const char *e = observe(o, &f);
         if (e) return lock(e);
@@ -98,13 +103,13 @@ static const char *read_object(Observation *o, uint16_t index,
     CanFrame request = {0};
     if (!canopen_sdo_build_read(o->node, index, 0, &request))
         return lock("SDO_BUILD");
-    if (can_backend_send(&bus, &request) != CAN_BACKEND_OK)
+    if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
         return lock("SDO_TX");
     const int64_t deadline = now() + 250000;
     while (now() < deadline) {
         CanFrame f = {0};
-        CanBackendResult rc = can_backend_receive(&bus, &f);
-        if (rc == CAN_BACKEND_WOULD_BLOCK) { vTaskDelay(1); continue; }
+        CanBackendResult rc = can_backend_receive(&platform.can, &f);
+        if (rc == CAN_BACKEND_WOULD_BLOCK) { platform.wait(); continue; }
         if (rc != CAN_BACKEND_OK) return lock("SDO_RX");
         if (f.id == 0x580U + o->node) {
             CanopenSdoResponse reply = {0};
@@ -129,14 +134,14 @@ static const char *read_object(Observation *o, uint16_t index,
 
 const char *motor_service_detect(MotorDetection *result)
 {
-    if (locked || !can_twai_diag_clean()) return "SESSION_LOCKED";
+    if (!initialized || locked || !platform.transport_clean()) return "SESSION_LOCKED";
     if (!result) return "INTERNAL";
     Observation o = {0};
     const int64_t deadline = now() + 3500000;
     while (now() < deadline) {
         const char *e = drain(&o);
         if (e) return e;
-        vTaskDelay(1);
+        platform.wait();
     }
     if (o.heartbeats < 3) return "HEARTBEAT_MISSING";
     if (!fresh(&o)) return "HEARTBEAT_STALE";
