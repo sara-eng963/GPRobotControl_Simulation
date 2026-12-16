@@ -630,10 +630,14 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     e = motor_initialization_run(&io, expected, settings, result);
     if (e) {
         if (result->node == expected) {
-            printf("INIT_ENTRY,nmt=%u,mode=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,velocity=%04x,consumer=%08x,reason=%s\n",
-                (unsigned)result->nmt,(unsigned)result->mode,(unsigned)result->cw,
+            printf("INIT_ENTRY,node=%u,nmt=%u,mode=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,velocity=%04x,producer=%u,consumer=%08x,current_limit=%u,current=%u,voltage=%u,cache=%08x,velocity_target=%08x,position=%u,profile_velocity=%u,profile_acceleration=%u,reason=%s\n",
+                (unsigned)result->node,(unsigned)result->nmt,(unsigned)result->mode,(unsigned)result->cw,
                 (unsigned)result->sw,(unsigned)result->pwm,(unsigned)result->alarm,
-                (unsigned)result->sync,(unsigned)result->velocity,(unsigned)result->consumer,e);
+                (unsigned)result->sync,(unsigned)result->velocity,(unsigned)result->producer,
+                (unsigned)result->consumer,(unsigned)result->current_limit,(unsigned)result->current,
+                (unsigned)result->voltage,(unsigned)result->cache,(unsigned)result->velocity_target,
+                (unsigned)result->position,(unsigned)result->profile_velocity,
+                (unsigned)result->profile_acceleration,e);
             fflush(stdout);
         }
         test.heartbeat = false;

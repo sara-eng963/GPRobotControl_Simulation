@@ -7,6 +7,7 @@ typedef enum { ENTRY_BLOCKED, ENTRY_DISABLED, ENTRY_COLD, ENTRY_WATCHDOG } Motor
 bool motor_lifecycle_idle_velocity(uint32_t velocity);
 bool motor_lifecycle_disabled_status(uint32_t sw);
 const char *motor_lifecycle_snapshot(const MotorInitIo *, MotorInitReport *);
+const char *motor_lifecycle_entry_reason(const MotorInitReport *,uint8_t,bool);
 MotorEntry motor_lifecycle_classify(const MotorInitReport *, uint8_t expected, bool pending_clearance_confirmed);
 bool motor_lifecycle_same_motion_state(const MotorInitReport *, const MotorInitReport *);
 bool motor_lifecycle_unchanged(const MotorInitReport *, const MotorInitReport *);

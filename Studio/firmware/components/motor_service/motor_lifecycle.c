@@ -40,35 +40,49 @@ const char *motor_lifecycle_snapshot(const MotorInitIo *io, MotorInitReport *s)
     return NULL;
 }
 
-MotorEntry motor_lifecycle_classify(const MotorInitReport *s, uint8_t expected, bool confirmed)
+/* Observed settings are not identity signatures. The vendor's heartbeat
+ * object is a uint16 interval, and 0x261D is documented as 0..10009.
+ * Discovery/freshness still enforce the actual bench heartbeat timing.
+ * Configured output settings are checked separately by initialization. */
+static bool consumer_valid(uint32_t v)
 {
-    bool idle = motor_lifecycle_idle_velocity(s->velocity);
-    bool profile = s->node == expected && (s->producer == 100 || s->producer == 1000) &&
-        (s->consumer == 0 || s->consumer == 0x007f03e8 || s->consumer == 0x007f07d0) &&
-        (s->current_limit == 7003 || s->current_limit == 3503) &&
-        s->voltage * 10U >= 324U * 327U && s->voltage * 10U <= 396U * 327U &&
-        s->current <= 100;
-    if (!idle || !profile || s->velocity_target) return ENTRY_BLOCKED;
-    /* A retained interpolation mode is never qualified from register values alone. */
-    bool mode_ok = ((s->mode == 1 || s->mode == 3) && s->sync == 0) ||
-                   (s->mode == 7 && s->sync <= 1 && confirmed);
-    /* Derived from the clean SDO-only restart signature in drive_init.h.
-     * Accept Studio's existing 2 s consumer setting as well as 1 s.
-     * The existing operator confirmation establishes history/isolation;
-     * matching registers alone do not prove clearance of hidden demands. */
-    if (s->nmt == 4 && s->cw == 0 && s->pwm == 0 &&
-        motor_lifecycle_disabled_status(s->sw) && s->alarm == 0x0020 &&
-        mode_ok && s->current_limit == 3503 &&
-        (s->consumer == 0x007f03e8 || s->consumer == 0x007f07d0))
+    return v==0 || ((v>>24)==0 && ((v>>16)&0xff)<=127);
+}
+const char *motor_lifecycle_entry_reason(const MotorInitReport *s,
+                                         uint8_t expected,bool confirmed)
+{
+    if(!s || !expected || expected>126 || s->node!=expected) return "INIT_NODE_MISMATCH";
+    if(!motor_lifecycle_idle_velocity(s->velocity)) return "INIT_ENTRY_MOVING";
+    if(s->velocity_target) return "INIT_NONZERO_VELOCITY_DEMAND";
+    if(s->current>100 || s->voltage*10U<324U*327U ||
+        s->voltage*10U>396U*327U) return "INIT_ELECTRICAL_GUARD";
+    if(!s->producer || s->producer>65535 || !consumer_valid(s->consumer) ||
+        s->current_limit>10009) return "INIT_OBSERVED_CONFIG_RANGE";
+    if(s->mode!=1 && s->mode!=3 && s->mode!=7) return "INIT_UNSUPPORTED_MODE";
+    if(s->mode==7 && !confirmed) return "INIT_PENDING_CLEARANCE_REQUIRED";
+    if((s->mode!=7 && s->sync) || s->sync>1) return "INIT_SYNC_STATE";
+    return NULL;
+}
+
+MotorEntry motor_lifecycle_classify(const MotorInitReport *s,uint8_t expected,bool confirmed)
+{
+    if(motor_lifecycle_entry_reason(s,expected,confirmed)) return ENTRY_BLOCKED;
+    /* Watchdog recovery only if the consumed heartbeat is ours. Keep the
+     * established disabled/alarm predicates, not old setting values. */
+    if(s->nmt==4 && !s->cw && !s->pwm &&
+        motor_lifecycle_disabled_status(s->sw) && s->alarm==0x0020 &&
+        (s->consumer>>16)==127 && (s->consumer&0xffff))
         return ENTRY_WATCHDOG;
-    if (s->alarm) return ENTRY_BLOCKED;
-    if ((s->nmt == 5 || s->nmt == 127) && s->cw == 0 && !s->pwm &&
-        motor_lifecycle_disabled_status(s->sw) &&
-        mode_ok)
+    if(s->alarm) return ENTRY_BLOCKED;
+    if((s->nmt==5 || s->nmt==127) && !s->cw && !s->pwm &&
+        motor_lifecycle_disabled_status(s->sw))
         return ENTRY_DISABLED;
-    if (s->nmt == 5 && s->cw == 2 && s->sw == 0x0414 &&
-        s->mode == 1 && !s->sync && !s->cache &&
-        s->producer == 1000 && s->consumer == 0x007f03e8 && s->current_limit == 7003)
+    /* The documented/observed CW2 startup state is not enabled. The
+     * only permitted first write is disable, with physical isolation and
+     * qualified history. Do not require factory heartbeat/current values.
+     * A retained position cache needs explicit independent qualification. */
+    if(s->nmt==5 && s->cw==2 && s->sw==0x0414 &&
+        s->mode==1 && !s->sync && (!s->cache || confirmed))
         return ENTRY_COLD;
     return ENTRY_BLOCKED;
 }
