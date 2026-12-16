@@ -1,6 +1,7 @@
 /* Common AVATAR register qualification and recovery policy.
  * Platform-neutral, no direct CAN ownership or motion command construction. */
 #include "motor_lifecycle.h"
+#include "motor_supply_profile.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -54,8 +55,8 @@ static const char *observed_entry_reason(const MotorInitReport *s,
     if(!s || !expected || expected>126 || s->node!=expected) return "INIT_NODE_MISMATCH";
     if(!motor_lifecycle_idle_velocity(s->velocity)) return "INIT_ENTRY_MOVING";
     if(s->velocity_target) return "INIT_NONZERO_VELOCITY_DEMAND";
-    if(s->current>100 || s->voltage*10U<324U*327U ||
-        s->voltage*10U>396U*327U) return "INIT_ELECTRICAL_GUARD";
+    if(s->current>100 || !motor_supply_observed_band(s->voltage))
+        return "INIT_ELECTRICAL_GUARD";
     if(!s->producer || s->producer>65535 || !consumer_valid(s->consumer) ||
         s->current_limit>10009) return "INIT_OBSERVED_CONFIG_RANGE";
     if(s->mode!=1 && s->mode!=3 && s->mode!=7) return "INIT_UNSUPPORTED_MODE";
@@ -104,7 +105,9 @@ bool motor_lifecycle_same_motion_state(const MotorInitReport *anchor, const Moto
     int64_t d = signed_position(s->position) - signed_position(anchor->position);
     return d >= -32 && d <= 32 && s->node == anchor->node &&
         s->mode == anchor->mode && s->sync == anchor->sync && s->cache == anchor->cache &&
-        s->velocity_target == anchor->velocity_target;
+        s->velocity_target == anchor->velocity_target &&
+        motor_supply_observed_band(anchor->voltage) != 0 &&
+        motor_supply_observed_band(s->voltage) == motor_supply_observed_band(anchor->voltage);
 }
 
 bool motor_lifecycle_unchanged(const MotorInitReport *anchor, const MotorInitReport *s)

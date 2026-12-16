@@ -1,6 +1,7 @@
 """Mode Testing page: isolated initialization and regression profile preview."""
 from PySide6.QtCore import Signal
 from ...communication.protocol import MotorSettings, SettlingSettings
+from ...communication.supply_profile import SUPPLY_PROFILES, observed_supply_band
 from .session import ModeSession
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
@@ -46,6 +47,7 @@ class ModeTestingView(QWidget):
         form.addRow("Detected node", self.node_label)
         self.inputs = {}
         for key, label, values, default in (
+            ("nominal_voltage", "Rated supply profile (V)", tuple(SUPPLY_PROFILES), 36),
             ("producer", "Set motor heartbeat (ms)", (100, 1000), 1000),
             ("consumer_timeout", "Set consumer timeout (ms)", (1000, 2000), 2000),
             ("current_limit", "Set current limit (raw)", (3503, 7003), 3503),
@@ -261,7 +263,7 @@ class ModeTestingView(QWidget):
         # Build from verified firmware readback, not mutable widget values.
         self._session.initialized(MotorSettings(
             r.producer, r.consumer & 0xffff, r.current_limit,
-            r.profile_velocity, r.profile_acceleration))
+            r.profile_velocity, r.profile_acceleration, observed_supply_band(r.voltage)))
         self.heartbeat_label.setText("Active (100 ms nominal)")
         self.status.setText("Common settings verified; drive disabled.")
         self._buttons()

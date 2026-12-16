@@ -1,5 +1,6 @@
 /* Pure classification and policy tests. No hardware emulation. */
 #include "motor_lifecycle.h"
+#include "motor_supply_profile.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -93,6 +94,28 @@ static void test_fault_disable(void)
 int main(void)
 {
     test_fault_disable();
+    assert(motor_supply_matches(24,24U*327U));
+    assert(motor_supply_matches(36,36U*327U));
+    assert(motor_supply_matches(0,36U*327U));
+    assert(!motor_supply_matches(24,36U*327U));
+    assert(!motor_supply_matches(36,24U*327U));
+    assert(!motor_supply_matches(48,48U*327U));
+    assert(!motor_supply_profile(24).regression_motion_qualified);
+    assert(motor_supply_profile(36).regression_motion_qualified);
+    assert(motor_supply_observed_band(30U*327U)==0);
+    for(unsigned n=1;n<=126;++n) {
+        FakeFault f=fault_fixture((uint8_t)n);
+        f.s.voltage=24U*327U;
+        MotorInitIo io={.context=&f,.read=fault_read,.disable=fault_disable,
+                        .pause=fault_pause,.nmt=fault_nmt};
+        MotorInitReport r={0};
+        assert(motor_lifecycle_fault_disable_eligible(&f.s,(uint8_t)n));
+        assert(!motor_lifecycle_fault_disable(&io,(uint8_t)n,&r));
+        assert(motor_lifecycle_classify(&r,(uint8_t)n,true)==ENTRY_WATCHDOG);
+        MotorInitReport drift=r;
+        drift.voltage=36U*327U;
+        assert(!motor_lifecycle_unchanged(&r,&drift));
+    }
     MotorInitReport s={.node=3,.nmt=4,.mode=7,.cw=0,.sw=0x0434,
         .pwm=0,.alarm=0x0020,.sync=1,.velocity=0xffff,.consumer=0x007f07d0,
         .producer=1000,.current_limit=3503,.current=8,.voltage=11325};

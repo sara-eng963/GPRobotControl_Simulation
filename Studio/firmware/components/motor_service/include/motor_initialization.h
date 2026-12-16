@@ -15,6 +15,8 @@ typedef struct {
     uint32_t producer, consumer_timeout, current_limit, profile_velocity, profile_acceleration;
     /* Explicit operator attestation after independent pending-demand qualification. */
     uint32_t pending_clearance_confirmed;
+    /* Explicit nameplate supply selection, 0 = legacy 36 V. */
+    uint32_t nominal_voltage;
 } MotorInitSettings;
 
 /* All operations use the same single-owner correlated SDO transport. */

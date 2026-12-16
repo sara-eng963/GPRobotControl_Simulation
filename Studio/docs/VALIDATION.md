@@ -56,3 +56,11 @@ Portable C ownership policy: 96/96 input combinations passed with GCC, C11, -Wal
 ### Shared watchdog fault-disable candidate
 
 The J2 16 December log (NMT4, CW000F, SW0437, PWM0179, alarm0020, SYNC1; 23/23 clean CAN sends) is a regression fixture, not a node-specific exception. Shared policy tests cover all 126 permitted node IDs, idempotent disabled readback, mismatched node, moving state, other alarms, unsupported retained-enable mode, ambiguous disable and changed demand readback. Hardware and full firmware qualification are pending; no claim of physical stop or retained PDO clearance.
+
+### 16 December 2026: J2 terminal disable and same-session regression
+
+Operator-supplied activity log for 903ddc9: terminal disable verified CW0000, SW0434, PWM0000 with NMT4/alarm0020 and retained SYNC1/cache; 160/160 TX at subsequent failed current-increase request, zero bus errors. With current limit 3503, watchdog heartbeat restoration and initialization verified NMT127/CW0000/SYNC0. Mode 1 completed 10/10 and Mode 7 completed 4500/4500, RPDO=SYNC=4500, pending=0, peak error1398 counts, release max17 us, TPDO max253 us, cycle max1655 us. Final SW0434. Independent clearance of a prior hidden pending target was not established by this log. No general ACK-fault resolution inferred.
+
+### Supply profile candidate
+
+24 V and 36 V selected profiles remove the node-independent hardcoded 36 V initialization and parser window. The 24 V ±10% window is provisional based on nominal supply, not a vendor limit; no 24 V motion release. New tests cover profile mismatch and all node IDs for isolated fault disable in both voltage bands. Full build and hardware qualification pending.

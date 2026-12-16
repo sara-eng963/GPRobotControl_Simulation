@@ -6,6 +6,7 @@
  * Common parameters are temporary and never selected by a test mode. */
 #include "motor_initialization.h"
 #include "motor_lifecycle.h"
+#include "motor_supply_profile.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,7 +18,8 @@ static bool settings_valid(const MotorInitSettings *s)
         (s->current_limit == 3503 || s->current_limit == 7003) &&
         (s->profile_velocity == 0 || s->profile_velocity == 100) &&
         (s->profile_acceleration == 100 || s->profile_acceleration == 1000) &&
-        s->pending_clearance_confirmed <= 1;
+        s->pending_clearance_confirmed <= 1 &&
+        motor_supply_profile(s->nominal_voltage).nominal != 0;
 }
 
 static const char *write_verify(const MotorInitIo *io, uint16_t index,
@@ -51,6 +53,13 @@ const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
     const char *e = motor_lifecycle_snapshot(io, &anchor);
     if (e) return e;
     *result = anchor; // Retain entry diagnostics on failure.
+    MotorSupplyProfile supply=motor_supply_profile(settings->nominal_voltage);
+    if(!motor_supply_matches(supply.nominal,anchor.voltage))
+        return "INIT_SUPPLY_PROFILE_MISMATCH";
+    /* The 24 V family has not yet been model-qualified for protection
+     * changes. Preserve its observed protection setting. */
+    if(!supply.regression_motion_qualified && settings->current_limit!=anchor.current_limit)
+        return "INIT_PROFILE_CURRENT_PRESERVE";
     const bool confirmed=settings->pending_clearance_confirmed==1;
     if((e=motor_lifecycle_entry_reason(&anchor,expected,confirmed))) return e;
     MotorEntry entry = motor_lifecycle_classify(&anchor, expected, confirmed);

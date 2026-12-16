@@ -4,6 +4,7 @@ Firmware remains the authority. Status polling can revoke authorization,
 but cannot create a verified initialization or successful preparation.
 """
 from dataclasses import dataclass
+from ...communication.supply_profile import SUPPLY_PROFILES
 
 @dataclass
 class ModeSession:
@@ -48,6 +49,8 @@ class ModeSession:
             return "Initialize motor first"
         if settings != self.verified_settings:
             return "Common settings changed; initialize again"
+        if not SUPPLY_PROFILES[settings.nominal_voltage].regression_motion_qualified:
+            return "Supply profile supports isolated initialization; motion profile not qualified"
         if self.state not in (1, 2, 5, 7):
             return "Initialize motor first"
         if not args or args[0] not in (1, 3, 7):

@@ -158,3 +158,20 @@ def test_fault_disable_protocol():
         parse_fault_disabled("STUDIO,3,43,FAULT_DISABLED", 42)
     with pytest.raises(DeviceError):
         parse_fault_disabled("STUDIO,3,42,ERR,FAULT_DISABLE_ENTRY", 42)
+
+def test_24v_initialization_profile():
+    from robot_studio.communication.protocol import MotorSettings, initialize_command, parse_initialized
+    from robot_studio.communication.supply_profile import supply_matches
+    settings = MotorSettings(nominal_voltage=24)
+    line = ("STUDIO,3,42,INITIALIZED,4,5,1,0,1044,0,0,0,0,0,1844572,"
+            "0,8,1000,8325072,3503,7848,100,1000,1")
+    assert initialize_command(42, 4, settings) == "MOTOR_INIT,42,4,1000,2000,3503,100,1000,0,24"
+    assert initialize_command(42, 4, settings, True).endswith(",1,24")
+    assert parse_initialized(line, 42, 4, settings).voltage == 7848
+    with pytest.raises(ProtocolError):
+        parse_initialized(line, 42, 4, MotorSettings())
+    with pytest.raises(ProtocolError):
+        parse_initialized(line.replace(",7848,", ",11259,"), 42, 4, settings)
+    with pytest.raises(ProtocolError):
+        initialize_command(42, 4, MotorSettings(nominal_voltage=48))
+    assert supply_matches(24, 24 * 327) and not supply_matches(36, 24 * 327)

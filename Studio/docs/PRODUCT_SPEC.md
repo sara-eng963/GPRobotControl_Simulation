@@ -33,6 +33,7 @@ Common settings are independent of the selected mode. Current choices are implem
 
 | Common setting | Choices | Default |
 | --- | --- | --- |
+| Rated supply profile (V) | 24, 36 | 36 |
 | Motor heartbeat (ms) | 100, 1000 | 1000 |
 | Consumer timeout (ms) | 1000, 2000 | 2000 |
 | Current limit (raw) | 3503, 7003 | 3503 |
@@ -54,3 +55,7 @@ Modes 1/3 expose timeout 1200–2400 ms, 3–8 consecutive samples, minimum spac
 Prepare is available after verified initialization with matching common settings. Start requires successful Prepare with the selected mode and exact settling settings. Polling alone cannot authorize Start. Fault/off invalidates authorization. The UI explains disabled Prepare; changes in settling do not require initialization. Completion and Stop are reported only after firmware terminal checks; a Start acknowledgement is not proof of motion.
 
 See [Validation](VALIDATION.md) for hardware evidence and [Communication protocol](COMMUNICATION_PROTOCOL.md) for wire details.
+
+### Supply profiles
+
+Select the nominal voltage from the actuator nameplate, not node number or measured voltage. The shared firmware policy and desktop response validation use 21.6–26.4 V for the 24 V isolated-initialization candidate and the existing 32.4–39.6 V for 36 V. These are engineering screening windows (±10%), not manufacturer-certified operating limits. The 24 V profile preserves the observed protection setting and does not authorize the existing motion regression profiles until model-specific current, speed, travel and stopping limits are qualified. Fault-disable classification accepts either observed band without inferring model identity. The 36 V default retains the existing regression behavior.

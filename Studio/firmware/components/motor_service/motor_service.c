@@ -4,6 +4,7 @@
  */
 #include "motor_service.h"
 #include "motor_lifecycle.h"
+#include "motor_supply_profile.h"
 #include "canopen_sdo.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
@@ -797,7 +798,7 @@ static const char *mode_sample(void)
         (e=mode_read(0x260e,0,2,&alarm)) ||
         (e=mode_read(0x6079,0,2,&voltage))) return e;
     if (alarm || (test.status.statusword & 8U)) return "MOTOR_ALARM";
-    if (voltage * 10U < 324U*327U || voltage * 10U > 396U*327U)
+    if (!motor_supply_matches(test.settings.nominal_voltage,voltage))
         return "MOTOR_VOLTAGE";
     return NULL;
 }
@@ -895,6 +896,8 @@ static const char *mode7_preflight(void);
 const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling)
 {
     if(test.status.state==MODE_FAULT) return "INITIALIZE_FIRST";
+    if(test.heartbeat && !motor_supply_profile(test.settings.nominal_voltage).regression_motion_qualified)
+        return "MOTOR_PROFILE_MOTION_UNQUALIFIED";
     if (mode==7) return mode7_prepare();
     // Capture common settling settings once at Prepare.
     if ((mode==1 || mode==3) && !motor_settling_valid(settling))

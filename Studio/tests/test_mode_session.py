@@ -73,3 +73,11 @@ def test_switch_mode_busy_and_rejected_prepare():
     assert s.prepare_blocker(2,True,settings,args)
     s.reset()
     assert s.prepare_blocker(None,True,settings,args)
+
+def test_24v_initialization_does_not_authorize_regression():
+    s=ModeSession()
+    settings=MotorSettings(nominal_voltage=24)
+    s.initialized(settings)
+    for args in ((1,SettlingSettings()),(3,SettlingSettings()),(7,)):
+        assert s.prepare_blocker(4,True,settings,args)
+        assert not s.can_start(4,True,settings,args)

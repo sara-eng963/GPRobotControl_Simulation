@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import re
+from .supply_profile import SUPPLY_PROFILES, supply_matches
 
 VERSION = "3"
 
@@ -171,12 +172,14 @@ class MotorSettings:
     current_limit: int = 3503
     profile_velocity: int = 100
     profile_acceleration: int = 1000
+    nominal_voltage: int = 36
 
     def values(self):
         values = (self.producer, self.consumer_timeout, self.current_limit,
                   self.profile_velocity, self.profile_acceleration)
         allowed = ((100, 1000), (1000, 2000), (3503, 7003), (0, 100), (100, 1000))
-        if any(type(v) is not int or v not in choices for v, choices in zip(values, allowed)):
+        if (type(self.nominal_voltage) is not int or self.nominal_voltage not in SUPPLY_PROFILES or
+                any(type(v) is not int or v not in choices for v, choices in zip(values, allowed))):
             raise ProtocolError("Unsupported initialization setting")
         return values
 
@@ -186,6 +189,8 @@ def initialize_command(request_id, node, settings, pending_clearance_confirmed=F
         raise ProtocolError("Invalid pending-demand confirmation")
     command = ",".join((f"{_command('MOTOR_INIT', request_id)},{_node(node)}",
                         *(str(v) for v in settings.values())))
+    if settings.nominal_voltage != 36:
+        return command + f",{int(pending_clearance_confirmed)},{settings.nominal_voltage}"
     return command + ",1" if pending_clearance_confirmed else command
 
 
@@ -204,7 +209,7 @@ def parse_initialized(line, request_id, expected, settings):
             r.producer not in (100, 1000) or
             r.consumer not in (0, 0x007F03E8, 0x007F07D0) or
             r.current_limit not in (3503, 7003) or
-            not 324 * 327 <= r.voltage * 10 <= 396 * 327):
+            not supply_matches(settings.nominal_voltage, r.voltage)):
         raise ProtocolError("Initialization readback not qualified")
     actual = (r.producer, r.consumer, r.current_limit, r.profile_velocity, r.profile_acceleration)
     producer, timeout, current, velocity, acceleration = settings.values()

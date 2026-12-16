@@ -170,14 +170,16 @@ class MainWindow(QMainWindow):
     def _initialize_motor(self):
         if self._mode_node is None:
             return
+        settings = self.mode_view.settings()
         if self._confirm("Initialize motor",
+            f"Confirm the actuator nameplate matches the selected {settings.nominal_voltage} V profile. "
             "Confirm a single secured, unloaded motor with known cold, healthy disabled, "
             "or verified clean shutdown followed by heartbeat loss. For retained Mode 7, "
             "independent qualification of pending-demand clearance is required; matching "
             "PDO counts or register readbacks alone do not establish it. Confirm rated supply, "
             "sole controller and continuous independent physical torque isolation. "
             "Confirm pending-demand clearance and apply the temporary common configuration?"):
-            self._start("initialize_motor", (self._mode_node, self.mode_view.settings(), True))
+            self._start("initialize_motor", (self._mode_node, settings, True))
 
     def _settings_changed(self):
         self.status.setText("Common settings match verified initialization"

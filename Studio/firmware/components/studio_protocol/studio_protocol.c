@@ -87,6 +87,11 @@ void studio_dispatch(const char *line)
             ++p;
             if(!decimal(&p,&settings.pending_clearance_confirmed) ||
                 settings.pending_clearance_confirmed>1) return;
+            if(*p==',') {
+                ++p;
+                if(!decimal(&p,&settings.nominal_voltage) ||
+                   (settings.nominal_voltage!=24 && settings.nominal_voltage!=36)) return;
+            }
         }
     }
     if (*p || !(hello || detect || recover || fault_disable || apply || save || init || prepare || start || stop || status || end)) return;
