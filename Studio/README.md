@@ -1,16 +1,19 @@
 # GP Robot Studio
 
-Independent subproject of the graduation project: Python desktop application in src/, MCU companion firmware in firmware/, desktop tests in tests/.
+Engineering workstation for testing AVATAR M-series robot joints. Python/PySide6 desktop + ESP32 companion firmware; one serial connection and one CAN owner.
 
 ## Documentation
 
-- [Product specification](docs/PRODUCT_SPEC.md): objectives, stack and features.
-- [Architecture](docs/ARCHITECTURE.md): component responsibilities and MCU portability.
-- [Communication protocol](docs/COMMUNICATION_PROTOCOL.md): serial handshake, commands, CANopen transactions and AVATAR manual references.
+| Document | Use |
+| --- | --- |
+| [Product specification](docs/PRODUCT_SPEC.md) | Features and operator workflow |
+| [Architecture](docs/ARCHITECTURE.md) | Modules, lifecycle, timing and portability |
+| [Communication protocol](docs/COMMUNICATION_PROTOCOL.md) | Exact serial commands, responses and CANopen mappings |
+| [Validation](docs/VALIDATION.md) | Bench evidence and remaining qualification |
 
-## Run the desktop application
+## Run
 
-From Studio/ in PowerShell:
+From `Studio/`, with Python 3.13 and uv:
 
 ```powershell
 uv sync
@@ -18,19 +21,21 @@ uv run pytest
 uv run robot-studio
 ```
 
-The initial uv sync generates uv.lock; commit it after dependency resolution. Close other serial monitors and select the actual COM port. Desktop and firmware must both use protocol v3.
-
-## Build the ESP32 companion firmware
-
-From an ESP-IDF terminal in Studio/firmware/:
+For firmware changes, close Studio and other serial clients. From an ESP-IDF 6.1 terminal in `Studio/`:
 
 ```powershell
-idf.py set-target esp32
-idf.py build
+idf.py -C firmware build
+idf.py -C firmware -p COM3 flash
 ```
 
-Review the low-level source and build output before flashing. Current scope is motor detection and explicit address commissioning. Apply and Save are separate; safely repower the same motor after confirmed saving and verify its new address. Do not use the GUI with a different firmware image. Use a single actuator/controller, rated supply, secured unloaded fixture and independent physical torque isolation with logic powered. No motion is authorized.
+Replace COM3 with the actual port. Update desktop and firmware together when the wire contract changes. Desktop-only log/UI changes need no flash.
 
-Motor detection is to be validated using the physical AVATAR motor and real MCU/CAN connection only. The remaining desktop tests check message formatting and parsing, not hardware behavior. Physical v1 detection succeeded on node 1; serial overflow was also observed. Protocol v2 detection succeeded on physical node 1. Physical node 3 and node 1 detection succeeded across a motor change; transceiver removal exposed CAN_STATE. Explicit CAN requalification was observed successfully; actual bus-off recovery remains untested. Node commissioning was observed working 1→7→1. The new Mode Testing tab implements isolated initialization and profile preview; build and physical validation pending. Common temporary operating parameters are written only during isolated initialization and verified. Controller heartbeat lifecycle and mode executors are pending. The motor-service platform boundary is implemented in source; STM32 integration has not been implemented or validated.
+## Bench workflow
 
-Mode 1/3 execution candidates require compilation and supervised hardware validation; Mode 7 remains unavailable until the 2 ms scheduler is qualified.
+Connect → Detect → Initialize → select Mode 1, 3 or 7 → Prepare → Start → observe terminal result. Common settings changes require Initialize; settling changes require Prepare. Mode 7 includes timing preflight inside Prepare. Stop is a software request, not an independent safety function.
+
+Use one secured unloaded actuator, sole controller, rated supply, independently verified travel/stopping clearance and physical torque isolation during configuration, with independent cutoff available. Do not infer safe torque state or hidden-target clearance from registers alone. No automatic rearm after faults.
+
+Address commissioning is separate: Apply → Save → safely repower the same motor and Detect to verify persistence.
+
+The Activity log shows readable milestones by default. Switch to Raw traffic for individual commands/replies, filter either view, copy selected rows (or the displayed view), or Save raw to a local file. Captures are bounded in memory; export before closing if evidence is required.

@@ -1,0 +1,46 @@
+# GP Robot Studio — Validation
+
+Record measured results separately from implementation status. Normal completion is not production qualification.
+
+## Current regression baseline
+
+Desktop session-control baseline: `2ea040c`. Activity log changes are desktop-only and do not alter firmware or wire timing.
+
+| Joint | Mode 1 | Mode 3 | Mode 7 |
+| --- | --- | --- | --- |
+| J1 / node 1 | Pass observed (earlier Studio log) | Pass observed (earlier Studio log) | Not established here |
+| J2 / node 2 | Pass reported by operator | Pass reported by operator | Pass reported by operator |
+| J3 / node 3 | Not established here | Not established here | Pass observed (4500 cycles) |
+| J4–J6 | Not qualified | Not qualified | Not qualified |
+
+J1 earlier successful Studio baseline `99dd23c`: Mode 1 completed 10/10, final error 6 counts; Mode 3 completed 16/16, final velocity zero. J2 operator reported all modes passed after `2ea040c` (16 December 2026); individual final logs and timing metrics were not supplied with that report. Do not invent metrics or mark a specific stop/switch scenario passed from the report alone.
+
+J3 Mode 7 hardware log, baseline `5d60628` (16 December 2026):
+
+| Measurement | Observed | Acceptance |
+| --- | --- | --- |
+| Completed cycles | 4500/4500 | 4500 |
+| RPDO / SYNC | 4500 / 4500 | matched |
+| Pending flag | 0 | 0 |
+| Maximum release lateness | 16 µs | ≤250 µs |
+| Maximum slot lateness | 40 µs | ≤100 µs |
+| Maximum cycle duration | 1644 µs | <2000 µs |
+| Peak tracking error | 390 counts | ≤2048 counts |
+| Final position error | 8 counts | within 32-count terminal hold |
+| Final velocity | 0 raw | stationary |
+| Final status | 5, mode 7, 4500/4500, SW 0x0434, NONE | verified terminal state |
+
+Additional measured diagnostics: maximum SYNC interval error 120 µs, TPDO response 269 µs, 38 missed early-wake windows, dispatch maximum 329 µs. No separate acceptance threshold is claimed for interval error. The earlier 283 µs release miss aborted at cycle 14; the subsequent full run demonstrates improved scheduling, not a worst-case latency guarantee.
+
+## Other evidence
+
+- Detection and explicit transport requalification observed on physical motors; address commissioning 1→7→1 observed.
+- J3 retained Mode 7 watchdog state recovered without motor repower; INITIALIZED reported NMT 127, CW/PWM/alarm/SYNC zero.
+- J2 initialization with producer 1000 ms, timeout 1000 ms, limit 7003 succeeded after the node-independent classifier update.
+- A later controller-heartbeat transmission failed with TEC 8, 141 cumulative bus errors, TX_CALLBACK_FAILED and lock LOCKED_CONTROLLER_HEARTBEAT_TX. ESP32 reset was used; general software transport recovery remains unresolved.
+
+## Remaining qualification
+
+Manual Stop during motion and staged-PDO interruption; same-session switching and repeated runs on all joints; independent pending-demand clearance and transport-fault recovery; J4–J6 motor compatibility and model-specific electrical/travel limits; multi-actuator bus operation and production safety validation. The fixed bench settings are not a universal motor envelope.
+
+Tests under Studio/tests cover protocol parsing, decoder, desktop session authorization, activity history and portable C policies. Run `uv run pytest` and relevant C/firmware tests for the actual checkout. Unit tests are not evidence of motor movement or physical stopping. Preserve raw captures for measured hardware results.

@@ -1,46 +1,56 @@
-# GP Robot Studio — Product Specification
+# GP Robot Studio — Product specification
 
-## 1. Objective
+## Purpose and scope
 
-GP Robot Studio is a modular engineering workstation for developing, testing and validating the individual modules of the graduation project sequentially. Development will begin with motor testing, followed by other modules such as trajectory generation, trajectory tracking and external memory testing.
+Validate the graduation project's motor and control modules through a modular engineering workstation. Current scope: single AVATAR M-series actuator bench testing, not coordinated six-axis robot operation.
 
-## 2. Software Stack
-
-| Component | Technology | Purpose |
-| --- | --- | --- |
-| Programming language | Python 3.13 | Desktop application development |
-| GUI framework | PySide6 | Desktop graphical user interface |
-| Serial communication | pySerial | USB serial communication with ESP32 |
-| Project and package management | uv | Python environments and dependencies |
-| Live plotting | PyQtGraph | Motor telemetry and test visualization |
-| Numerical processing | NumPy | Engineering and numerical calculations |
-| Automated testing | pytest | Software testing |
-
-PySide6 and pySerial are application dependencies; pytest is a development dependency. PyQtGraph and NumPy are planned additions when needed.
-
-## 3. Architectural requirements
-
-- Studio is a self-contained subproject in the main repository, with independent desktop and firmware builds.
-- MCU independence is required from day one: changing ESP32 to STM32 must not require rewriting the desktop protocol or motor-service logic.
-- Keep components modular, testable and simple; reuse shared libraries through explicit dependencies.
-- AVATAR M-series is the supported motor family. Supporting other motor manufacturers is not a requirement.
-
-## 4. Motor Testing
-
-One simple Motor Testing page with Motor Detection and Node Configuration sections.
-
-| Feature | Status |
+| Layer | Technology |
 | --- | --- |
-| Select COM port and connect | Implemented in source |
-| Detect CAN node and display NMT state | Implemented in source |
-| Read configured node ID, controlword, statusword and requested operating mode | Implemented in source |
-| Display manual-backed meaning beside raw detection values | Implemented in source; retest pending |
-| Change and save node ID | Implemented in source; separate Apply, Save and repower verification; hardware observed 1→7→1 |
+| Desktop | Python 3.13, PySide6, pySerial, uv |
+| MCU | ESP32-WROOM-32, ESP-IDF 6.1, FreeRTOS |
+| Motor communication | Classical CAN at 1 Mbit/s, CANopen, AVATAR register dictionary |
+| Tests | pytest and portable C tests; physical motor qualification separately |
 
-Physical detection on nodes 1 and 3, missing-heartbeat detection and CAN requalification have been observed. Node configuration was observed working in both directions, 1→7→1. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
+STM32 portability is a design goal via the motor-service platform boundary; an STM32 adapter is not implemented. Plotting, trajectory authoring and external-memory workflows are future features, not current dependencies.
 
-## 5. Mode Testing
+## Implemented features
 
-Separate tab sharing the existing connection and motor detection. Phase 1 implements isolated boot audit, verified disable and editable common configuration with exact readback. Profiles from DMODE1, DMODE3 and DMODE7 are shown as previews. Common parameters are independent of the selected mode. Controller heartbeat ownership, mode-specific preparation, Prepare/Start/Stop, motion execution and configurable movement remain subsequent phases. No regression app_main is copied.
+| Area | Features |
+| --- | --- |
+| Connection | COM selection, correlated handshake, one serial worker, disconnect and explicit CAN recovery |
+| Motor Testing | Detect node/NMT, raw and decoded controlword/statusword/mode, separate Apply and Save node ID |
+| Initialization | Observe existing configuration; qualify disabled/cold/watchdog entry; apply selected common settings; verify readback |
+| Mode Testing | Prepare, Start, Stop, progress, position, signed velocity, statusword, terminal reason |
+| Mode 1 | Fixed absolute/relative position regression, configurable settling |
+| Mode 3 | Fixed bidirectional velocity regression, configurable final settling |
+| Mode 7 | Internal timing preflight, fixed smoothstep interpolation at 500 Hz, real-time PDO stream, normal configuration restoration |
+| Lifecycle | Qualified watchdog recovery, retained-SYNC normalization, clean timing-fault cleanup, explicit reinitialization |
+| Activity log | Timestamped event table, raw traffic, filtering, copy, raw export, resizable pane |
 
-Mode Testing: Mode 1 and 3 integrated bench candidates with MCU heartbeat, Prepare, Start, Stop and feedback status. Mode 7 scheduler remains pending. No adjustable movement profile yet.
+## Operating settings
+
+Common settings are independent of the selected mode. Current choices are implementation-qualified bench candidates, not manufacturer-wide limits.
+
+| Common setting | Choices | Default |
+| --- | --- | --- |
+| Motor heartbeat (ms) | 100, 1000 | 1000 |
+| Consumer timeout (ms) | 1000, 2000 | 2000 |
+| Current limit (raw) | 3503, 7003 | 3503 |
+| Profile velocity (raw) | 0, 100 | 100 |
+| Profile acceleration (raw) | 100, 1000 | 1000 |
+
+Current magnitude/duration increases are rejected. Voltage is measured. Existing settings need not equal requested settings before initialization. Node identity is discovered, not a joint-specific constant. Mode 1 requires nonzero profile velocity; the current Mode 7 candidate requires current limit 3503 and profile velocity 100.
+
+| Mode | Regression profile | Settling |
+| --- | --- | --- |
+| 1 | ±131072-count absolute moves, two rounds; two relative moves; 10 total | Per-move, inter-move and final disabled-state settling |
+| 3 | Signed 30/50 raw velocity commands; 16 steps, including zero commands | Configurable post-disable settling |
+| 7 | ±16384 counts; 2 ms period; 2 s legs; 0.5 s initial/final holds; one 9 s round, 4500 cycles | Fixed qualified regression checks |
+
+Modes 1/3 expose timeout 1200–2400 ms, 3–8 consecutive samples, minimum spacing 20–100 ms (defaults 1200, 3, 20). Stationary tolerance remains ±1 raw. Mode 7 trajectory is not editable.
+
+## User workflow
+
+Prepare is available after verified initialization with matching common settings. Start requires successful Prepare with the selected mode and exact settling settings. Polling alone cannot authorize Start. Fault/off invalidates authorization. The UI explains disabled Prepare; changes in settling do not require initialization. Completion and Stop are reported only after firmware terminal checks; a Start acknowledgement is not proof of motion.
+
+See [Validation](VALIDATION.md) for hardware evidence and [Communication protocol](COMMUNICATION_PROTOCOL.md) for wire details.
