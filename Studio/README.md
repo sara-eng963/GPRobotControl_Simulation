@@ -10,6 +10,7 @@ Engineering workstation for testing AVATAR M-series robot joints. Python/PySide6
 | [Architecture](docs/ARCHITECTURE.md) | Modules, lifecycle, timing and portability |
 | [Communication protocol](docs/COMMUNICATION_PROTOCOL.md) | Exact serial commands, responses and CANopen mappings |
 | [Validation](docs/VALIDATION.md) | Bench evidence and remaining qualification |
+| [TWAI backend design](docs/TWAI_BACKEND_DESIGN.md) | Cross-joint CAN fault investigation and qualification plan |
 
 ## Run
 

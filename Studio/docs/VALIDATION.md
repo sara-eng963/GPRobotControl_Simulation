@@ -44,3 +44,7 @@ Additional measured diagnostics: maximum SYNC interval error 120 µs, TPDO respo
 Manual Stop during motion and staged-PDO interruption; same-session switching and repeated runs on all joints; independent pending-demand clearance and transport-fault recovery; J4–J6 motor compatibility and model-specific electrical/travel limits; multi-actuator bus operation and production safety validation. The fixed bench settings are not a universal motor envelope.
 
 Tests under Studio/tests cover protocol parsing, decoder, desktop session authorization, activity history and portable C policies. Run `uv run pytest` and relevant C/firmware tests for the actual checkout. Unit tests are not evidence of motor movement or physical stopping. Preserve raw captures for measured hardware results.
+
+### 16 December 2026: J2 same-session repeat (activity log)
+
+After watchdog recovery and initialization at 1000 ms producer, 1000 ms consumer, current limit 3503, J2 Mode 1 passed 10/10 (reference 183795367, final 183795370, error 3 counts); Mode 3 passed 16/16 with final velocity +1 raw and SW 0434. Mode 7 preflight passed 4500/4500, but live stream failed at cycle 1751 with MOTION_RPDO_TX, confirmed RPDO/SYNC 1751 each, pending=1, peak error 389, release 1 us, slot 29 us, completed cycle max 1641 us. No terminal disable proof in supplied log. This repeat does not erase the earlier operator-reported pass; it establishes intermittent fault. See [TWAI design audit](TWAI_BACKEND_DESIGN.md). Exact low-level cause remains unknown.
