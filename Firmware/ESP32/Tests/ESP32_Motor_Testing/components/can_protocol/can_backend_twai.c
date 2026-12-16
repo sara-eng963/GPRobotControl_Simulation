@@ -30,6 +30,8 @@ typedef struct {
     uint32_t rx_driver,rx_overflow,rx_format,rx_discard,rx_high_water,rx_stale_sdo;
     uint32_t error_events,ack,bit,form,stuff,arbitration,unknown,callback_drops;
     uint32_t state_changes,trace_evicted;
+    int64_t last_state_us;
+    uint32_t last_state_from,last_state_to;
     int64_t first_rx_loss_us;
     BusError first, recent[TRACE_LENGTH];
 } Diagnostics;
@@ -57,8 +59,8 @@ static bool tx_blocked, controller_disabled;
 static uint32_t epoch,requests,tx_attempts,tx_successes,fence_before,fence_after,fence_fail;
 static uint32_t baseline_errors,baseline_rx_loss,baseline_callbacks,baseline_state,baseline_driver_errors;
 static bool epoch_valid;
-static TxReport last_tx,first_fault;
-static bool first_fault_valid;
+static TxReport last_tx,first_fault,epoch_fault;
+static bool first_fault_valid,epoch_fault_valid;
 static const char *tx_failure="NONE";
 
 static bool is_owner(void) { return owner && xTaskGetCurrentTaskHandle()==owner; }
@@ -121,9 +123,13 @@ static bool error_callback(twai_node_handle_t h,const twai_error_event_data_t *e
 }
 static bool state_callback(twai_node_handle_t h,const twai_state_change_event_data_t *e,void *ctx)
 {
-    (void)h;(void)e;(void)ctx;
+    (void)h;(void)ctx;
+    int64_t t=esp_timer_get_time();
     portENTER_CRITICAL_ISR(&diag_mux);
     ++diag.state_changes;
+    diag.last_state_us=t;
+    diag.last_state_from=(uint32_t)e->old_sta;
+    diag.last_state_to=(uint32_t)e->new_sta;
     portEXIT_CRITICAL_ISR(&diag_mux);
     return false;
 }
@@ -201,8 +207,10 @@ static const char *classify_callback_error(const TxReport *r)
         flags|=e.flags;
     }
     twai_error_flags_t f={.val=flags};
+    twai_error_flags_t known={0};
+    known.ack_err=known.bit_err=known.form_err=known.stuff_err=known.arb_lost=1;
     unsigned kinds=f.ack_err+f.bit_err+f.form_err+f.stuff_err+f.arb_lost;
-    if(kinds!=1) return "TX_CALLBACK_FAILED";
+    if(kinds!=1 || (flags & ~known.val)) return "TX_CALLBACK_FAILED";
     if(f.ack_err) return "TX_ACK_ERROR";
     if(f.bit_err) return "TX_BIT_ERROR";
     if(f.form_err) return "TX_FORM_ERROR";
@@ -215,6 +223,7 @@ static CanBackendResult fail(const char *reason)
     last_tx.errors_after=health().errors;
     last_tx.owner_released=ownership!=TWAI_TX_OWNED;
     if(!first_fault_valid) { first_fault=last_tx;first_fault_valid=true; }
+    if(!epoch_fault_valid) { epoch_fault=last_tx;epoch_fault_valid=true; }
     tx_failure=reason;tx_blocked=true;
     quarantine();
     return CAN_BACKEND_ERROR;
@@ -271,7 +280,7 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(!done_us || deadline<=start || (timed && deadline-start>2000))
         return fail("TX_DEADLINE_BEFORE_SUBMIT");
     if(controller_disabled || health().quarantine) return fail("TX_QUARANTINED");
-    if(timed && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_REJECTED");
+    if((timed || epoch_valid) && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_REJECTED");
     twai_node_status_t s={0};
     if(twai_node_get_info(node,&s,NULL)!=ESP_OK || s.state==TWAI_ERROR_BUS_OFF)
         return fail("TX_CONTROLLER_STATE");
@@ -336,7 +345,8 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(last_tx.done.us>=deadline || last_tx.wait_return>=deadline ||
        esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_SUBMIT");
     if(health().callbacks!=baseline_callbacks) return fail("TX_CALLBACK_LOSS");
-    if(timed && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
+    if((timed || epoch_valid) && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
+    if(esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_FENCE");
     *done_us=last_tx.done.us;
     return CAN_BACKEND_OK;
 }
@@ -458,6 +468,10 @@ void can_twai_readonly_report(void)
         (unsigned)ownership,(unsigned)health().quarantine,(unsigned)d.trace_evicted);
     if(requests) report_tx("TWAI_LAST_TX",&last_tx);
     if(first_fault_valid) report_tx("TWAI_FIRST_TX_FAULT",&first_fault);
+    if(epoch_fault_valid && (!first_fault_valid || epoch_fault.seq!=first_fault.seq))
+        report_tx("TWAI_EPOCH_TX_FAULT",&epoch_fault);
+    if(d.state_changes) printf("TWAI_STATE_DETAIL,from=%u,to=%u,t_us=%" PRId64 "\n",
+        (unsigned)d.last_state_from,(unsigned)d.last_state_to,d.last_state_us);
     if(d.error_events) {
         report_error("TWAI_FIRST_BUS_ERROR",d.first);
         uint32_t n=d.error_events<TRACE_LENGTH?d.error_events:TRACE_LENGTH;
@@ -489,6 +503,9 @@ const char *can_twai_readonly_recover(void)
     twai_node_status_t s={0};
     if(twai_node_get_info(node,&s,NULL)!=ESP_OK) return "CAN_INFO";
     Health old=health();
+    // Discarded SDO traffic invalidates protocol history. Do not infer
+    // a fresh protocol epoch from controller-only recovery.
+    if(old.stale_sdo) return "CAN_STALE_SDO_QUARANTINE";
     bool off=s.state==TWAI_ERROR_BUS_OFF;
     bool idle=!off && twai_node_transmit_wait_all_done(node,0)==ESP_OK;
     if(!twai_recovery_allowed(ownership,!uxQueueMessagesWaiting(tx_queue),
@@ -542,6 +559,7 @@ const char *can_twai_readonly_recover(void)
     tx_blocked=false;tx_failure="NONE";
     const char *e=can_twai_readonly_epoch_begin();
     if(e) { tx_blocked=true;quarantine();return e; }
+    epoch_fault_valid=false;
     printf("TWAI_RECOVERY,TRANSPORT_REQUALIFIED,epoch=%u,no_replay=1,motor_authorization=0\n",(unsigned)epoch);
     return NULL;
 }

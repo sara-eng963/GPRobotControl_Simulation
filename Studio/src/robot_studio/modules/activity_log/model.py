@@ -63,11 +63,11 @@ class ActivityHistory:
             diagnostic = ("WARN", "Fault disable readback")
         elif prefix == "MOTOR_LIFECYCLE":
             diagnostic = ("WARN", "Motor lifecycle")
-        elif prefix in ("TWAI_FIRST_TX_FAULT", "TWAI_FIRST_BUS_ERROR"):
+        elif prefix in ("TWAI_FIRST_TX_FAULT", "TWAI_EPOCH_TX_FAULT", "TWAI_FIRST_BUS_ERROR"):
             diagnostic = ("ERROR", "TWAI first fault")
         elif prefix == "TWAI_LAST_TX":
             diagnostic = ("WARN" if "reason=NONE" not in line else "INFO", "TWAI transmission")
-        elif prefix in ("TWAI_RX_DETAIL", "TWAI_ERROR_SUMMARY"):
+        elif prefix in ("TWAI_RX_DETAIL", "TWAI_ERROR_SUMMARY", "TWAI_STATE_DETAIL"):
             diagnostic = ("INFO", "TWAI diagnostics")
         elif prefix == "TWAI_RECOVERY":
             diagnostic = ("INFO", "Transport requalified")

@@ -127,7 +127,7 @@ class ActivityLogView(QWidget):
         self._change(event_change)
         self._summary()
 
-    def event(self, level, title, detail=""):
+    def append_event(self, level, title, detail=""):
         self._change(self.history.event(level, title, detail))
         self._summary()
 

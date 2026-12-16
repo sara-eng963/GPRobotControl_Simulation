@@ -118,7 +118,7 @@ class Worker(QObject):
                 self.completed.emit(action, None)
                 return
             elif action == "recover_can":
-                self._connection.request(recover_command, parse_recovery, 5)
+                self._connection.request(recover_command, parse_recovery, 10)
             elif action == "apply_node":
                 self._motor.apply_node(*args)
             elif action == "save_node":

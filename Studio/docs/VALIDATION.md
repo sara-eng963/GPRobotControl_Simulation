@@ -48,3 +48,7 @@ Tests under Studio/tests cover protocol parsing, decoder, desktop session author
 ### 16 December 2026: J2 same-session repeat (activity log)
 
 After watchdog recovery and initialization at 1000 ms producer, 1000 ms consumer, current limit 3503, J2 Mode 1 passed 10/10 (reference 183795367, final 183795370, error 3 counts); Mode 3 passed 16/16 with final velocity +1 raw and SW 0434. Mode 7 preflight passed 4500/4500, but live stream failed at cycle 1751 with MOTION_RPDO_TX, confirmed RPDO/SYNC 1751 each, pending=1, peak error 389, release 1 us, slot 29 us, completed cycle max 1641 us. No terminal disable proof in supplied log. This repeat does not erase the earlier operator-reported pass; it establishes intermittent fault. See [TWAI design audit](TWAI_BACKEND_DESIGN.md). Exact low-level cause remains unknown.
+
+### TWAI backend candidate verification
+
+Portable C ownership policy: 96/96 input combinations passed with GCC, C11, -Wall -Wextra -Werror. The test enumerates descriptor ownership, callback/driver queue emptiness, driver idle, bus-off and callback loss. This does not test ESP-IDF driver integration, ISR scheduling, physical ACK or actual recovery. Full build, isolated normal-ACK peer stress campaign and motor qualification pending. No SDK patch applied.

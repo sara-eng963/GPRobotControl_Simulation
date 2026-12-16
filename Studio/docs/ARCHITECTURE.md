@@ -86,3 +86,5 @@ Normal completion or clean-boundary Stop verifies disable/stationary state and r
 ### Shared backend hardening candidate
 
 Ordinary and deadline TX share the same owned descriptor and completion engine; all builds use driver idle fences. The callback sequence records active ownership, not a unique wire transaction ID. A 128-frame timestamped RX queue, separate loss counters and quarantine sink avoid permanent queue growth after an invalid epoch. First fault and newest 32 error events are retained with lifetime counters and coherent ISR/task snapshots. Recovery is explicit, quiescence-gated and independent of motor authorization. No SDK patch, raw register access, new retry policy or motor-profile change.
+
+The installed SDK remains unmodified. The historical fence-OFF configuration is superseded by the always-fenced shared backend. A retained motor/protocol lock is intentionally not cleared by controller-only recovery. First-per-epoch failure reports supplement the lifetime first fault; quarantined SDO traffic blocks requalification. The previous Qt widget method rename and GUI regression test are preserved.

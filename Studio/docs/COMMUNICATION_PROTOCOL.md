@@ -14,7 +14,7 @@ Every ordinary command includes a nonzero u32 request ID. A response echoes it. 
 | --- | --- | --- |
 | HELLO,id | READY | 5 s |
 | DETECT,id | OK,... | 8 s |
-| CAN_RECOVER,id | RECOVERED | 5 s |
+| CAN_RECOVER,id | RECOVERED | 10 s |
 | APPLY_NODE,id,expected,target | OK,... | 15 s |
 | SAVE_NODE,id,target | OK,... | 15 s |
 | MOTOR_INIT,id,node,producer,consumer_timeout,current_limit,profile_velocity,profile_acceleration[,clearance] | INITIALIZED,... | 85 s |
@@ -150,3 +150,5 @@ See [Architecture](ARCHITECTURE.md) for task timing and [Validation](VALIDATION.
 ### TWAI backend diagnostics and recovery candidate
 
 CAN_STATUS retains existing fields; error_trace_drops now counts evictions from bounded recent history. TWAI_RX_DETAIL distinguishes driver loss, queue overflow, rejected frame format, quarantine discard, stale SDO, high-water and first loss time. TWAI_ERROR_SUMMARY reports category counts, state transitions, callback loss, ownership and epoch. TWAI_LAST_TX and TWAI_FIRST_TX_FAULT record requested frame, submit/confirmed/owner-released flags, exact reason, callback/fence status and timestamps. TWAI_FIRST_BUS_ERROR and TWAI_BUS_ERROR preserve first and recent events. Callback error classification is conditional on unambiguous public error flags correlated to the active request, not raw ECC. CAN_RECOVER may requalify quiescent controller transport without clearing a motor/protocol lock. Uncertain ownership requires explicit controller reset; no old command is replayed by recovery policy. After successful idle-only recovery, Detect and Initialize are required again. No wire format changes.
+
+TWAI_EPOCH_TX_FAULT preserves the first failed request in the current recovery epoch; TWAI_STATE_DETAIL reports the last observed error-state transition. Quarantined SDO traffic is a recovery blocker. Host recovery timeout increased to 10 s for controller qualification and diagnostic output.

@@ -155,7 +155,10 @@ void motor_service_idle(void)
                 test.status.state==MODE_STOPPED)) idle_transport_lock=true;
             lock("RX_BACKEND"); break;
         }
-        if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
+        if (f.id >= 0x580U && f.id <= 0x67FU) {
+            idle_transport_lock=false;
+            lock("UNSOLICITED_SDO");
+        }
         track_configuration(&f);
     }
     track_configuration(NULL);
@@ -179,13 +182,13 @@ const char *motor_service_recover_transport(void)
     platform.report_transport();
     const char *reason=platform.recover_transport();
     if(reason) {platform.report_transport();return reason;}
-    if(lock_reason && idle_transport_lock && !configuration.phase &&
-       !test.m7_configured && !test.m7.pending) {
-        lock_reason=NULL;idle_transport_lock=false;
-        test.status=(MotorModeStatus){.state=MODE_OFF,.reason="NONE"};
-    }
-    // Motor/protocol uncertainty is preserved even after transport recovery.
+    // Inspect fresh traffic before deciding whether the old idle lock can clear.
     motor_service_idle();
+    if(lock_reason && idle_transport_lock && !configuration.phase &&
+       !test.m7_configured && !test.m7.pending && platform.transport_clean()) {
+        lock_reason=NULL;idle_transport_lock=false;
+    }
+    if(!lock_reason) test.status=(MotorModeStatus){.state=MODE_OFF,.reason="NONE"};
     platform.report_transport();
     if(lock_reason) return locked_response;
     return platform.transport_clean()?NULL:"TRANSPORT";
