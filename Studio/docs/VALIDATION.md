@@ -72,3 +72,7 @@ Shared adapter: passive error history cannot be erased by Detect; RX quarantines
 ### Isolated initialization ACK recovery candidate
 
 Added pure correlation/disposal tests and a scoped initialization integration path. ESP-IDF build, service-level injected failure campaign and physical J4-J6 verification pending. Not a qualified native retransmission, motion or ambiguous-target recovery solution. No modification to teammate branches.
+
+### State-aware initialization write retry candidate
+
+Added 882 fake-I/O initialization scenarios across nodes 1–126 covering unapplied and already-applied recovered disable/configuration commands, exhaustion, state drift, and unrelated TX failure. These are policy tests, not a hardware qualification. 24 V motion admission remains unchanged. J5's prior three recovered ACKs establish controller recovery only, not disable or initialization completion.

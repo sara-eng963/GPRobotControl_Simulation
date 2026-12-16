@@ -1,6 +1,11 @@
 #pragma once
 #include <stdint.h>
 
+/* Internal outcome: exact ACK fault recovered, fresh correlated readback
+ * differs from requested value. Not a generic SDO failure or permission
+ * to replay. Only the isolated lifecycle FSM may requalify the state. */
+#define MOTOR_INIT_WRITE_REQUALIFY "INIT_WRITE_REQUALIFY"
+
 /* AVATAR entry qualification. All values are raw register values, except NMT
  * and the count of explicit disable downloads. No motion authorization. */
 typedef struct {

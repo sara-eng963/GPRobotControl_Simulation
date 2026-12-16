@@ -614,8 +614,8 @@ static const char *init_read(void *context, uint16_t index, uint8_t sub,
                (unsigned)index,(unsigned)sub,attempt+2U);
     }
 }
-/* Do not repeat ambiguous downloads. Verify desired value with a fresh
- * upload; original lifecycle postconditions still must pass. */
+/* No transport-layer replay. Verify desired value with a fresh upload;
+ * report a distinct outcome for lifecycle-level state requalification. */
 static const char *init_write_checked(Observation *o,uint16_t index,uint8_t sub,
                                        uint8_t width,uint32_t value)
 {
@@ -633,7 +633,9 @@ static const char *init_write_checked(Observation *o,uint16_t index,uint8_t sub,
     if((e=init_read(o,index,sub,width,&actual))) return e;
     printf("INIT_ACK_RECOVERY,WRITE_READBACK,index=%04X,sub=%u,expected=%08lX,actual=%08lX,no_replay=1\n",
            (unsigned)index,(unsigned)sub,(unsigned long)value,(unsigned long)actual);
-    return actual==value ? NULL : lock("INIT_WRITE_OUTCOME_UNVERIFIED");
+    /* Only this recovered exact ACK outcome is eligible for a new isolated
+     * state-qualified command. The outer lifecycle owns that decision. */
+    return actual==value ? NULL : MOTOR_INIT_WRITE_REQUALIFY;
 }
 static const char *init_disable(void *context)
 {

@@ -120,6 +120,35 @@ bool motor_lifecycle_unchanged(const MotorInitReport *anchor, const MotorInitRep
 }
 
 
+const char *motor_lifecycle_requalify_write(const MotorInitIo *io,uint8_t expected,
+    bool confirmed,const MotorInitReport *before,MotorEntry before_entry,
+    const MotorInitReport *after,MotorEntry after_entry,bool *applied)
+{
+    if(!io || !io->read || !io->pause || !io->nmt || !before || !after || !applied ||
+       (before_entry!=ENTRY_COLD && before_entry!=ENTRY_DISABLED) ||
+       after_entry!=ENTRY_DISABLED ||
+       motor_lifecycle_classify(before,expected,confirmed)!=before_entry ||
+       motor_lifecycle_classify(after,expected,confirmed)!=after_entry ||
+       !motor_lifecycle_same_motion_state(before,after) || before->nmt!=after->nmt)
+        return "INIT_REQUALIFY_ARGUMENT";
+    bool selected=false;
+    MotorInitReport first={0};
+    for(unsigned i=0;i<3;++i) {
+        MotorInitReport sample={0};
+        const char *e=io->pause(io->context);
+        if(e || (e=motor_lifecycle_snapshot(io,&sample))) return e;
+        MotorEntry entry=motor_lifecycle_classify(&sample,expected,confirmed);
+        bool old=entry==before_entry && motor_lifecycle_unchanged(before,&sample);
+        bool done=entry==after_entry && motor_lifecycle_unchanged(after,&sample);
+        if(old==done) return "INIT_REQUALIFY_STATE";
+        if(i && (selected!=done || !motor_lifecycle_unchanged(&first,&sample)))
+            return "INIT_REQUALIFY_UNSTABLE";
+        if(!i) {selected=done;first=sample;}
+    }
+    *applied=selected;
+    return NULL;
+}
+
 /* The fault-disable route intentionally does not depend on pending-demand
  * clearance. Disabling cannot establish clearance or authorize restart. */
 static bool watchdog_fault_base(const MotorInitReport *s,uint8_t expected)

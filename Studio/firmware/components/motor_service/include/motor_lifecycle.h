@@ -12,6 +12,12 @@ MotorEntry motor_lifecycle_classify(const MotorInitReport *, uint8_t expected, b
 bool motor_lifecycle_same_motion_state(const MotorInitReport *, const MotorInitReport *);
 bool motor_lifecycle_unchanged(const MotorInitReport *, const MotorInitReport *);
 
+/* Three fresh, stable observations must match exactly one approved state.
+ * The caller supplies the already-qualified before/after configuration;
+ * no pending-demand clearance, state transition or write is inferred. */
+const char *motor_lifecycle_requalify_write(const MotorInitIo *,uint8_t,bool,
+    const MotorInitReport *,MotorEntry,const MotorInitReport *,MotorEntry,bool *);
+
 /* Terminal watchdog disable only. No heartbeat, target, SYNC, NMT or
  * configuration writes. Independent physical torque isolation is required. */
 bool motor_lifecycle_fault_disable_eligible(const MotorInitReport *, uint8_t);

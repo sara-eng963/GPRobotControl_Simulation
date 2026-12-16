@@ -3,11 +3,14 @@
 #include "motor_supply_profile.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef struct {
     MotorInitReport s;
     unsigned writes,pauses;
     bool fail_write,bad_readback;
+    unsigned disable_recoveries,config_recoveries,config_writes;
+    bool apply_on_recover,drift_on_recover;
 } FakeFault;
 static const char *fault_read(void *ctx,uint16_t i,uint8_t sub,uint8_t width,uint32_t *v)
 {
@@ -40,6 +43,12 @@ static const char *fault_disable(void *ctx)
 {
     FakeFault *f=ctx;++f->writes;
     if(f->fail_write) return "SDO_TX";
+    if(f->disable_recoveries) {
+        --f->disable_recoveries;
+        if(f->apply_on_recover){f->s.cw=0;f->s.sw=0x0434;f->s.pwm=0;}
+        if(f->drift_on_recover)f->s.cache++;
+        return MOTOR_INIT_WRITE_REQUALIFY;
+    }
     f->s.cw=0;f->s.sw=0x0434;f->s.pwm=0;
     if(f->bad_readback) ++f->s.cache;
     return NULL;
@@ -91,9 +100,73 @@ static void test_fault_disable(void)
     assert(!motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1);
 }
 
+static const char *fake_configure(void *ctx,uint16_t i,uint8_t sub,uint8_t width,uint32_t v)
+{
+    FakeFault *f=ctx;(void)sub;(void)width;++f->config_writes;
+    uint32_t *p=NULL;
+    switch(i) {
+    case 0x261d:p=&f->s.current_limit;break;
+    case 0x6081:p=&f->s.profile_velocity;break;
+    case 0x6083:p=&f->s.profile_acceleration;break;
+    case 0x1016:p=&f->s.consumer;break;
+    case 0x1017:p=&f->s.producer;break;
+    default:return "UNEXPECTED_CONFIG";
+    }
+    if(f->config_recoveries) {
+        --f->config_recoveries;
+        if(f->apply_on_recover)*p=v;
+        if(f->drift_on_recover)f->s.cache++;
+        return MOTOR_INIT_WRITE_REQUALIFY;
+    }
+    *p=v;return NULL;
+}
+static const char *fake_unexpected(void *ctx){(void)ctx;return "UNEXPECTED_TRANSITION";}
+static FakeFault cold_fixture(uint8_t n)
+{
+    FakeFault f=fault_fixture(n);
+    f.s.nmt=5;f.s.mode=1;f.s.cw=2;f.s.sw=0x0414;f.s.alarm=0;f.s.sync=0;
+    f.s.cache=0;f.s.voltage=7972;f.s.current_limit=7003;
+    f.s.profile_velocity=1500;f.s.profile_acceleration=20000;
+    return f;
+}
+static void test_initialization_recovery(void)
+{
+    MotorInitSettings settings={.producer=1000,.consumer_timeout=1000,.current_limit=7003,
+        .profile_velocity=100,.profile_acceleration=1000,.nominal_voltage=24};
+    MotorInitReport result={0};
+    for(unsigned n=1;n<=126;++n) {
+        FakeFault f=cold_fixture((uint8_t)n);f.disable_recoveries=1;f.config_recoveries=1;
+        MotorInitIo io={.context=&f,.read=fault_read,.disable=fault_disable,.configure=fake_configure,
+            .preoperational=fake_unexpected,.restore_heartbeat=fake_unexpected,.pause=fault_pause,.nmt=fault_nmt};
+        assert(!motor_initialization_run(&io,(uint8_t)n,&settings,&result));
+        assert(f.writes==2 && result.disable_writes==2 && f.config_writes==3);
+        assert(result.cw==0 && result.pwm==0 && result.profile_velocity==100);
+        f=cold_fixture((uint8_t)n);f.disable_recoveries=1;f.config_recoveries=1;f.apply_on_recover=true;
+        assert(!motor_initialization_run(&io,(uint8_t)n,&settings,&result));
+        assert(f.writes==1 && f.config_writes==2);
+        f=cold_fixture((uint8_t)n);f.disable_recoveries=3;
+        assert(!strcmp(motor_initialization_run(&io,(uint8_t)n,&settings,&result),"INIT_DISABLE_RETRY_EXHAUSTED"));
+        assert(f.writes==3 && !f.config_writes);
+        f=cold_fixture((uint8_t)n);f.disable_recoveries=1;f.drift_on_recover=true;
+        assert(!strcmp(motor_initialization_run(&io,(uint8_t)n,&settings,&result),"INIT_REQUALIFY_STATE"));
+        assert(f.writes==1 && !f.config_writes);
+        f=cold_fixture((uint8_t)n);f.config_recoveries=3;
+        assert(!strcmp(motor_initialization_run(&io,(uint8_t)n,&settings,&result),"INIT_CONFIG_RETRY_EXHAUSTED"));
+        assert(f.writes==1 && f.config_writes==3);
+        f=cold_fixture((uint8_t)n);f.config_recoveries=1;f.drift_on_recover=true;
+        assert(!strcmp(motor_initialization_run(&io,(uint8_t)n,&settings,&result),"INIT_REQUALIFY_STATE"));
+        assert(f.writes==1 && f.config_writes==1);
+        f=cold_fixture((uint8_t)n);f.fail_write=true;
+        assert(!strcmp(motor_initialization_run(&io,(uint8_t)n,&settings,&result),"SDO_TX"));
+        assert(f.writes==1 && !f.config_writes);
+    }
+    puts("MOTOR_INITIALIZATION_RECOVERY 882 scenarios PASS");
+}
+
 int main(void)
 {
     test_fault_disable();
+    test_initialization_recovery();
     assert(motor_supply_matches(24,24U*327U));
     assert(motor_supply_matches(36,36U*327U));
     assert(motor_supply_matches(0,36U*327U));
