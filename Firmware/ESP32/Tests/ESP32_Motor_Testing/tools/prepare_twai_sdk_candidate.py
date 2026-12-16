@@ -6,11 +6,29 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import re
 
 EXPECTED = "ae528af92a480c812958c883e15e7b15ff578288"
 def git_blob(data):
     return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+def apply_pinned_patch(original, patch):
+    # Apply exact unique contexts rather than rely on git's working-directory
+    # prefix behavior inside a nested, potentially ignored build directory.
+    text = original.decode("utf-8")
+    hunks = re.split(r"^@@ .*?@@.*\n", patch, flags=re.MULTILINE)[1:]
+    if len(hunks) != 12:
+        raise ValueError("Unexpected upstream patch hunk count")
+    for hunk in hunks:
+        lines = hunk.splitlines()
+        if any(line and line[0] not in " +-" for line in lines):
+            raise ValueError("Unsupported patch record")
+        old = "\n".join(line[1:] for line in lines if line.startswith((" ", "-")))
+        new = "\n".join(line[1:] for line in lines if line.startswith((" ", "+")))
+        if not old or text.count(old) != 1 or old == new:
+            raise ValueError("Upstream patch context is not unique")
+        text = text.replace(old, new, 1)
+    return text.encode("utf-8")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -26,12 +44,13 @@ def main():
     original = (source / "esp_twai_onchip.c").read_bytes().replace(b"\r\n", b"\n")
     if git_blob(original) != EXPECTED:
         p.error("Installed esp_twai_onchip.c differs from pinned upstream v6.1.1; do not force patch")
-    patch = Path(__file__).with_name("twai_sdk_race_v611.patch").resolve()
+    patch = Path(__file__).with_name("twai_sdk_race_v611.patch").read_text(encoding="utf-8")
+    patched = apply_pinned_patch(original, patch)
+    if patched == original:
+        p.error("SDK candidate patch had no effect")
     shutil.copytree(source, output)
     try:
-        (output / "esp_twai_onchip.c").write_bytes(original)
-        subprocess.run(["git", "apply", "--check", str(patch)], cwd=output, check=True)
-        subprocess.run(["git", "apply", str(patch)], cwd=output, check=True)
+        (output / "esp_twai_onchip.c").write_bytes(patched)
         (output / "studio_twai_race_candidate.marker").write_text(EXPECTED + "\n")
     except BaseException:
         shutil.rmtree(output)

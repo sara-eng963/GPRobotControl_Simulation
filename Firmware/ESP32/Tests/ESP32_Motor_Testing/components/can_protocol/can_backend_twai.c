@@ -131,11 +131,13 @@ static bool state_callback(twai_node_handle_t h,const twai_state_change_event_da
     (void)h;(void)ctx;
     int64_t t=esp_timer_get_time();
     portENTER_CRITICAL_ISR(&diag_mux);
-    ++diag.state_changes;
-    diag.last_state_us=t;
-    diag.last_state_from=(uint32_t)e->old_sta;
-    diag.last_state_to=(uint32_t)e->new_sta;
-    if(e->old_sta!=e->new_sta) rx_quarantined=true;
+    if(e->old_sta!=e->new_sta) {
+        ++diag.state_changes;
+        diag.last_state_us=t;
+        diag.last_state_from=(uint32_t)e->old_sta;
+        diag.last_state_to=(uint32_t)e->new_sta;
+        rx_quarantined=true;
+    }
     portEXIT_CRITICAL_ISR(&diag_mux);
     return false;
 }
