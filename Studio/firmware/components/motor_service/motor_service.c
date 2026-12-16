@@ -28,6 +28,8 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
+    unsigned init_ack_budget;
+    bool init_recovery_scope;
     bool preop_pending, start_pending, recovery_pending, initialization_changed;
     int64_t last_heartbeat;
 } Observation;
@@ -555,27 +557,92 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
     return lock("SAVE_TIMEOUT");
 }
 
-/* Adapter for the isolated shared initialization policy. No second CAN owner,
- * no change to the existing detection or node-configuration workflow. */
+/* Only explicit isolated Initialize opens this recovery scope. Never
+ * enable recovery in an armed, heartbeat-active or pending-motion session. */
+#define INIT_ACK_RECOVERY_BUDGET 8U
+#define INIT_ACK_READ_RETRIES 2U
+static bool init_recovery_scope(const Observation *o)
+{
+    return o->init_recovery_scope && o->init_ack_budget &&
+        platform.recover_isolated_sdo && !test.heartbeat && !test.armed &&
+        !test.m7_configured && !test.m7.pending && !configuration.phase &&
+        !o->preop_pending && !o->start_pending && !o->recovery_pending &&
+        (o->nmt==5 || o->nmt==127 || o->nmt==4);
+}
+static const char *init_recover_ack(Observation *o,const CanFrame *request)
+{
+    if(!init_recovery_scope(o) || !lock_reason ||
+       strcmp(lock_reason,"SDO_TX") || !sdo_uncertain)
+        return "INIT_ACK_RECOVERY_NOT_ALLOWED";
+    --o->init_ack_budget;
+    const char *e=platform.recover_isolated_sdo(request);
+    if(e) {
+        printf("INIT_ACK_RECOVERY,BLOCKED,node=%u,reason=%s,budget=%u\n",
+               (unsigned)o->node,e,o->init_ack_budget);
+        return e;
+    }
+    /* Only this exact SDO lock may be cleared. Motor-state qualification
+     * and all original motion admission checks remain in force. */
+    lock_reason=NULL;idle_transport_lock=false;sdo_uncertain=false;
+    unsigned previous=o->heartbeats;
+    int64_t deadline=now()+1500000;
+    while(now()<deadline) {
+        if((e=drain(o,true))) return e;
+        if(o->heartbeats>previous && fresh(o)) {
+            printf("INIT_ACK_RECOVERY,RESUME,node=%u,nmt=%u,budget=%u\n",
+                   (unsigned)o->node,(unsigned)o->nmt,o->init_ack_budget);
+            return NULL;
+        }
+        platform.wait();
+    }
+    return lock("INIT_ACK_HEARTBEAT");
+}
 static const char *init_read(void *context, uint16_t index, uint8_t sub,
                              uint8_t width, uint32_t *value)
 {
-    return exchange_sub(context, index, sub, width, false, value, false, false);
+    Observation *o=context;
+    for(unsigned attempt=0;;++attempt) {
+        bool eligible=init_recovery_scope(o) && !lock_reason && !sdo_uncertain;
+        const char *e=exchange_sub(o,index,sub,width,false,value,false,false);
+        if(!e || !eligible || strcmp(e,"SDO_TX") || attempt>=INIT_ACK_READ_RETRIES)
+            return e;
+        CanFrame request={0};
+        if(!canopen_sdo_build_read(o->request_node,index,sub,&request))
+            return "INIT_ACK_BUILD";
+        if((e=init_recover_ack(o,&request))) return e;
+        printf("INIT_ACK_RECOVERY,RETRY_READ,index=%04X,sub=%u,attempt=%u\n",
+               (unsigned)index,(unsigned)sub,attempt+2U);
+    }
 }
-
+/* Do not repeat ambiguous downloads. Verify desired value with a fresh
+ * upload; original lifecycle postconditions still must pass. */
+static const char *init_write_checked(Observation *o,uint16_t index,uint8_t sub,
+                                       uint8_t width,uint32_t value)
+{
+    bool eligible=init_recovery_scope(o) && !lock_reason && !sdo_uncertain;
+    o->initialization_changed=true;
+    const char *e=exchange_sub(o,index,sub,width,true,&value,false,true);
+    if(!e || !eligible || strcmp(e,"SDO_TX")) return e;
+    CanFrame request={0};
+    bool built=width==1 ? canopen_sdo_build_write_u8(o->request_node,index,sub,(uint8_t)value,&request) :
+        width==2 ? canopen_sdo_build_write_u16(o->request_node,index,sub,(uint16_t)value,&request) :
+        width==4 && canopen_sdo_build_write_u32(o->request_node,index,sub,value,&request);
+    if(!built) return "INIT_ACK_BUILD";
+    if((e=init_recover_ack(o,&request))) return e;
+    uint32_t actual=0;
+    if((e=init_read(o,index,sub,width,&actual))) return e;
+    printf("INIT_ACK_RECOVERY,WRITE_READBACK,index=%04X,sub=%u,expected=%08lX,actual=%08lX,no_replay=1\n",
+           (unsigned)index,(unsigned)sub,(unsigned long)value,(unsigned long)actual);
+    return actual==value ? NULL : lock("INIT_WRITE_OUTCOME_UNVERIFIED");
+}
 static const char *init_disable(void *context)
 {
-    ((Observation *)context)->initialization_changed = true;
-    uint32_t zero = 0;
-    return exchange_sub(context, 0x6040, 0, 2, true, &zero, false, true);
+    return init_write_checked(context,0x6040,0,2,0);
 }
-
 static const char *init_configure(void *context, uint16_t index, uint8_t sub,
                                   uint8_t width, uint32_t value)
 {
-    ((Observation *)context)->initialization_changed = true;
-    const char *e = exchange_sub(context, index, sub, width, true, &value, false, true);
-    return e;
+    return init_write_checked(context,index,sub,width,value);
 }
 
 /* Only a targeted PRE-OP transition, after the initialization policy
@@ -704,11 +771,19 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     } else if ((e = discover(o))) return e;
     if (o->node != expected) return "NODE_CHANGED";
     o->initialization_changed = false;
+    o->init_recovery_scope = !test.heartbeat && !test.armed && !test.m7_configured &&
+        !test.m7.pending && !lock_reason && !sdo_uncertain;
+    o->init_ack_budget=INIT_ACK_RECOVERY_BUDGET;
     MotorInitIo io = {.context=o, .read=init_read, .disable=init_disable,
                       .configure=init_configure, .preoperational=init_preoperational,
                       .restore_heartbeat=init_restore_heartbeat,
                       .pause=init_pause, .nmt=init_nmt};
     e = motor_initialization_run(&io, expected, settings, result);
+    o->init_recovery_scope=false;
+    if(o->init_ack_budget!=INIT_ACK_RECOVERY_BUDGET)
+        printf("INIT_ACK_RECOVERY,END,node=%u,used=%u,result=%s\n",
+               (unsigned)expected,INIT_ACK_RECOVERY_BUDGET-o->init_ack_budget,e?e:"INITIALIZED");
+    o->init_ack_budget=0;
     if (e) {
         if (result->node == expected) {
             printf("INIT_ENTRY,node=%u,nmt=%u,mode=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,velocity=%04x,producer=%u,consumer=%08x,current_limit=%u,current=%u,voltage=%u,cache=%08x,velocity_target=%08x,position=%u,profile_velocity=%u,profile_acceleration=%u,reason=%s\n",

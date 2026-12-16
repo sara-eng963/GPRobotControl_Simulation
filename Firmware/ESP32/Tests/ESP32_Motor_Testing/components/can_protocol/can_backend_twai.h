@@ -14,6 +14,8 @@ bool can_twai_readonly_epoch_clean(void);
 /* Task context, single owner, no uncertain SDO exchange. */
 void can_twai_readonly_report(void);
 const char *can_twai_readonly_recover(void);
+/* Scoped initialization recovery; exact failed request; no replay. */
+const char *can_twai_recover_isolated_sdo(const CanFrame *request);
 
 /* Studio real-time candidate API. Software ISR timestamps, absolute deadline. */
 CanBackendResult can_twai_receive_timed(CanFrame *frame, int64_t *rx_us);

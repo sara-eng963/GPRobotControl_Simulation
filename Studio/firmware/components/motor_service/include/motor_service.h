@@ -20,6 +20,7 @@ typedef struct {
     bool (*wait_until)(int64_t);
     CanBackendResult (*send_deadline)(const CanFrame *, int64_t, int64_t *);
     CanBackendResult (*receive_timed)(CanFrame *, int64_t *);
+    const char *(*recover_isolated_sdo)(const CanFrame *);
 } MotorServicePlatform;
 
 typedef struct {

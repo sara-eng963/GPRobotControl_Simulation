@@ -27,7 +27,7 @@ typedef struct { CanFrame frame; int64_t us; } TimedRx;
 typedef struct { bool success, match; uint32_t sequence; int64_t us; } TxDone;
 typedef struct { int64_t us; uint32_t flags,sequence; } BusError;
 typedef struct {
-    uint32_t rx_driver,rx_overflow,rx_format,rx_discard,rx_high_water,rx_stale_sdo;
+    uint32_t rx_driver,rx_overflow,rx_format,rx_discard,rx_high_water,rx_stale_sdo,rx_matching_sdo;
     uint32_t error_events,ack,bit,form,stuff,arbitration,unknown,callback_drops;
     uint32_t state_changes,trace_evicted;
     int64_t last_state_us;
@@ -51,6 +51,10 @@ static QueueHandle_t rx_queue,tx_queue;
 static portMUX_TYPE diag_mux=portMUX_INITIALIZER_UNLOCKED;
 static Diagnostics diag;
 static bool rx_quarantined;
+/* Request identity is retained under diag_mux until recovery or next send. */
+static CanFrame disposal_request;
+static bool disposal_request_valid;
+static int64_t disposal_from;
 static uint32_t active_sequence;
 static twai_frame_t tx_frame;
 static uint8_t tx_data[8];
@@ -59,18 +63,19 @@ static bool tx_blocked, controller_disabled;
 static uint32_t epoch,requests,tx_attempts,tx_successes,fence_before,fence_after,fence_fail;
 static uint32_t baseline_errors,baseline_rx_loss,baseline_callbacks,baseline_state,baseline_driver_errors;
 static bool epoch_valid;
+static uint32_t baseline_stale_sdo,baseline_matching_sdo,baseline_format,isolated_recoveries;
 static TxReport last_tx,first_fault,epoch_fault;
 static bool first_fault_valid,epoch_fault_valid;
 static const char *tx_failure="NONE";
 
 static bool is_owner(void) { return owner && xTaskGetCurrentTaskHandle()==owner; }
 static uint32_t loss(const Diagnostics *d) { return d->rx_driver+d->rx_overflow; }
-typedef struct { uint32_t loss,errors,callbacks,states,stale_sdo; bool quarantine; } Health;
+typedef struct { uint32_t loss,errors,callbacks,states,stale_sdo,matching_sdo,format; bool quarantine; } Health;
 static Health health(void)
 {
     portENTER_CRITICAL(&diag_mux);
     Health h={loss(&diag),diag.error_events,diag.callback_drops,diag.state_changes,
-              diag.rx_stale_sdo,rx_quarantined};
+              diag.rx_stale_sdo,diag.rx_matching_sdo,diag.rx_format,rx_quarantined};
     portEXIT_CRITICAL(&diag_mux);
     return h;
 }
@@ -88,18 +93,26 @@ static void quarantine(void)
     rx_quarantined=true;
     portEXIT_CRITICAL(&diag_mux);
 }
+/* Task/ISR caller holds diag_mux; discarded values are never delivered. */
+static void record_discard_locked(const TimedRx *r)
+{
+    ++diag.rx_discard;
+    if(r->frame.id>=0x580 && r->frame.id<=0x67f) {
+        ++diag.rx_stale_sdo;
+        if(disposal_request_valid && r->us>=disposal_from &&
+           twai_sdo_discard_matches(disposal_request.id,disposal_request.dlc,disposal_request.data,
+                                    r->frame.id,r->frame.dlc,r->frame.data))
+            ++diag.rx_matching_sdo;
+    }
+}
 static void discard_rx(void)
 {
     TimedRx r;
-    uint32_t n=0,sdo=0;
     for(unsigned i=0;i<RX_QUEUE_LENGTH && xQueueReceive(rx_queue,&r,0)==pdTRUE;++i) {
-        ++n;
-        if(r.frame.id>=0x580 && r.frame.id<=0x67f) ++sdo;
+        portENTER_CRITICAL(&diag_mux);
+        record_discard_locked(&r);
+        portEXIT_CRITICAL(&diag_mux);
     }
-    portENTER_CRITICAL(&diag_mux);
-    diag.rx_discard+=n;
-    diag.rx_stale_sdo+=sdo;
-    portEXIT_CRITICAL(&diag_mux);
 }
 
 static bool error_callback(twai_node_handle_t h,const twai_error_event_data_t *e,void *ctx)
@@ -164,10 +177,7 @@ static bool rx_callback(twai_node_handle_t h,const twai_rx_done_event_data_t *e,
     r.frame.id=f.header.id;r.frame.dlc=f.header.dlc;
     portENTER_CRITICAL_ISR(&diag_mux);
     bool sink=rx_quarantined;
-    if(sink) {
-        ++diag.rx_discard;
-        if(r.frame.id>=0x580 && r.frame.id<=0x67f) ++diag.rx_stale_sdo;
-    }
+    if(sink) record_discard_locked(&r);
     portEXIT_CRITICAL_ISR(&diag_mux);
     if(sink) return false;
     BaseType_t wake=pdFALSE;
@@ -311,6 +321,9 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     tx_frame.buffer=tx_data;tx_frame.buffer_len=f->dlc;
     portENTER_CRITICAL(&diag_mux);
     active_sequence=last_tx.seq;
+    disposal_request=*f;
+    disposal_request_valid=twai_sdo_request(f->id,f->dlc,f->data[0]);
+    disposal_from=esp_timer_get_time();
     last_tx.errors_before=diag.error_events;
     portEXIT_CRITICAL(&diag_mux);
     last_tx.submit=esp_timer_get_time();
@@ -516,7 +529,7 @@ void can_twai_print_status(void)
 
 /* Explicit controller-only recovery. No automatic calls, frame replay,
  * delete/recreate, or claim about motor pending-target clearance. */
-const char *can_twai_readonly_recover(void)
+static const char *recover_controller(bool isolated_sdo)
 {
     if(!is_owner() || !node || controller_disabled) return "CAN_CONTROLLER_RESET_REQUIRED";
     quarantine();discard_rx();
@@ -525,12 +538,41 @@ const char *can_twai_readonly_recover(void)
     Health old=health();
     // Discarded SDO traffic invalidates protocol history. Do not infer
     // a fresh protocol epoch from controller-only recovery.
-    if(old.stale_sdo) return "CAN_STALE_SDO_QUARANTINE";
+    if(isolated_sdo) {
+        if(s.state!=TWAI_ERROR_ACTIVE || s.tx_error_count!=8 || s.rx_error_count ||
+           old.errors-baseline_errors!=1U || old.loss!=baseline_rx_loss ||
+           old.callbacks!=baseline_callbacks || old.states!=baseline_state ||
+           old.format!=baseline_format ||
+           !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
+                                        old.matching_sdo-baseline_matching_sdo))
+            return "CAN_SDO_RECOVERY_HEALTH";
+    } else if(old.stale_sdo!=baseline_stale_sdo) return "CAN_STALE_SDO_QUARANTINE";
     bool off=s.state==TWAI_ERROR_BUS_OFF;
     bool idle=!off && twai_node_transmit_wait_all_done(node,0)==ESP_OK;
     if(!twai_recovery_allowed(ownership,!uxQueueMessagesWaiting(tx_queue),
         s.tx_queue_remaining==TX_QUEUE_DEPTH,idle,off,old.callbacks!=baseline_callbacks))
         return "CAN_TX_OWNERSHIP_UNCERTAIN";
+    if(isolated_sdo) {
+        /* Original response timeout plus margin. No send or acceptance of
+         * stale data; the bounded reply-window assumption needs bench validation. */
+        int64_t guard=esp_timer_get_time()+350000;
+        do {
+            vTaskDelay(1);discard_rx();
+            Health q=health();
+            if(q.errors!=old.errors || q.loss!=old.loss ||
+               q.callbacks!=old.callbacks || q.states!=old.states || q.format!=old.format ||
+               !twai_sdo_disposal_qualified(q.stale_sdo-baseline_stale_sdo,
+                                            q.matching_sdo-baseline_matching_sdo))
+                return "CAN_SDO_RECOVERY_GUARD";
+        } while(esp_timer_get_time()<guard);
+        old=health();
+        if(old.errors-baseline_errors!=1U || old.loss!=baseline_rx_loss ||
+           old.callbacks!=baseline_callbacks || old.states!=baseline_state ||
+           old.format!=baseline_format ||
+           !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
+                                        old.matching_sdo-baseline_matching_sdo))
+            return "CAN_SDO_RECOVERY_GUARD";
+    }
     if(off) {
         if(twai_node_recover(node)!=ESP_OK) return "CAN_RECOVERY_REJECTED";
     } else {
@@ -559,7 +601,7 @@ const char *can_twai_readonly_recover(void)
         discard_rx();
         Health b=health();
         if(b.errors!=a.errors || b.loss!=a.loss || b.callbacks!=a.callbacks ||
-            b.states!=a.states || b.stale_sdo!=old.stale_sdo)
+            b.states!=a.states || b.format!=a.format || b.stale_sdo!=old.stale_sdo)
             return "CAN_RECOVERY_TRAFFIC_FAULT";
     }
     twai_node_record_t recovered_record={0};
@@ -570,11 +612,15 @@ const char *can_twai_readonly_recover(void)
     portENTER_CRITICAL(&diag_mux);
     bool unchanged=diag.error_events==a.errors && loss(&diag)==a.loss &&
         diag.callback_drops==a.callbacks && diag.state_changes==a.states &&
-        diag.rx_stale_sdo==old.stale_sdo;
+        diag.rx_stale_sdo==old.stale_sdo && diag.rx_format==a.format;
     if(unchanged) {
         baseline_rx_loss=loss(&diag);baseline_callbacks=diag.callback_drops;
         baseline_errors=diag.error_events;baseline_state=diag.state_changes;
         baseline_driver_errors=recovered_record.bus_err_num;
+        baseline_stale_sdo=diag.rx_stale_sdo;
+        baseline_matching_sdo=diag.rx_matching_sdo;
+        baseline_format=diag.rx_format;
+        disposal_request_valid=false;
         rx_quarantined=false;
     }
     portEXIT_CRITICAL(&diag_mux);
@@ -584,5 +630,45 @@ const char *can_twai_readonly_recover(void)
     if(e) { tx_blocked=true;quarantine();return e; }
     epoch_fault_valid=false;
     printf("TWAI_RECOVERY,TRANSPORT_REQUALIFIED,epoch=%u,no_replay=1,motor_authorization=0\n",(unsigned)epoch);
+    return NULL;
+}
+
+const char *can_twai_readonly_recover(void)
+{
+    return recover_controller(false);
+}
+
+/* Exact, completed single-shot ACK failure only. Never resume retained
+ * driver TX, replay a write, or infer motor demand clearance. */
+const char *can_twai_recover_isolated_sdo(const CanFrame *request)
+{
+    if(!is_owner() || !node || !request ||
+       !twai_sdo_request(request->id,request->dlc,request->data[0]) ||
+       !epoch_fault_valid || !tx_blocked || controller_disabled ||
+       ownership!=TWAI_TX_RELEASED || !last_tx.owner_released ||
+       !last_tx.submitted || last_tx.confirmed || !last_tx.callback_received ||
+       !last_tx.done.match || last_tx.done.success ||
+       last_tx.done.sequence!=last_tx.seq || last_tx.fence_rc!=ESP_OK ||
+       last_tx.frame.id!=request->id || last_tx.frame.dlc!=request->dlc ||
+       memcmp(last_tx.frame.data,request->data,request->dlc) ||
+       strcmp(last_tx.reason,"TX_ACK_ERROR") ||
+       last_tx.errors_after-last_tx.errors_before!=1U)
+        return "CAN_SDO_RECOVERY_NOT_ACK";
+    twai_node_status_t s={0};twai_node_record_t rec={0};
+    if(twai_node_get_info(node,&s,&rec)!=ESP_OK ||
+       rec.bus_err_num-baseline_driver_errors!=1U)
+        return "CAN_SDO_RECOVERY_COUNTER";
+    printf("TWAI_SDO_RECOVERY,BEGIN,node=%u,index=%04X,sub=%u,command=%02X,seq=%u\n",
+        (unsigned)(request->id-0x600U),(unsigned)(request->data[1]|(request->data[2]<<8)),
+        (unsigned)request->data[3],(unsigned)request->data[0],(unsigned)last_tx.seq);
+    const char *e=recover_controller(true);
+    if(e) {
+        printf("TWAI_SDO_RECOVERY,BLOCKED,reason=%s\n",e);
+        return e;
+    }
+    ++isolated_recoveries;
+    Health h=health();
+    printf("TWAI_SDO_RECOVERY,COMPLETE,count=%u,epoch=%u,stale_total=%u,matching_total=%u,no_replay=1\n",
+        (unsigned)isolated_recoveries,(unsigned)epoch,(unsigned)h.stale_sdo,(unsigned)h.matching_sdo);
     return NULL;
 }

@@ -16,6 +16,18 @@ int main(void)
             30+(!!(mask&4)),10,20,30,!!(mask&8))==(mask==0));
         ++n;
     }
+    uint8_t request[8]={0x40,0x60,0x60,0};
+    uint8_t reply[8]={0x4f,0x60,0x60,0,1};
+    assert(twai_sdo_discard_matches(0x605,8,request,0x585,8,reply));++n;
+    assert(!twai_sdo_discard_matches(0x605,8,request,0x586,8,reply));++n;
+    reply[3]=1;assert(!twai_sdo_discard_matches(0x605,8,request,0x585,8,reply));++n;
+    reply[3]=0;reply[0]=0x80;assert(!twai_sdo_discard_matches(0x605,8,request,0x585,8,reply));++n;
+    request[0]=0x2b;reply[0]=0x60;assert(twai_sdo_discard_matches(0x605,8,request,0x585,8,reply));++n;
+    reply[0]=0x4f;assert(!twai_sdo_discard_matches(0x605,8,request,0x585,8,reply));++n;
+    assert(!twai_sdo_request(0x67f,8,0x40));++n;
+    for(unsigned stale=0;stale<4;++stale)for(unsigned matched=0;matched<4;++matched) {
+        assert(twai_sdo_disposal_qualified(stale,matched)==(stale==matched && stale<=1));++n;
+    }
     printf("TWAI_TX_POLICY PASS %u\n",n);
     return 0;
 }

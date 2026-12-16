@@ -57,6 +57,10 @@ class ActivityHistory:
             diagnostic = ("INFO", "Timing detail")
         elif prefix == "INIT_WATCHDOG_HEARTBEAT":
             diagnostic = ("INFO", "Watchdog heartbeat restored")
+        elif prefix in ("INIT_ACK_RECOVERY", "TWAI_SDO_RECOVERY"):
+            outcome = fields[1] if len(fields) > 1 else ""
+            severity = "ERROR" if outcome == "BLOCKED" or (outcome == "END" and "result=INITIALIZED" not in line) else "INFO"
+            diagnostic = (severity, "Initialization ACK recovery" if prefix == "INIT_ACK_RECOVERY" else "Isolated SDO recovery")
         elif prefix == "INIT_ENTRY":
             diagnostic = ("WARN", "Initialization entry rejected")
         elif prefix == "MODE_FAULT_DISABLE":

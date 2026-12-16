@@ -68,3 +68,7 @@ Operator-supplied activity log for 903ddc9: terminal disable verified CW0000, SW
 ### Strict TWAI epoch and driver race candidate
 
 Shared adapter: passive error history cannot be erased by Detect; RX quarantines immediately on error callbacks/state transitions. Portable C policy test reproduced from the committed source and compiled with GCC C11, -Wall -Wextra -Werror: 112/112 cases passed (96 ownership combinations + 16 epoch-history combinations). This does not execute ESP-IDF, the ISR or hardware. Upstream v6.1.1 SDK patch context checked against the pinned source, but no build or J4–J6 hardware result. The optional driver override is restricted to D02; default Studio driver remains unchanged. The physical ACK root cause is open.
+
+### Isolated initialization ACK recovery candidate
+
+Added pure correlation/disposal tests and a scoped initialization integration path. ESP-IDF build, service-level injected failure campaign and physical J4-J6 verification pending. Not a qualified native retransmission, motion or ambiguous-target recovery solution. No modification to teammate branches.
