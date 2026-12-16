@@ -48,7 +48,7 @@ uv generates the dependency lockfile and virtual environment.
 | __main__.py | Start Qt application |
 | main_window.py | Window, connection controls and operation state |
 | motor_testing/view.py | Motor Testing page |
-| mode_testing/view.py | Mode Testing page: live initialization snapshot and profile preview |
+| mode_testing/view.py | Mode Testing page: common configuration, initialization snapshot and profile preview |
 | mode_testing/service.py | Initialization command through shared Connection |
 | motor_testing/service.py | Motor detection command and response interpretation |
 | motor_testing/decoder.py | Presentation-only interpretation of raw values |
@@ -84,7 +84,7 @@ MCU: Entry point -> Studio protocol -> Motor service -> CAN interface
                                                         AVATAR motor
 ```
 
-Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE, SAVE_NODE and MOTOR_INIT commands; no periodic READY announcements. DETECT runs synchronously. Only explicit AVATAR address/parameter-save downloads and the isolated initialization CW0 download are allowed; no enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
+Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE, SAVE_NODE and MOTOR_INIT commands; no periodic READY announcements. DETECT runs synchronously. Explicit AVATAR address/save and common initialization downloads are allowed under isolated disabled-state checks. Producer changes use targeted PRE-OP if needed. No enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
 
 ## 5. Current platform: ESP32
 
@@ -122,4 +122,4 @@ The existing protocol dispatcher and AVATAR register definitions can remain comm
 
 ## 7. Verification status
 
-The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 and v2 detection on node 1 succeeded. v2 reconnect attempts also produced stale READY replies and binary overflow; the connection refactor succeeded in a subsequent handshake and detection; motor replacement produced a generic session lock. Read-only motor replacement was observed (node 3 then node 1); missing-motor testing encountered serial corruption and accidental transceiver removal produced CAN_STATE. Operator-requested CAN requalification and node changes 1→7→1 have been observed on hardware. Actual bus-off recovery remains untested. Mode Testing phase 1 adds the initialization policy; hardware retest is pending. Mode executors and mode-specific parameter writes are not implemented. STM32 integration remains pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 and v2 detection on node 1 succeeded. v2 reconnect attempts also produced stale READY replies and binary overflow; the connection refactor succeeded in a subsequent handshake and detection; motor replacement produced a generic session lock. Read-only motor replacement was observed (node 3 then node 1); missing-motor testing encountered serial corruption and accidental transceiver removal produced CAN_STATE. Operator-requested CAN requalification and node changes 1→7→1 have been observed on hardware. Actual bus-off recovery remains untested. Mode Testing phase 1 adds the initialization policy; hardware retest is pending. Common configuration is independent of mode; the controller heartbeat service and mode executors are not implemented. STM32 integration remains pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.

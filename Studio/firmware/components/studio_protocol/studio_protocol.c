@@ -38,6 +38,13 @@ void studio_dispatch(const char *line)
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
+    MotorInitSettings settings = {0};
+    if (init) {
+        uint32_t *fields[] = {&settings.producer, &settings.consumer_timeout,
+            &settings.current_limit, &settings.profile_velocity, &settings.profile_acceleration};
+        for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i)
+            if (*p++ != ',' || !decimal(&p, fields[i])) return;
+    }
     if (*p || !(hello || detect || recover || apply || save || init)) return;
     if (hello) {
         printf("STUDIO,3,%" PRIu32 ",READY\n", id);
@@ -53,7 +60,7 @@ void studio_dispatch(const char *line)
     }
     if (init) {
         MotorInitReport r = {0};
-        const char *e = motor_service_initialize((uint8_t)a, &r);
+        const char *e = motor_service_initialize((uint8_t)a, &settings, &r);
         if (e) {
             motor_service_report_transport();
             printf("STUDIO,3,%" PRIu32 ",ERR,%s\n", id, e);

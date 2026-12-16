@@ -1,6 +1,7 @@
 /* Shared initialization policy derived from DMODESW and drive_init.
  * No regression application code, ESP-IDF calls, mode change, heartbeat
- * restoration, parameter save, target download or enable. */
+ * restoration, parameter save, target download or enable.
+ * Common parameters are temporary and never selected by a test mode. */
 #include "motor_initialization.h"
 #include <stddef.h>
 #include <stdbool.h>
@@ -60,29 +61,65 @@ static int64_t signed_position(uint32_t raw)
     return raw <= INT32_MAX ? (int64_t)raw : (int64_t)raw - INT64_C(4294967296);
 }
 
-static bool unchanged(const MotorInitReport *anchor, const MotorInitReport *s)
+static bool same_motion_state(const MotorInitReport *anchor, const MotorInitReport *s)
 {
     int64_t d = signed_position(s->position) - signed_position(anchor->position);
     return d >= -32 && d <= 32 && s->node == anchor->node &&
         s->mode == anchor->mode && s->sync == anchor->sync && s->cache == anchor->cache &&
+        s->velocity_target == anchor->velocity_target;
+}
+
+static bool unchanged(const MotorInitReport *anchor, const MotorInitReport *s)
+{
+    return same_motion_state(anchor, s) && s->nmt == anchor->nmt &&
         s->producer == anchor->producer && s->consumer == anchor->consumer &&
         s->current_limit == anchor->current_limit &&
         s->profile_velocity == anchor->profile_velocity &&
-        s->profile_acceleration == anchor->profile_acceleration &&
-        s->nmt == anchor->nmt;
+        s->profile_acceleration == anchor->profile_acceleration;
+}
+
+static bool settings_valid(const MotorInitSettings *s)
+{
+    return s && (s->producer == 100 || s->producer == 1000) &&
+        (s->consumer_timeout == 1000 || s->consumer_timeout == 2000) &&
+        (s->current_limit == 3503 || s->current_limit == 7003) &&
+        (s->profile_velocity == 0 || s->profile_velocity == 100) &&
+        (s->profile_acceleration == 100 || s->profile_acceleration == 1000);
+}
+
+static const char *write_verify(const MotorInitIo *io, uint16_t index,
+                                uint8_t sub, uint8_t width, uint32_t old_value,
+                                uint32_t requested)
+{
+    if (old_value == requested) return NULL;
+    const char *e;
+    uint32_t cw = 0, pwm = 0, alarm = 0, actual = 0;
+    if ((e = io->read(io->context, 0x6040, 0, 2, &cw)) ||
+        (e = io->read(io->context, 0x2613, 0, 2, &pwm)) ||
+        (e = io->read(io->context, 0x260e, 0, 2, &alarm))) return e;
+    if (cw || pwm || alarm) return "INIT_CONFIG_NOT_DISABLED";
+    if ((e = io->configure(io->context, index, sub, width, requested)) ||
+        (e = io->read(io->context, index, sub, width, &actual)) ||
+        (e = io->read(io->context, 0x6040, 0, 2, &cw)) ||
+        (e = io->read(io->context, 0x2613, 0, 2, &pwm))) return e;
+    return actual == requested && !cw && !pwm ? NULL : "INIT_CONFIG_READBACK";
 }
 
 const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
+                                     const MotorInitSettings *settings,
                                      MotorInitReport *result)
 {
-    if (!io || !result || !io->read || !io->disable || !io->pause || !io->nmt)
+    if (!io || !result || !io->read || !io->disable || !io->configure ||
+        !io->preoperational || !io->pause || !io->nmt)
         return "INTERNAL";
     *result = (MotorInitReport){0};
+    if (!settings_valid(settings)) return "INIT_SETTINGS_RANGE";
     MotorInitReport anchor = {0}, sample = {0};
     const char *e = snapshot(io, &anchor);
     if (e) return e;
     Entry entry = classify(&anchor, expected);
     if (entry == ENTRY_BLOCKED) return "INIT_UNQUALIFIED_ENTRY";
+    if (settings->current_limit > anchor.current_limit) return "INIT_CURRENT_INCREASE";
     sample = anchor;
     // Three complete stationary observations before any download.
     for (unsigned i = 0; i < 2; ++i) {
@@ -100,6 +137,31 @@ const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
             if (classify(&sample, expected) != ENTRY_DISABLED || !unchanged(&anchor, &sample))
                 return "INIT_DISABLE_READBACK";
         }
+    }
+    /* Retain the regression PRE-OP constraint for producer changes.
+     * Do not issue NMT Start here; that belongs to later mode preparation. */
+    if (sample.producer != settings->producer && sample.nmt != 127) {
+        if ((e = io->preoperational(io->context))) return e;
+        if ((e = snapshot(io, &sample))) return e;
+        if (classify(&sample, expected) != ENTRY_DISABLED ||
+            !same_motion_state(&anchor, &sample) || sample.nmt != 127)
+            return "INIT_PREOP_READBACK";
+    }
+    const uint32_t consumer = 0x007f0000U | settings->consumer_timeout;
+    if ((e = write_verify(io, 0x261d, 0, 2, sample.current_limit, settings->current_limit)) ||
+        (e = write_verify(io, 0x6081, 0, 4, sample.profile_velocity, settings->profile_velocity)) ||
+        (e = write_verify(io, 0x6083, 0, 4, sample.profile_acceleration, settings->profile_acceleration)) ||
+        (e = write_verify(io, 0x1016, 1, 4, sample.consumer, consumer)) ||
+        (e = write_verify(io, 0x1017, 0, 2, sample.producer, settings->producer))) return e;
+    for (unsigned i = 0; i < 3; ++i) {
+        if ((i && (e = io->pause(io->context))) || (e = snapshot(io, &sample))) return e;
+        if (classify(&sample, expected) != ENTRY_DISABLED ||
+            !same_motion_state(&anchor, &sample) ||
+            sample.producer != settings->producer || sample.consumer != consumer ||
+            sample.current_limit != settings->current_limit ||
+            sample.profile_velocity != settings->profile_velocity ||
+            sample.profile_acceleration != settings->profile_acceleration)
+            return "INIT_CONFIG_FINAL";
     }
     *result = sample;
     result->disable_writes = writes;

@@ -1,9 +1,10 @@
 /* Detection and explicit address commissioning based on D05/DADDR.
  * Single actuator/controller, independent torque isolation required.
- * Address/save downloads and explicit initialization CW0 only; no enable or motion.
+ * Address/save and explicitly authorized common configuration; no enable or motion.
  */
 #include "motor_service.h"
 #include "canopen_sdo.h"
+#include "canopen_nmt.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
+    bool preop_pending;
     int64_t last_heartbeat;
 } Observation;
 
@@ -68,7 +70,10 @@ static const char *observe(Observation *o, const CanFrame *f)
     if (base == 0x700U) {
         if (f->dlc != 1 || (f->data[0] != 4 && f->data[0] != 5 &&
                              f->data[0] != 127)) return "HEARTBEAT_STATE";
-        if (o->heartbeats && o->nmt != f->data[0]) return "HEARTBEAT_CHANGED";
+        if (o->heartbeats && o->nmt != f->data[0] &&
+            !(o->preop_pending && o->nmt == 5 && f->data[0] == 127))
+            return "HEARTBEAT_CHANGED";
+        if (o->preop_pending && f->data[0] == 127) o->preop_pending = false;
         o->nmt = f->data[0];
         o->heartbeats++;
         o->last_heartbeat = now();
@@ -156,7 +161,7 @@ static bool fresh(const Observation *o)
  * may accept a reply from either of the two explicitly known addresses. */
 static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
                             uint8_t width, bool write, uint32_t *value,
-                            bool route_probe, bool initialization_disable)
+                            bool route_probe, bool initialization_write)
 {
     const char *e = drain(o, true);
     if (e) return e;
@@ -165,12 +170,22 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
     bool address_write = write && sub == 0 && width == 2 &&
         ((index == 0x2614 && *value == 1) ||
          (index == 0x2615 && *value >= 1 && *value <= 126));
-    bool disable_write = write && initialization_disable && sub == 0 && width == 2 &&
-        index == 0x6040 && *value == 0;
-    if (write && !(address_write || disable_write)) return lock("WRITE_ALLOWLIST");
-    bool built = write ? canopen_sdo_build_write_u16(o->request_node, index, sub,
-                                                   (uint16_t)*value, &request)
-                       : canopen_sdo_build_read(o->request_node, index, sub, &request);
+    bool init_write = write && initialization_write &&
+        ((sub == 0 && width == 2 &&
+            ((index == 0x6040 && *value == 0) ||
+             (index == 0x261d && (*value == 3503 || *value == 7003)) ||
+             (index == 0x1017 && o->nmt == 127 && (*value == 100 || *value == 1000)))) ||
+         (width == 4 &&
+            ((sub == 1 && index == 0x1016 &&
+                (*value == 0x007f03e8 || *value == 0x007f07d0)) ||
+             (sub == 0 && index == 0x6081 && (*value == 0 || *value == 100)) ||
+             (sub == 0 && index == 0x6083 && (*value == 100 || *value == 1000)))));
+    if (write && !(address_write || init_write)) return lock("WRITE_ALLOWLIST");
+    bool built = !write ? canopen_sdo_build_read(o->request_node, index, sub, &request) :
+        width == 2 ? canopen_sdo_build_write_u16(o->request_node, index, sub,
+                                               (uint16_t)*value, &request) :
+        width == 4 ? canopen_sdo_build_write_u32(o->request_node, index, sub,
+                                               *value, &request) : false;
     if (!built) return lock("SDO_BUILD");
     if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
         return lock("SDO_TX");
@@ -442,6 +457,37 @@ static const char *init_disable(void *context)
     return exchange_sub(context, 0x6040, 0, 2, true, &zero, false, true);
 }
 
+static const char *init_configure(void *context, uint16_t index, uint8_t sub,
+                                  uint8_t width, uint32_t value)
+{
+    const char *e = exchange_sub(context, index, sub, width, true, &value, false, true);
+    return e;
+}
+
+/* Only a targeted PRE-OP transition, after the initialization policy
+ * has verified the disabled state. No start or reset. */
+static const char *init_preoperational(void *context)
+{
+    Observation *o = context;
+    const char *e = drain(o, true);
+    if (e) return e;
+    if (!fresh(o) || o->nmt != 5) return "INIT_PREOP_ENTRY";
+    CanFrame frame = {0};
+    if (!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL, o->node, &frame))
+        return "INIT_PREOP_BUILD";
+    o->preop_pending = true;
+    if (can_backend_send(&platform.can, &frame) != CAN_BACKEND_OK)
+        return lock("INIT_PREOP_TX");
+    const int64_t end = now() + 2500000;
+    while (now() < end) {
+        if ((e = drain(o, true))) return e;
+        if (!o->preop_pending && o->nmt == 127 && fresh(o)) return NULL;
+        if (!fresh(o)) return lock("HEARTBEAT_STALE");
+        platform.wait();
+    }
+    return lock("INIT_PREOP_TIMEOUT");
+}
+
 static const char *init_pause(void *context)
 {
     Observation *o = context;
@@ -460,7 +506,8 @@ static uint8_t init_nmt(void *context)
     return ((Observation *)context)->nmt;
 }
 
-const char *motor_service_initialize(uint8_t expected, MotorInitReport *result)
+const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *settings,
+                                     MotorInitReport *result)
 {
     if (!result || expected < 1 || expected > 126) return "INVALID_NODE";
     if (configuration.phase) return "CONFIGURATION_PENDING";
@@ -469,8 +516,9 @@ const char *motor_service_initialize(uint8_t expected, MotorInitReport *result)
     if (e) return e;
     if (o.node != expected) return "NODE_CHANGED";
     MotorInitIo io = {.context=&o, .read=init_read, .disable=init_disable,
+                      .configure=init_configure, .preoperational=init_preoperational,
                       .pause=init_pause, .nmt=init_nmt};
-    e = motor_initialization_run(&io, expected, result);
+    e = motor_initialization_run(&io, expected, settings, result);
     if (e && result->disable_writes) return lock(e);
     return e;
 }

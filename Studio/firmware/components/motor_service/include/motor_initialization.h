@@ -10,14 +10,22 @@ typedef struct {
     uint32_t profile_velocity, profile_acceleration, disable_writes;
 } MotorInitReport;
 
+/* Common temporary operating configuration, independent of mode. */
+typedef struct {
+    uint32_t producer, consumer_timeout, current_limit, profile_velocity, profile_acceleration;
+} MotorInitSettings;
+
 /* All operations use the same single-owner correlated SDO transport. */
 typedef struct {
     void *context;
     const char *(*read)(void *, uint16_t, uint8_t, uint8_t, uint32_t *);
     const char *(*disable)(void *);
+    const char *(*configure)(void *, uint16_t, uint8_t, uint8_t, uint32_t);
+    const char *(*preoperational)(void *);
     const char *(*pause)(void *);
     uint8_t (*nmt)(void *);
 } MotorInitIo;
 
 const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
+                                     const MotorInitSettings *settings,
                                      MotorInitReport *result);

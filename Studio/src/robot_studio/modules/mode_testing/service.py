@@ -6,7 +6,7 @@ class ModeTestingService:
     def __init__(self, connection):
         self.connection = connection
 
-    def initialize(self, node):
+    def initialize(self, node, settings):
         return self.connection.request(
-            lambda rid: initialize_command(rid, node),
-            lambda line, rid: parse_initialized(line, rid, node), 50)
+            lambda rid: initialize_command(rid, node, settings),
+            lambda line, rid: parse_initialized(line, rid, node, settings), 85)

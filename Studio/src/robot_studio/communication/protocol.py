@@ -155,11 +155,29 @@ class Initialization:
     disable_writes: int
 
 
-def initialize_command(request_id, node):
-    return f"{_command('MOTOR_INIT', request_id)},{_node(node)}"
+@dataclass(frozen=True)
+class MotorSettings:
+    producer: int = 1000
+    consumer_timeout: int = 2000
+    current_limit: int = 3503
+    profile_velocity: int = 100
+    profile_acceleration: int = 1000
+
+    def values(self):
+        values = (self.producer, self.consumer_timeout, self.current_limit,
+                  self.profile_velocity, self.profile_acceleration)
+        allowed = ((100, 1000), (1000, 2000), (3503, 7003), (0, 100), (100, 1000))
+        if any(type(v) is not int or v not in choices for v, choices in zip(values, allowed)):
+            raise ProtocolError("Unsupported initialization setting")
+        return values
 
 
-def parse_initialized(line, request_id, expected):
+def initialize_command(request_id, node, settings):
+    return ",".join((f"{_command('MOTOR_INIT', request_id)},{_node(node)}",
+                     *(str(v) for v in settings.values())))
+
+
+def parse_initialized(line, request_id, expected, settings):
     parts = _response_parts(line, request_id)
     if parts[3] != "INITIALIZED" or len(parts) != 24:
         raise ProtocolError("Invalid initialization response")
@@ -176,4 +194,8 @@ def parse_initialized(line, request_id, expected):
             r.current_limit not in (3503, 7003) or
             not 324 * 327 <= r.voltage * 10 <= 396 * 327):
         raise ProtocolError("Initialization readback not qualified")
+    actual = (r.producer, r.consumer, r.current_limit, r.profile_velocity, r.profile_acceleration)
+    producer, timeout, current, velocity, acceleration = settings.values()
+    if actual != (producer, 0x007F0000 | timeout, current, velocity, acceleration):
+        raise ProtocolError("Common configuration readback mismatch")
     return r

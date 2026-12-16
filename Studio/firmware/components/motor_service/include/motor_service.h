@@ -35,5 +35,6 @@ const char *motor_service_detect(MotorDetection *result);
 const char *motor_service_apply_node(uint8_t expected, uint8_t target, MotorDetection *result);
 const char *motor_service_save_node(uint8_t expected, MotorDetection *result);
 
-/* Isolated initialization: audit and verified disable only. */
-const char *motor_service_initialize(uint8_t expected, MotorInitReport *result);
+/* Isolated initialization and temporary common parameter configuration. */
+const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *settings,
+                                     MotorInitReport *result);

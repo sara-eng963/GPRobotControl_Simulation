@@ -1,5 +1,6 @@
 """Mode Testing page: isolated initialization and regression profile preview."""
 from PySide6.QtCore import Signal
+from ...communication.protocol import MotorSettings
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
     QPushButton, QComboBox, QScrollArea,
@@ -9,9 +10,9 @@ from PySide6.QtWidgets import (
 # Source: hardware/motor-regression 8839bff, DMODE1/3/7.
 # These are historical candidate profiles, not user-adjustable demands.
 PROFILES = {
-    1: "Position: 131072-count steps; 100 profile speed; 1000 acceleration (raw); "
+    1: "Position: 131072-count steps; "
        "2 absolute rounds and 2 relative moves (10 moves).",
-    3: "Velocity: 30/50 raw demands; 100 acceleration (raw); "
+    3: "Velocity: 30/50 raw demands; "
        "3 bidirectional rounds plus live speed changes (9 moves, 7 zero stops).",
     7: "Interpolation: 16384-count amplitude; 2 ms period; 2 s legs; "
        "0.5 s holds; 4500 cycles / 9 s per block. Rounds are joint-specific.",
@@ -36,6 +37,22 @@ class ModeTestingView(QWidget):
         form = QFormLayout(config)
         self.node_label = QLabel("Detect motor first")
         form.addRow("Detected node", self.node_label)
+        self.inputs = {}
+        for key, label, values, default in (
+            ("producer", "Set motor heartbeat (ms)", (100, 1000), 1000),
+            ("consumer_timeout", "Set consumer timeout (ms)", (1000, 2000), 2000),
+            ("current_limit", "Set current limit (raw)", (3503, 7003), 3503),
+            ("profile_velocity", "Set profile velocity (raw)", (0, 100), 100),
+            ("profile_acceleration", "Set profile acceleration (raw)", (100, 1000), 1000),
+        ):
+            control = QComboBox()
+            for value in values:
+                control.addItem(str(value), value)
+            control.setCurrentIndex(control.findData(default))
+            control.currentIndexChanged.connect(self._settings_changed)
+            self.inputs[key] = control
+            form.addRow(label, control)
+        form.addRow("Controller heartbeat (planned)", QLabel("100 ms; service not active"))
         self.values = {}
         for key, label in (
             ("producer", "Motor heartbeat (ms)"),
@@ -67,8 +84,9 @@ class ModeTestingView(QWidget):
         self.status = QLabel("Not initialized")
         self.status.setWordWrap(True)
         form.addRow(self.status)
-        note = QLabel("Initialization audits the drive and verifies disable. "
-                      "Mode-specific parameter writes belong to Prepare; no motor enable.")
+        note = QLabel("Temporary common settings, independent of mode. "
+                      "Voltage is measured, not commanded. Current increase is refused. "
+                      "Controller heartbeat service and mode execution are not active yet.")
         note.setWordWrap(True)
         form.addRow(note)
         body.addWidget(config)
@@ -92,6 +110,13 @@ class ModeTestingView(QWidget):
         body.addWidget(test)
         body.addStretch()
 
+    def settings(self):
+        return MotorSettings(**{key: box.currentData() for key, box in self.inputs.items()})
+
+    def _settings_changed(self, *_):
+        if hasattr(self, "status"):
+            self.status.setText("Settings changed; initialize again to apply.")
+
     def _profile_changed(self, *_):
         self.profile.setText(PROFILES[self.mode.currentData()])
 
@@ -100,6 +125,8 @@ class ModeTestingView(QWidget):
         self.node_label.setText(str(node) if node is not None else "Detect motor first")
         self.initialize_button.setEnabled(enabled and node is not None)
         self.mode.setEnabled(enabled)
+        for box in self.inputs.values():
+            box.setEnabled(enabled)
 
     def clear(self):
         for value in self.values.values():
@@ -121,6 +148,5 @@ class ModeTestingView(QWidget):
             else:
                 text = str(value)
             label.setText(text)
-        self.status.setText("Initialization complete: disabled registers verified "
-                            f"({r.disable_writes} disable download). "
-                            "Snapshot only; no motion authorization.")
+        self.status.setText("Common settings applied and read back; disabled registers verified. "
+                            "Snapshot only; no heartbeat service or motion authorization.")

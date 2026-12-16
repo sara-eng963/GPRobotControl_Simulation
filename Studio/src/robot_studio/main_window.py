@@ -145,8 +145,8 @@ class MainWindow(QMainWindow):
             "Confirm a single secured, unloaded motor with known cold or healthy disabled "
             "entry, independently qualified pending-demand clearance, rated supply, sole "
             "controller and continuous independent physical torque isolation. "
-            "Audit and verify disable only?"):
-            self._start("initialize_motor", (self._result.node,))
+            "Apply the selected temporary common configuration and verify disable?"):
+            self._start("initialize_motor", (self._result.node, self.mode_view.settings()))
 
     def _start(self, action, args=()):
         if self._busy:
@@ -173,7 +173,7 @@ class MainWindow(QMainWindow):
         elif action == "recover_can":
             self.status.setText("CAN transport qualified; detect motor separately")
         elif action == "initialize_motor":
-            self.status.setText("Initialization snapshot complete; drive not enabled")
+            self.status.setText("Common configuration verified; drive not enabled")
         else:
             self._result = result
             self.view.show_detection(result)

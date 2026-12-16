@@ -41,4 +41,4 @@ Physical detection on nodes 1 and 3, missing-heartbeat detection and CAN requali
 
 ## 5. Mode Testing
 
-Separate tab sharing the existing connection and motor detection. Phase 1 implements isolated boot audit, verified disable and observed motor configuration values. Profiles from DMODE1, DMODE3 and DMODE7 are shown as previews. Mode-specific parameter downloads, controller heartbeat ownership, Prepare/Start/Stop, motion execution and configurable movement remain subsequent phases. No regression app_main is copied.
+Separate tab sharing the existing connection and motor detection. Phase 1 implements isolated boot audit, verified disable and editable common configuration with exact readback. Profiles from DMODE1, DMODE3 and DMODE7 are shown as previews. Common parameters are independent of the selected mode. Controller heartbeat ownership, mode-specific preparation, Prepare/Start/Stop, motion execution and configurable movement remain subsequent phases. No regression app_main is copied.

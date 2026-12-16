@@ -87,17 +87,22 @@ def test_node_configuration_protocol():
 
 
 def test_initialization_response():
-    from robot_studio.communication.protocol import initialize_command, parse_initialized
+    from robot_studio.communication.protocol import MotorSettings, initialize_command, parse_initialized
+    settings = MotorSettings()
     line = ("STUDIO,3,42,INITIALIZED,1,5,1,0,1044,0,0,0,0,0,1844572,"
-            "0,8,1000,8324072,7003,11259,1500,100,1")
-    assert initialize_command(42, 1) == "MOTOR_INIT,42,1"
-    r = parse_initialized(line, 42, 1)
+            "0,8,1000,8325072,3503,11259,100,1000,1")
+    assert initialize_command(42, 1, settings) == "MOTOR_INIT,42,1,1000,2000,3503,100,1000"
+    r = parse_initialized(line, 42, 1, settings)
     assert (r.node, r.cw, r.producer, r.disable_writes) == (1, 0, 1000, 1)
     with pytest.raises(ProtocolError):
-        parse_initialized(line, 43, 1)
+        parse_initialized(line, 43, 1, settings)
     with pytest.raises(ProtocolError):
-        parse_initialized(line, 42, 2)
+        parse_initialized(line, 42, 2, settings)
     with pytest.raises(ProtocolError):
-        parse_initialized(line.replace(",0,1044,", ",15,1044,"), 42, 1)
+        parse_initialized(line.replace(",0,1044,", ",15,1044,"), 42, 1, settings)
     with pytest.raises(ProtocolError):
-        parse_initialized(line + ",0", 42, 1)
+        parse_initialized(line + ",0", 42, 1, settings)
+    with pytest.raises(ProtocolError):
+        parse_initialized(line, 42, 1, MotorSettings(profile_acceleration=100))
+    with pytest.raises(ProtocolError):
+        initialize_command(42, 1, MotorSettings(producer=500))
