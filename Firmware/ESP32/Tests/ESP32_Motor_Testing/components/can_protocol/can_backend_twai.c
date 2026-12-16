@@ -69,6 +69,9 @@ static bool tx_blocked, controller_disabled;
 static uint32_t epoch,requests,tx_attempts,tx_successes,fence_before,fence_after,fence_fail;
 static uint32_t baseline_errors,baseline_rx_loss,baseline_callbacks,baseline_state,baseline_driver_errors;
 static bool epoch_valid;
+#if STUDIO_TWAI_RETRY_COUNT != 0
+static uint32_t recovered_ack_tx;
+#endif
 static TxReport last_tx,first_fault,epoch_fault;
 static bool first_fault_valid,epoch_fault_valid;
 static const char *tx_failure="NONE";
@@ -376,8 +379,19 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
        esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_SUBMIT");
     if(health().callbacks!=baseline_callbacks) return fail("TX_CALLBACK_LOSS");
 #if STUDIO_TWAI_RETRY_COUNT != 0
-    if(health().quarantine || health().errors!=last_tx.errors_before)
-        return fail("TX_RETRY_RECOVERED_RX_UNQUALIFIED");
+    if(health().quarantine || health().errors!=last_tx.errors_before) {
+        /* A confirmed ACK retry is a successful physical transmission,
+         * not a qualified SDO transaction. Preserve the ESP32 RX errata
+         * quarantine and never replay a possibly delivered request. */
+        if(strcmp(classify_callback_error(&last_tx),"TX_ACK_ERROR")==0 &&
+           s.state==TWAI_ERROR_ACTIVE && !s.rx_error_count &&
+           health().loss==baseline_rx_loss &&
+           health().states==baseline_state) {
+            ++recovered_ack_tx;
+            return fail("TX_RETRY_RECOVERED_RX_UNQUALIFIED");
+        }
+        return fail("TX_RETRY_UNQUALIFIED_BUS_ERROR");
+    }
 #endif
     if((timed || epoch_valid) && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
     if(esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_FENCE");
@@ -506,6 +520,10 @@ void can_twai_readonly_report(void)
         (unsigned)d.ack,(unsigned)d.bit,(unsigned)d.form,(unsigned)d.stuff,(unsigned)d.arbitration,
         (unsigned)d.unknown,(unsigned)d.state_changes,(unsigned)d.callback_drops,(unsigned)epoch,
         (unsigned)ownership,(unsigned)health().quarantine,(unsigned)d.trace_evicted);
+#if STUDIO_TWAI_RETRY_COUNT != 0
+    printf("TWAI_RETRY_DIAG,requested=%d,recovered_ack_tx=%u,rx_qualified=0_on_recovered_ack,motion_authorized=0\n",
+        STUDIO_TWAI_RETRY_COUNT,(unsigned)recovered_ack_tx);
+#endif
     if(requests) report_tx("TWAI_LAST_TX",&last_tx);
     if(first_fault_valid) report_tx("TWAI_FIRST_TX_FAULT",&first_fault);
     if(epoch_fault_valid && (!first_fault_valid || epoch_fault.seq!=first_fault.seq))
