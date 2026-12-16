@@ -41,7 +41,7 @@ class ModeTestingView(QWidget):
         scroll.setWidget(content)
         layout.addWidget(scroll)
 
-        config = QGroupBox("Motor Configuration")
+        config = QGroupBox("Motor Configuration (last initialization readback)")
         form = QFormLayout(config)
         self.node_label = QLabel("Detect motor first")
         form.addRow("Detected node", self.node_label)

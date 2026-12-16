@@ -7,6 +7,8 @@
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
 #include <limits.h>
+#include <stdatomic.h>
+#include <string.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -35,6 +37,7 @@ static struct {
     unsigned stage, samples;
     bool heartbeat, armed, end_after_stop;
 } test;
+static atomic_bool stop_requested;
 static void mode_tick(void);
 static const char *mode_heartbeat(void);
 
@@ -211,6 +214,12 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
              *value == 95 || *value == 0x10f)) ||
          (width == 4 && (index == 0x607a || index == 0x60ff)));
     if (write && !(address_write || init_write || mode_write)) return lock("WRITE_ALLOWLIST");
+    /* UART task may signal a stop without taking CAN ownership. Finish any
+     * in-flight transaction, but never start another motion download. */
+    if (mode_write && test.status.state == MODE_RUNNING &&
+        !(index == 0x6040 && *value == 0) &&
+        (atomic_load(&stop_requested) || now() > test.lease))
+        return "MODE_STOP_REQUESTED";
     bool built = !write ? canopen_sdo_build_read(o->request_node, index, sub, &request) :
         width == 1 ? canopen_sdo_build_write_u8(o->request_node, index, sub,
                                               (uint8_t)*value, &request) :
@@ -555,7 +564,7 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     const char *e;
     if (test.heartbeat) {
         o = &test.obs;
-        if ((e = drain(o, true))) return e;
+        if ((e = drain(o, true))) { test.heartbeat=false; test.status.state=MODE_FAULT; test.status.reason=e; return e; }
     } else if ((e = discover(o))) return e;
     if (o->node != expected) return "NODE_CHANGED";
     o->initialization_changed = false;
@@ -650,6 +659,11 @@ static const char *mode_disabled(void)
 }
 static void mode_fault(const char *reason)
 {
+    if (!strcmp(reason,"MODE_STOP_REQUESTED")) {
+        if (now()>test.lease) test.end_after_stop=true;
+        motor_service_mode_stop();
+        return;
+    }
     /* Only a clean, unambiguous route permits a terminal disable attempt. */
     if (test.armed && !lock_reason && platform.transport_clean() && fresh(&test.obs)) {
         const char *e = mode_wr(0x6040,2,0);
@@ -692,7 +706,7 @@ static const char *mode_operational(void)
 
 const char *motor_service_mode_prepare(uint8_t mode)
 {
-    if (!test.heartbeat || lock_reason) return "INITIALIZE_FIRST";
+    if (!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
     if (mode!=1 && mode!=3) return "MODE7_TIMING_NOT_QUALIFIED";
     if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
     if (mode==1 && !test.settings.profile_velocity) return "POSITION_SPEED_ZERO";
@@ -724,7 +738,8 @@ const char *motor_service_mode_prepare(uint8_t mode)
 
 const char *motor_service_mode_start(void)
 {
-    if (!test.heartbeat || test.status.state!=MODE_PREPARED || lock_reason)
+    if (!test.heartbeat || test.status.state!=MODE_PREPARED || lock_reason ||
+        now()>test.lease || atomic_load(&stop_requested))
         return "PREPARE_FIRST";
     /* START response precedes enable. */
     test.status.state=MODE_RUNNING;
@@ -736,8 +751,13 @@ const char *motor_service_mode_start(void)
     test.end_after_stop=false;
     return NULL;
 }
+void motor_service_signal_stop(void)
+{
+    atomic_store(&stop_requested,true);
+}
 const char *motor_service_mode_stop(void)
 {
+    atomic_store(&stop_requested,false);
     if (test.status.state==MODE_RUNNING) {
         test.status.state=MODE_STOPPING;
         test.stage=0;
@@ -756,12 +776,13 @@ const char *motor_service_mode_end(void)
         return "MODE_STOPPING";
     }
     test.heartbeat=false;
+    atomic_store(&stop_requested,false);
     if (test.status.state!=MODE_FAULT) test.status.state=MODE_OFF;
     return NULL;
 }
 void motor_service_mode_status(MotorModeStatus *result)
 {
-    if (test.heartbeat) test.lease=now()+3000000;
+    if (test.heartbeat && now()<=test.lease && !test.end_after_stop) test.lease=now()+3000000;
     *result=test.status;
     if (!result->reason) result->reason="NONE";
 }
@@ -833,6 +854,8 @@ static void mode_tick(void)
         (test.obs.nmt!=5 && test.obs.nmt!=127)) {
         mode_fault(e?e:"MODE_HEARTBEAT"); return;
     }
+    if (atomic_load(&stop_requested) && test.status.state==MODE_RUNNING)
+        motor_service_mode_stop();
     if (now()>test.lease && !test.end_after_stop) {
         if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) {
             test.end_after_stop=true; motor_service_mode_stop();
@@ -863,8 +886,15 @@ static void mode_tick(void)
             distance(signed32(test.status.position),test.reference)>32) {
             mode_fault(e?e:"START_POSITION"); return;
         }
+        if (atomic_load(&stop_requested) || now()>test.lease) {
+            if (now()>test.lease) test.end_after_stop=true;
+            motor_service_mode_stop(); return;
+        }
         test.armed=true;
-        if ((e=mode_wr(0x6040,2,15))) { mode_fault(e); return; }
+        if ((e=mode_wr(0x6040,2,15))) {
+            if (!strcmp(e,"MODE_STOP_REQUESTED")) test.armed=false;
+            mode_fault(e); return;
+        }
         test.stage=1; test.deadline=now()+1500000; test.samples=0;
         return;
     }

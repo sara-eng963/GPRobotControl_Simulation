@@ -51,3 +51,5 @@ const char *motor_service_mode_start(void);
 const char *motor_service_mode_stop(void);
 const char *motor_service_mode_end(void);
 void motor_service_mode_status(MotorModeStatus *result);
+/* Thread-safe notification only: UART ingress never touches CAN. */
+void motor_service_signal_stop(void);
