@@ -15,4 +15,8 @@ bool can_twai_readonly_epoch_clean(void);
 void can_twai_readonly_report(void);
 const char *can_twai_readonly_recover(void);
 
+/* Studio real-time candidate API. Software ISR timestamps, absolute deadline. */
+CanBackendResult can_twai_receive_timed(CanFrame *frame, int64_t *rx_us);
+CanBackendResult can_twai_send_deadline(const CanFrame *frame, int64_t deadline_us, int64_t *done_us);
+
 #endif

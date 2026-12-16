@@ -7,6 +7,7 @@
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
 #include <limits.h>
+#include "motion_scheduler.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <stdbool.h>
@@ -1046,4 +1047,44 @@ static void mode_tick(void)
             if ((e=mode_finish(false))) mode_fault(e);
         } else test.stage=2;
     } else if (now()>test.deadline) mode_fault("TARGET_TIMEOUT");
+}
+
+static const char *preflight_service(void *context)
+{
+    (void)context;
+    if(atomic_load(&stop_requested)) return "MOTION_PREFLIGHT_CANCELLED";
+    const char *e=drain(&test.obs,true);
+    if(e) return e;
+    return fresh(&test.obs) && (test.obs.nmt==5 || test.obs.nmt==127) ? NULL : "MODE_HEARTBEAT";
+}
+
+const char *motor_service_motion_preflight(const MotionProfile *profile)
+{
+    if(!motion_profile_valid(profile)) return "MOTION_PROFILE_RANGE";
+    if(!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
+    if(test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
+    if(!platform.wait_until || !platform.send_deadline || !platform.receive_timed)
+        return "MOTION_TIMING_UNAVAILABLE";
+    const char *e=mode_disabled();
+    if(e) { mode_fault(e); return e; }
+    test.status.state=MODE_READY;
+    test.status.mode=0; test.status.step=0; test.status.total=0;
+    test.status.reason="NONE";
+    MotionClock c={.now_us=platform.now_us,.wait_until=platform.wait_until,.service=preflight_service};
+    MotionTiming r={0};
+    e=motion_scheduler_preflight(&c,profile,&r);
+    printf("MOTION_PREFLIGHT,%s,cycles=%u,release_max_us=%lld,slot_late_max_us=%lld,interval_error_max_us=%lld,release_over=%u,slot_over=%u,service_over=%u,min_offset=%ld,max_offset=%ld,RPDO=0,SYNC=0,enable=0\n",
+           e?e:"PASS",(unsigned)r.cycles,(long long)r.max_release_us,(long long)r.max_slot_late_us,
+           (long long)r.max_interval_error_us,(unsigned)r.release_over,(unsigned)r.slot_over,
+           (unsigned)r.service_over,(long)r.min_offset,(long)r.max_offset);
+    fflush(stdout);
+    if(lock_reason || !platform.transport_clean() || !fresh(&test.obs)) {
+        mode_fault(e?e:"MODE_TRANSPORT"); return e?e:"MODE_TRANSPORT";
+    }
+    // The drive was never enabled. A timing failure is not a motor fault.
+    atomic_store(&stop_requested,false);
+    test.lease=now()+3000000;
+    if(e) return e;
+    test.status.reason="MOTION_PREFLIGHT_PASS";
+    return NULL;
 }

@@ -8,4 +8,4 @@ project(GP_Robot_Studio)
 
 # Use the existing TX descriptor ownership fence; no ACK bypass.
 idf_component_get_property(can_protocol_lib can_protocol COMPONENT_LIB)
-target_compile_definitions(${can_protocol_lib} PRIVATE TWAI_DIAG_TX_FENCE=1)
+target_compile_definitions(${can_protocol_lib} PRIVATE TWAI_DIAG_TX_FENCE=1 STUDIO_TIMED_TRANSPORT=1)

@@ -33,6 +33,9 @@ static unsigned fence_before, fence_after, fence_fail;
 static twai_node_handle_t node;
 
 static QueueHandle_t rx_queue;
+#ifdef STUDIO_TIMED_TRANSPORT
+typedef struct { CanFrame frame; int64_t us; } TimedRx;
+#endif
 static QueueHandle_t tx_queue;
 
 static volatile uint32_t rx_drops = 0;
@@ -101,8 +104,12 @@ static bool rx_callback(
     received.id = (uint16_t)frame.header.id;
     received.dlc = frame.header.dlc;
 
-    if (xQueueSendFromISR(
-            rx_queue, &received, &wake) != pdTRUE) {
+#ifdef STUDIO_TIMED_TRANSPORT
+    TimedRx timed = {.frame=received, .us=esp_timer_get_time()};
+    if (xQueueSendFromISR(rx_queue, &timed, &wake) != pdTRUE) {
+#else
+    if (xQueueSendFromISR(rx_queue, &received, &wake) != pdTRUE) {
+#endif
         rx_drops++;
     }
 
@@ -206,11 +213,13 @@ static CanBackendResult backend_receive(
         return CAN_BACKEND_ERROR;
     }
 
-    if (xQueueReceive(rx_queue, frame, 0)
-            != pdTRUE) {
-        return CAN_BACKEND_WOULD_BLOCK;
-    }
-
+#ifdef STUDIO_TIMED_TRANSPORT
+    TimedRx r;
+    if (xQueueReceive(rx_queue, &r, 0) != pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
+    *frame=r.frame;
+#else
+    if (xQueueReceive(rx_queue, frame, 0) != pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
+#endif
     return CAN_BACKEND_OK;
 }
 
@@ -221,8 +230,11 @@ void can_twai_init(CanBackend *backend)
     configASSERT(backend != NULL);
     configASSERT(node == NULL);
 
-    rx_queue = xQueueCreate(
-        RX_QUEUE_LENGTH, sizeof(CanFrame));
+#ifdef STUDIO_TIMED_TRANSPORT
+    rx_queue = xQueueCreate(RX_QUEUE_LENGTH, sizeof(TimedRx));
+#else
+    rx_queue = xQueueCreate(RX_QUEUE_LENGTH, sizeof(CanFrame));
+#endif
 
     tx_queue = xQueueCreate(
         1, sizeof(TxDone));
@@ -489,3 +501,73 @@ void can_twai_print_status(void)
                (unsigned)entry.flags.stuff_err,(unsigned)entry.flags.ack_err);
     }
 }
+
+#ifdef STUDIO_TIMED_TRANSPORT
+/* Software callback timestamps, not hardware wire timestamps. Only the
+ * existing owner may call these. A timeout latches TX ownership; no retry,
+ * descriptor reuse or further demand is permitted. */
+CanBackendResult can_twai_receive_timed(CanFrame *frame, int64_t *rx_us)
+{
+    if (!frame || !rx_us || rx_drops) return CAN_BACKEND_ERROR;
+    TimedRx r;
+    if(xQueueReceive(rx_queue,&r,0)!=pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
+    *frame=r.frame; *rx_us=r.us;
+    return CAN_BACKEND_OK;
+}
+
+CanBackendResult can_twai_send_deadline(const CanFrame *frame, int64_t deadline, int64_t *done_us)
+{
+    int64_t start=esp_timer_get_time();
+    if (!frame || !done_us || frame->id>CAN_STANDARD_ID_MAX ||
+        frame->dlc>CAN_CLASSIC_MAX_DATA_BYTES || tx_blocked ||
+        deadline<=start || deadline-start>2000 || !can_twai_readonly_epoch_clean())
+        return CAN_BACKEND_ERROR;
+    if (uxQueueMessagesWaiting(tx_queue) ||
+        twai_node_transmit_wait_all_done(node,0)!=ESP_OK) {
+        ++fence_fail; tx_failure="RT_TX_PRE_FENCE"; tx_blocked=true;
+        return CAN_BACKEND_ERROR;
+    }
+    ++fence_before;
+    if (esp_timer_get_time()>=deadline) return CAN_BACKEND_ERROR;
+    ++tx_attempts;
+    last_tx=*frame; last_done=(TxDone){0}; last_done_received=false;
+    last_wait_return_us=0;
+    memcpy(tx_data,frame->data,frame->dlc);
+    memset(&tx_frame,0,sizeof tx_frame);
+    tx_frame.header.id=frame->id; tx_frame.header.dlc=frame->dlc;
+    tx_frame.buffer=tx_data; tx_frame.buffer_len=frame->dlc;
+    last_submit_us=esp_timer_get_time();
+    if(last_submit_us>=deadline) {
+        tx_failure="RT_TX_LATE_BEFORE_SUBMIT"; tx_blocked=true;
+        return CAN_BACKEND_ERROR;
+    }
+    last_submit_rc=twai_node_transmit(node,&tx_frame,0);
+    last_submit_return_us=esp_timer_get_time();
+    if(last_submit_rc!=ESP_OK) {
+        tx_failure="RT_TX_SUBMIT"; tx_blocked=true; return CAN_BACKEND_ERROR;
+    }
+    /* Nonblocking queue polling is limited to the current 2 ms slot.
+     * Interrupts remain enabled. The high-resolution scheduler sleeps
+     * between slots; no FreeRTOS tick-sized TX wait is used here. */
+    do {
+        if(xQueueReceive(tx_queue,&last_done,0)==pdTRUE) {
+            last_done_received=true; last_wait_return_us=esp_timer_get_time();
+            if(!last_done.success || !last_done.frame_matches ||
+                twai_node_transmit_wait_all_done(node,0)!=ESP_OK ||
+                last_done.time_us>=deadline || last_wait_return_us>=deadline) {
+                ++fence_fail; tx_failure="RT_TX_COMPLETION"; tx_blocked=true;
+                return CAN_BACKEND_ERROR;
+            }
+            ++fence_after; ++tx_successes;
+            *done_us=last_done.time_us;
+            if(!can_twai_readonly_epoch_clean() || esp_timer_get_time()>=deadline) {
+                tx_failure="RT_TX_TRANSPORT"; tx_blocked=true; return CAN_BACKEND_ERROR;
+            }
+            return CAN_BACKEND_OK;
+        }
+    } while(esp_timer_get_time()<deadline);
+    last_wait_return_us=esp_timer_get_time();
+    tx_failure="RT_TX_TIMEOUT"; tx_blocked=true;
+    return CAN_BACKEND_ERROR;
+}
+#endif

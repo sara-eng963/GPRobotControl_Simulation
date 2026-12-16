@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "can_backend.h"
 #include "motor_initialization.h"
+#include "motion_profile.h"
 
 /* Single-owner diagnostic platform. CAN operations must be bounded,
  * health must report actual transport faults, time is monotonic in us,
@@ -15,6 +16,9 @@ typedef struct {
     const char *(*recover_transport)(void);
     int64_t (*now_us)(void);
     void (*wait)(void);
+    bool (*wait_until)(int64_t);
+    CanBackendResult (*send_deadline)(const CanFrame *, int64_t, int64_t *);
+    CanBackendResult (*receive_timed)(CanFrame *, int64_t *);
 } MotorServicePlatform;
 
 typedef struct {
@@ -56,3 +60,6 @@ const char *motor_service_mode_end(void);
 void motor_service_mode_status(MotorModeStatus *result);
 /* Thread-safe notification only: UART ingress never touches CAN. */
 void motor_service_signal_stop(void);
+
+/* Disabled-state real-time timing test; no PDO, SYNC or enable. */
+const char *motor_service_motion_preflight(const MotionProfile *profile);
