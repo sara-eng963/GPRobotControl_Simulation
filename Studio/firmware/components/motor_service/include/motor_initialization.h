@@ -13,6 +13,8 @@ typedef struct {
 /* Common temporary operating configuration, independent of mode. */
 typedef struct {
     uint32_t producer, consumer_timeout, current_limit, profile_velocity, profile_acceleration;
+    /* Explicit operator attestation after independent pending-demand qualification. */
+    uint32_t pending_clearance_confirmed;
 } MotorInitSettings;
 
 /* All operations use the same single-owner correlated SDO transport. */

@@ -82,6 +82,11 @@ void studio_dispatch(const char *line)
             &settings.current_limit, &settings.profile_velocity, &settings.profile_acceleration};
         for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i)
             if (*p++ != ',' || !decimal(&p, fields[i])) return;
+        if(*p==',') {
+            ++p;
+            if(!decimal(&p,&settings.pending_clearance_confirmed) ||
+                settings.pending_clearance_confirmed>1) return;
+        }
     }
     if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end)) return;
     if (prepare || start || stop || status || end) {

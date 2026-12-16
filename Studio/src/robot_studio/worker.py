@@ -58,7 +58,8 @@ class Worker(QObject):
                     self._next_status = 0.0
                 if action == "mode_status":
                     self.mode_status.emit(completion.value)
-                    self._mode_session = completion.value.state not in (0, 6)
+                    self._mode_session = (completion.value.state not in (0, 6) or
+                                          completion.value.reason=="RECOVERABLE_TIMING_FAULT")
                 elif action == "disconnect":
                     self._connection.close()
                     self._mode_session = False

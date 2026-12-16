@@ -3,6 +3,7 @@
  * Address/save, isolated initialization and explicit bench mode tests.
  */
 #include "motor_service.h"
+#include "motor_lifecycle.h"
 #include "canopen_sdo.h"
 #include "canopen_nmt.h"
 #include "canopen_heartbeat.h"
@@ -210,6 +211,7 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
     bool init_write = write && initialization_write &&
         ((sub == 0 && width == 2 &&
             ((index == 0x6040 && *value == 0) ||
+             (index == 0x261c && *value == 0 && o->nmt == 127 && !test.armed) ||
              (index == 0x261d && (*value == 3503 || *value == 7003)) ||
              (index == 0x1017 && o->nmt == 127 && (*value == 100 || *value == 1000)))) ||
          (width == 4 &&
@@ -645,6 +647,8 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
         .velocity=result->velocity,.statusword=result->sw,.reason="NONE"};
     test.armed = false;
     test.finalizing = false;
+    test.m7=(MotionStream){0};
+    test.m7_disable_attempted=false;
     test.end_after_stop = false;
     test.heartbeat = true;
     test.heartbeat_due = now();
@@ -679,7 +683,7 @@ static int64_t distance(int32_t a, int32_t b)
     int64_t d = (int64_t)a - b;
     return d < 0 ? -d : d;
 }
-static bool speed_idle(void) { return distance(signed16(test.status.velocity),0) <= 1; }
+static bool speed_idle(void) { return motor_lifecycle_idle_velocity(test.status.velocity); }
 static bool enabled(void) { return (test.status.statusword & 0x3fU) == 0x37U; }
 static const char *mode_read(uint16_t idx, uint8_t sub, uint8_t width, uint32_t *value)
 {
@@ -715,8 +719,8 @@ static const char *mode_disabled(void)
     const char *e;
     if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
         (e=mode_sample())) return e;
-    return speed_idle() && (test.status.statusword==0x0414 ||
-        test.status.statusword==0x0434) ? NULL : "MODE_NOT_DISABLED";
+    return speed_idle() && motor_lifecycle_disabled_status(test.status.statusword) ?
+        NULL : "MODE_NOT_DISABLED";
 }
 static void mode_fault(const char *reason)
 {
@@ -772,6 +776,7 @@ static const char *mode7_preflight(void);
 
 const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling)
 {
+    if(test.status.state==MODE_FAULT) return "INITIALIZE_FIRST";
     if (mode==7) return mode7_prepare();
     // Mode 3 settings are supplied at Prepare and immutable during the test.
     if (mode==3 && (!settling || settling->timeout_ms<1200 || settling->timeout_ms>2400 ||
@@ -962,7 +967,7 @@ static const char *mode3_finish_tick(void)
     const char *e;
     if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
         (e=mode_sample())) return e;
-    if (test.status.statusword!=0x0414 && test.status.statusword!=0x0434)
+    if (!motor_lifecycle_disabled_status(test.status.statusword))
         return "MODE_NOT_DISABLED";
     // Retain the existing Mode 3 zero-demand travel and speed bounds.
     if (distance(signed32(test.status.position),test.reference)>131072 ||
@@ -1167,7 +1172,7 @@ static const char *mode7_stationary(int32_t anchor,bool active)
         if(e) return e;
         if((e=mode_read(0x6078,0,2,&current))) return e;
         bool status=active?(test.status.statusword==0x0037 || test.status.statusword==0x0437):
-            (test.status.statusword==0x0414 || test.status.statusword==0x0434);
+            motor_lifecycle_disabled_status(test.status.statusword);
         if(!status || distance(signed32(test.status.position),anchor)>32 ||
             current>test.settings.current_limit) return "MODE7_STATIONARY_STATE";
         if(speed_idle()) { if(++good==3 && now()<deadline) return NULL; }
@@ -1306,14 +1311,7 @@ static void mode7_report(const char *reason)
         (long long)test.m7.max_cycle_us,(long long)test.m7.max_dispatch_us);
     fflush(stdout);
 }
-static void mode7_abort(const char *e)
-{
-    // Never send SYNC to flush an interrupted target. mode_fault may attempt
-    // one logical disable on a healthy route, then latches the fault.
-    mode_fault(e);
-    mode7_report(e);
-}
-static const char *mode7_finish(bool stopped)
+static const char *mode7_quiesce(bool stopped)
 {
     const char *e;
     if(test.m7.pending) return "MODE7_PENDING_TARGET";
@@ -1333,6 +1331,13 @@ static const char *mode7_finish(bool stopped)
     }
     if((e=mode7_restore())) return e;
     if(distance(signed32(test.status.position),anchor)>32) return "MODE7_EXIT_POSITION";
+    return NULL;
+}
+
+static const char *mode7_finish(bool stopped)
+{
+    const char *e=mode7_quiesce(stopped);
+    if(e) return e;
     // A Stop received during final readback changes the terminal outcome.
     stopped=stopped || atomic_load(&stop_requested);
     atomic_store(&stop_requested,false);
@@ -1340,6 +1345,40 @@ static const char *mode7_finish(bool stopped)
     mode_finish_verified(stopped);
     mode7_report(stopped?"STOPPED":"COMPLETE");
     return NULL;
+}
+
+static void mode7_abort(const char *reason)
+{
+    bool clean= !lock_reason && platform.transport_clean() &&
+        fresh(&test.obs) && test.obs.nmt==5;
+    if(test.stage==2 && test.m7_configured && !test.m7_disable_attempted &&
+        motor_lifecycle_clean_timing_fault(reason,test.status.mode,clean,
+            test.m7.pending,test.m7.cycles,test.m7.rpdo_count,test.m7.sync_count)) {
+        const char *e=mode7_quiesce(true);
+        if(!e) {
+            // Retain the failed test and the healthy communication session.
+            // Only a subsequent explicit Initialize may leave this fault.
+            test.status.state=MODE_FAULT;
+            test.status.reason="RECOVERABLE_TIMING_FAULT";
+            test.finalizing=false;
+            atomic_store(&stop_requested,false);
+            if(test.end_after_stop || now()>test.lease) {
+                test.heartbeat=false;
+                test.status.reason="RECOVERABLE_TIMING_OFFLINE";
+            }
+            mode7_report(reason);
+            printf("MOTOR_LIFECYCLE,FAULT_QUIESCED,disable=verified,sync=0,configuration=restored,rearm=0\n");
+            fflush(stdout);
+            return;
+        }
+        printf("MOTOR_LIFECYCLE,FAULT_CLEANUP_FAILED,%s\n",e);
+        fflush(stdout);
+        mode_fault(e);
+    } else {
+        // Pending, uncertain, electrical or protocol faults remain locked.
+        mode_fault(reason);
+    }
+    mode7_report(reason);
 }
 bool motor_service_realtime(void)
 {

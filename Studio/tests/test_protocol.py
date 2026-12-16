@@ -92,6 +92,9 @@ def test_initialization_response():
     line = ("STUDIO,3,42,INITIALIZED,1,5,1,0,1044,0,0,0,0,0,1844572,"
             "0,8,1000,8325072,3503,11259,100,1000,1")
     assert initialize_command(42, 1, settings) == "MOTOR_INIT,42,1,1000,2000,3503,100,1000"
+    assert initialize_command(42, 3, settings, True) == "MOTOR_INIT,42,3,1000,2000,3503,100,1000,1"
+    with pytest.raises(ProtocolError):
+        initialize_command(42, 3, settings, 1)
     r = parse_initialized(line, 42, 1, settings)
     assert (r.node, r.cw, r.producer, r.disable_writes) == (1, 0, 1000, 1)
     with pytest.raises(ProtocolError):

@@ -172,9 +172,12 @@ class MotorSettings:
         return values
 
 
-def initialize_command(request_id, node, settings):
-    return ",".join((f"{_command('MOTOR_INIT', request_id)},{_node(node)}",
-                     *(str(v) for v in settings.values())))
+def initialize_command(request_id, node, settings, pending_clearance_confirmed=False):
+    if type(pending_clearance_confirmed) is not bool:
+        raise ProtocolError("Invalid pending-demand confirmation")
+    command = ",".join((f"{_command('MOTOR_INIT', request_id)},{_node(node)}",
+                        *(str(v) for v in settings.values())))
+    return command + ",1" if pending_clearance_confirmed else command
 
 
 def parse_initialized(line, request_id, expected, settings):
@@ -187,7 +190,7 @@ def parse_initialized(line, request_id, expected, settings):
     r = Initialization(*(_uint(v, limit) for v, limit in zip(parts[4:], limits)))
     if (not r.node or r.node != expected or r.nmt not in (5, 127) or
             r.mode not in (1, 3, 7) or r.cw or r.pwm or r.alarm or
-            r.sw not in (0x0414, 0x0434) or r.sync > 1 or r.velocity_target or
+            r.sw not in (0x0414, 0x0434) or r.sync != 0 or r.velocity_target or
             r.velocity not in (0, 1, 65535) or r.current > 100 or
             r.producer not in (100, 1000) or
             r.consumer not in (0, 0x007F03E8, 0x007F07D0) or

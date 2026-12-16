@@ -151,11 +151,12 @@ class MainWindow(QMainWindow):
             return
         if self._confirm("Initialize motor",
             "Confirm a single secured, unloaded motor with known cold, healthy disabled, "
-            "or verified clean SDO-only shutdown followed by heartbeat loss. Confirm "
-            "independently qualified pending-demand clearance, rated supply, sole "
-            "controller and continuous independent physical torque isolation. "
-            "Apply the selected temporary common configuration and verify disable?"):
-            self._start("initialize_motor", (self._mode_node, self.mode_view.settings()))
+            "or verified clean shutdown followed by heartbeat loss. For retained Mode 7, "
+            "independent qualification of pending-demand clearance is required; matching "
+            "PDO counts or register readbacks alone do not establish it. Confirm rated supply, "
+            "sole controller and continuous independent physical torque isolation. "
+            "Confirm pending-demand clearance and apply the temporary common configuration?"):
+            self._start("initialize_motor", (self._mode_node, self.mode_view.settings(), True))
 
     def _settings_changed(self):
         self.status.setText("Settings changed; initialize again to apply.")
@@ -164,7 +165,8 @@ class MainWindow(QMainWindow):
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
         if result.state == 6:
-            self.status.setText("Mode fault: " + result.reason)
+            self.status.setText("Mode fault: " + result.reason +
+                ("; initialize again" if result.reason.startswith("RECOVERABLE_TIMING_") else ""))
         elif result.state == 2:
             self.status.setText("Mode prepared; drive disabled")
         elif result.state in (3,4,5,7):

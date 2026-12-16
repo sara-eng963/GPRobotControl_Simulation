@@ -209,7 +209,8 @@ class ModeTestingView(QWidget):
     def show_mode_state(self, r):
         self._state = r.state
         self._prepared_mode = r.mode
-        self.heartbeat_label.setText("Active (100 ms nominal)" if r.state not in (0,6) else "Inactive")
+        self.heartbeat_label.setText("Active (100 ms nominal)" if
+            r.state not in (0,6) or r.reason=="RECOVERABLE_TIMING_FAULT" else "Inactive")
         names = ("Inactive","Initialized","Prepared","Running","Stopping","Complete","Fault","Stopped")
         pos = r.position if r.position < 2**31 else r.position - 2**32
         vel = r.velocity if r.velocity < 32768 else r.velocity - 65536

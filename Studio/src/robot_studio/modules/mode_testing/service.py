@@ -6,9 +6,9 @@ class ModeTestingService:
     def __init__(self, connection):
         self.connection = connection
 
-    def initialize(self, node, settings):
+    def initialize(self, node, settings, pending_clearance_confirmed=False):
         return self.connection.request(
-            lambda rid: initialize_command(rid, node, settings),
+            lambda rid: initialize_command(rid, node, settings, pending_clearance_confirmed),
             lambda line, rid: parse_initialized(line, rid, node, settings), 85)
 
     def operation(self, name, mode=None, settling=None):
