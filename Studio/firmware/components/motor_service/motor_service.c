@@ -6,10 +6,12 @@
 #include "canopen_sdo.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 static MotorServicePlatform platform;
 static bool initialized;
-static bool locked = true;
+static const char *lock_reason;
+static char locked_response[64];
 
 typedef struct {
     uint8_t node, nmt;
@@ -21,7 +23,10 @@ static int64_t now(void) { return platform.now_us(); }
 
 static const char *lock(const char *reason)
 {
-    locked = true;
+    if (!lock_reason) {
+        lock_reason = reason;
+        snprintf(locked_response, sizeof locked_response, "LOCKED_%s", reason);
+    }
     return reason;
 }
 
@@ -53,11 +58,10 @@ bool motor_service_init(const MotorServicePlatform *dependencies)
     // One initialization per boot; reinitialization cannot clear a fault lock.
     if (initialized || !dependencies ||
         !can_backend_valid(&dependencies->can) ||
-        !dependencies->transport_clean || !dependencies->now_us ||
+        !dependencies->prepare_detection || !dependencies->transport_clean || !dependencies->now_us ||
         !dependencies->wait) return false;
     platform = *dependencies;
     initialized = true;
-    locked = false;
     return true;
 }
 
@@ -69,24 +73,25 @@ void motor_service_idle(void)
         CanFrame f = {0};
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK) break;
-        if (rc != CAN_BACKEND_OK) { locked = true; break; }
-        if (f.id >= 0x580U && f.id <= 0x67FU) locked = true;
+        if (rc != CAN_BACKEND_OK) { lock("RX_BACKEND"); break; }
+        if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
     }
-    if (!platform.transport_clean()) locked = true;
 }
 
-static const char *drain(Observation *o)
+static const char *drain(Observation *o, bool exchange_started)
 {
     for (unsigned i = 0; i < 64; ++i) {
         CanFrame f = {0};
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK)
-            return platform.transport_clean() ? NULL : lock("TRANSPORT");
+            return platform.transport_clean() ? NULL :
+                (exchange_started ? lock("TRANSPORT") : "TRANSPORT");
         if (rc != CAN_BACKEND_OK) return lock("RX_BACKEND");
+        if (f.id >= 0x580U && f.id <= 0x67FU) return lock("UNSOLICITED_SDO");
         const char *e = observe(o, &f);
-        if (e) return lock(e);
+        if (e) return exchange_started ? lock(e) : e;
     }
-    return lock("RX_BACKLOG");
+    return exchange_started ? lock("RX_BACKLOG") : "RX_BACKLOG";
 }
 
 static bool fresh(const Observation *o)
@@ -97,7 +102,7 @@ static bool fresh(const Observation *o)
 static const char *read_object(Observation *o, uint16_t index,
                                uint8_t width, uint32_t *value)
 {
-    const char *e = drain(o);
+    const char *e = drain(o, true);
     if (e) return e;
     if (!fresh(o)) return lock("HEARTBEAT_STALE");
     CanFrame request = {0};
@@ -121,7 +126,7 @@ static const char *read_object(Observation *o, uint16_t index,
             if (reply.type != CANOPEN_SDO_RESPONSE_READ || reply.data_size != width)
                 return lock("SDO_WIDTH_OR_TYPE");
             *value = reply.value;
-            e = drain(o);
+            e = drain(o, true);
             if (e) return e;
             return fresh(o) ? NULL : lock("HEARTBEAT_STALE");
         }
@@ -134,12 +139,17 @@ static const char *read_object(Observation *o, uint16_t index,
 
 const char *motor_service_detect(MotorDetection *result)
 {
-    if (!initialized || locked || !platform.transport_clean()) return "SESSION_LOCKED";
+    if (!initialized) return "NOT_INITIALIZED";
     if (!result) return "INTERNAL";
+    // Drain stale input before a new passive observation, with no CAN TX.
+    motor_service_idle();
+    if (lock_reason) return locked_response;
+    const char *qualification = platform.prepare_detection();
+    if (qualification) return qualification;
     Observation o = {0};
     const int64_t deadline = now() + 3500000;
     while (now() < deadline) {
-        const char *e = drain(&o);
+        const char *e = drain(&o, false);
         if (e) return e;
         platform.wait();
     }

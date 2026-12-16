@@ -12,7 +12,8 @@ static void wait_one_tick(void)
 MotorServicePlatform esp32_platform_init(void)
 {
     MotorServicePlatform platform = {
-        .transport_clean = can_twai_diag_clean,
+        .prepare_detection = can_twai_readonly_epoch_begin,
+        .transport_clean = can_twai_readonly_epoch_clean,
         .now_us = esp_timer_get_time,
         .wait = wait_one_tick,
     };

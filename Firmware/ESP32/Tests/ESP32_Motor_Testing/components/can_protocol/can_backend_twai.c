@@ -304,6 +304,61 @@ bool can_twai_diag_clean(void)
            ;
 }
 
+/* Studio read-only qualification. Historical idle bus-error counters may
+ * be baselined, never reset. Any uncertain TX or lost RX remains a hard fault.
+ * Caller must have no outstanding or uncertain SDO exchange. */
+static bool readonly_epoch_valid;
+static uint32_t readonly_bus_errors, readonly_error_events, readonly_trace_drops;
+
+static const char *readonly_transport_status(twai_node_status_t *status,
+                                              twai_node_record_t *record)
+{
+    if (!node || twai_node_get_info(node, status, record) != ESP_OK)
+        return "CAN_INFO";
+    if (tx_blocked || tx_attempts != tx_successes ||
+        strcmp(tx_failure, "NONE") || tx_callback_drops ||
+        uxQueueMessagesWaiting(tx_queue) != 0 ||
+        twai_node_transmit_wait_all_done(node, 0) != ESP_OK)
+        return "CAN_TX_UNCERTAIN";
+#if TWAI_DIAG_TX_FENCE
+    if (fence_fail) return "CAN_TX_FENCE";
+#endif
+    if (rx_drops) return "CAN_RX_DROPS";
+    if ((int)status->state != 0) return "CAN_STATE";
+    if (status->tx_error_count || status->rx_error_count)
+        return "CAN_ERROR_COUNTERS";
+    return NULL;
+}
+
+const char *can_twai_readonly_epoch_begin(void)
+{
+    readonly_epoch_valid = false;
+    const uint32_t events_before = error_events;
+    const uint32_t drops_before = error_trace_drops;
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+    const char *reason = readonly_transport_status(&status, &record);
+    if (reason) return reason;
+    if (events_before != error_events || drops_before != error_trace_drops)
+        return "CAN_ERRORS_DURING_QUALIFICATION";
+    readonly_bus_errors = record.bus_err_num;
+    readonly_error_events = events_before;
+    readonly_trace_drops = drops_before;
+    readonly_epoch_valid = true;
+    return NULL;
+}
+
+bool can_twai_readonly_epoch_clean(void)
+{
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+    return readonly_epoch_valid &&
+           !readonly_transport_status(&status, &record) &&
+           record.bus_err_num == readonly_bus_errors &&
+           error_events == readonly_error_events &&
+           error_trace_drops == readonly_trace_drops;
+}
+
 void can_twai_print_status(void)
 {
     twai_node_status_t status = {0};

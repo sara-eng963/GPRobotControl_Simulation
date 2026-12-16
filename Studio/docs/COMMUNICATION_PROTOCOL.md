@@ -84,10 +84,14 @@ Host validates the response version, request ID, field count, ranges and node ma
 | SDO_CORRELATION / SDO_WIDTH_OR_TYPE | Response does not match requested object or format |
 | SDO_BUILD / SDO_TX / SDO_RX | Request construction or transport failed |
 | TRANSPORT / RX_BACKEND / RX_BACKLOG / UNEXPECTED_FRAME | CAN transport or receive-policy failure |
-| SESSION_LOCKED | Detection locked or CAN diagnostics not clean |
+| CAN_INFO / CAN_STATE / CAN_ERROR_COUNTERS | Controller status unavailable or not error-active with zero TEC/REC |
+| CAN_TX_UNCERTAIN / CAN_TX_FENCE / CAN_RX_DROPS | Unsafe transport history; no new SDO request |
+| CAN_ERRORS_DURING_QUALIFICATION | Bus errors changed during qualification |
+| UNSOLICITED_SDO / LOCKED_<reason> | Unsolicited SDO or prior latched failure; original reason retained |
+| NOT_INITIALIZED | Motor service unavailable |
 | INTERNAL | Invalid internal result destination |
 
-No automatic SDO retry or recovery. Most CAN/SDO faults latch the firmware lock; reconnecting the desktop does not clear it. Missing or stale heartbeat before the first read does not itself latch the lock.
+No automatic SDO retry or motor recovery. Each explicit DETECT starts a new passive discovery after checking transport health. Idle historical bus-error counters are baselined only when the controller is error-active with zero TEC/REC, no RX loss, no uncertain TX and no pending TX; new errors during discovery reject the attempt. Passive observation failures are retryable; unsolicited SDO, RX loss and failures during an SDO exchange retain a lock and original reason. Reconnecting the desktop does not clear those faults.
 
 ## 2. MCU ↔ motor: CANopen
 
@@ -104,7 +108,7 @@ AVATAR M series Robot Joint Module CANOPEN Manual v1.6, supplied file `AVATAR M 
 | SDO upload response | 0x580 + node | VIII §8.1, p. 20; §7, p. 18 |
 | Unsolicited TPDO observation | 0x180 / 0x280 / 0x380 / 0x480 + node | VIII §8.1, pp. 19–20; §8.3, pp. 22–24 |
 
-The current firmware observes CAN traffic for 3.5 seconds and requires at least three consistent heartbeats from one node. It checks a maximum observed heartbeat age of 1.5 seconds. It then sends four sequential SDO uploads (no retries), validates replies and requires the read-back node ID to match the observed address.
+After manual motor replacement with independent torque isolation and a safely disconnected bus, the next DETECT can qualify a different node without an MCU restart, if transport checks pass. The current firmware observes CAN traffic for 3.5 seconds and requires at least three consistent heartbeats from one node. It checks a maximum observed heartbeat age of 1.5 seconds. It then sends four sequential SDO uploads (no retries), validates replies and requires the read-back node ID to match the observed address.
 
 The manual describes a default heartbeat period of 1000 ms (0x1017:00, §11.1, p. 29). The 3.5 s observation window, 1.5 s freshness limit and restriction to nodes 1–126 are Studio implementation choices, not vendor specifications. CANopen permits node IDs 1–127 (§8.1, p. 19); Studio reserves 127 for the controller convention used in regression.
 

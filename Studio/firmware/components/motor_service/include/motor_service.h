@@ -7,6 +7,8 @@
  * and wait() must permit time and receive processing to advance. */
 typedef struct {
     CanBackend can;
+    /* Begin a read-only detection epoch; NULL on qualified transport. */
+    const char *(*prepare_detection)(void);
     bool (*transport_clean)(void);
     int64_t (*now_us)(void);
     void (*wait)(void);
