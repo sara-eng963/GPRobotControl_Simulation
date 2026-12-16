@@ -117,7 +117,7 @@ def test_mode_protocol():
     with pytest.raises(ProtocolError):
         parse_mode_state("STUDIO,3,43,MODE_STATE,3,1,2,10,1975275,0,55,NONE", 42)
     with pytest.raises(ProtocolError):
-        mode_command(42, "PREPARE", 7)
+        mode_command(42, "PREPARE", 2)
 
 
 def test_mode3_settling_settings():
@@ -132,6 +132,8 @@ def test_mode3_settling_settings():
         mode_command(42, "PREPARE", 3)
 
 
-def test_motion_preflight_command():
-    from robot_studio.communication.protocol import motion_preflight_command
-    assert motion_preflight_command(42) == "MOTION_PREFLIGHT,42"
+def test_mode7_prepare_command():
+    from robot_studio.communication.protocol import mode_command, parse_mode_state
+    assert mode_command(42, "PREPARE", 7) == "MODE_PREPARE,42,7"
+    r = parse_mode_state("STUDIO,3,42,MODE_STATE,1,0,0,0,2044699,0,1076,MOTION_PREFLIGHT_PASS", 42)
+    assert (r.state, r.mode, r.reason) == (1, 0, "MOTION_PREFLIGHT_PASS")

@@ -164,7 +164,7 @@ class MainWindow(QMainWindow):
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
         if result.reason == "MOTION_PREFLIGHT_PASS":
-            self.status.setText("Mode 7 timing test passed; motor remains disabled")
+            self.status.setText("Mode 7 preparation: timing passed; live execution pending")
         elif result.state == 6:
             self.status.setText("Mode fault: " + result.reason)
         elif result.state == 2:
@@ -189,7 +189,7 @@ class MainWindow(QMainWindow):
                              "initialize_motor": "Initializing motor...", "mode_prepare": "Preparing mode...",
                              "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
         if action == "mode_prepare" and args and args[0] == 7:
-            self.status.setText("Measuring MCU trajectory timing; motor disabled...")
+            self.status.setText("Preparing Mode 7...")
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 

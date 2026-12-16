@@ -747,15 +747,18 @@ static const char *mode_operational(void)
     return lock("MODE_NMT_TIMEOUT");
 }
 
+static const char *mode7_preflight(void);
+
 const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling)
 {
+    if (mode==7) return mode7_preflight();
     // Mode 3 settings are supplied at Prepare and immutable during the test.
     if (mode==3 && (!settling || settling->timeout_ms<1200 || settling->timeout_ms>2400 ||
         settling->samples<3 || settling->samples>8 ||
         settling->interval_ms<20 || settling->interval_ms>100))
         return "SETTLING_SETTINGS_RANGE";
     if (!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
-    if (mode!=1 && mode!=3) return "MODE7_TIMING_NOT_QUALIFIED";
+    if (mode!=1 && mode!=3) return "MODE_UNSUPPORTED";
     if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
     if (mode==1 && !test.settings.profile_velocity) return "POSITION_SPEED_ZERO";
     test.status.state=MODE_READY;
@@ -1058,7 +1061,7 @@ static const char *preflight_service(void *context)
     return fresh(&test.obs) && (test.obs.nmt==5 || test.obs.nmt==127) ? NULL : "MODE_HEARTBEAT";
 }
 
-const char *motor_service_motion_preflight(void)
+static const char *mode7_preflight(void)
 {
     const MotionProfile *profile=&MOTION_REGRESSION_MODE7;
     if(!motion_profile_valid(profile)) return "MOTION_PROFILE_RANGE";

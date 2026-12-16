@@ -61,5 +61,3 @@ void motor_service_mode_status(MotorModeStatus *result);
 /* Thread-safe notification only: UART ingress never touches CAN. */
 void motor_service_signal_stop(void);
 
-/* Disabled-state real-time timing test; no PDO, SYNC or enable. */
-const char *motor_service_motion_preflight(void);

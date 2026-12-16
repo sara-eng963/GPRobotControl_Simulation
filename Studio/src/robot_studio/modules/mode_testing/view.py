@@ -179,8 +179,7 @@ class ModeTestingView(QWidget):
         self.profile.setText(PROFILES[self.mode.currentData()])
         self.settling_group.setVisible(self.mode.currentData()==3)
         m7=self.mode.currentData()==7
-        self.prepare_button.setText("Timing Test" if m7 else "Prepare")
-        self.profile_note.setText("MCU timing test only. Motor remains disabled; live PDO execution not integrated." if m7 else "Prepare, then start the regression profile.")
+        self.profile_note.setText("Prepare includes the internal timing check. Live Mode 7 execution pending." if m7 else "Prepare, then start the regression profile.")
         self._buttons()
 
     def set_context(self, node, enabled):

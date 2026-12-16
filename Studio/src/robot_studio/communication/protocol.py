@@ -232,7 +232,7 @@ def mode_command(request_id, operation, mode=None, settling=None):
         raise ProtocolError("Invalid mode operation")
     command = _command("MODE_" + operation, request_id)
     if operation == "PREPARE":
-        if mode not in (1, 3):
+        if mode not in (1, 3, 7):
             raise ProtocolError("Mode executor unavailable")
         if mode == 3:
             if settling is None:
@@ -255,6 +255,3 @@ def parse_mode_state(line, request_id):
         raise ProtocolError("Inconsistent mode status")
     return r
 
-
-def motion_preflight_command(request_id):
-    return _command("MOTION_PREFLIGHT", request_id)
