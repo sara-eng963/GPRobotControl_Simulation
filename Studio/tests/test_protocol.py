@@ -132,12 +132,6 @@ def test_mode3_settling_settings():
         mode_command(42, "PREPARE", 3)
 
 
-def test_motion_preflight_profile():
-    from robot_studio.communication.protocol import MotionProfile, motion_preflight_command
-    p=MotionProfile()
-    assert p.duration_ms == 9000
-    assert motion_preflight_command(42,p) == "MOTION_PREFLIGHT,42,16384,2000,500,1"
-    with pytest.raises(ProtocolError):
-        motion_preflight_command(42,MotionProfile(16385))
-    with pytest.raises(ProtocolError):
-        motion_preflight_command(42,MotionProfile(16384,2001))
+def test_motion_preflight_command():
+    from robot_studio.communication.protocol import motion_preflight_command
+    assert motion_preflight_command(42) == "MOTION_PREFLIGHT,42"

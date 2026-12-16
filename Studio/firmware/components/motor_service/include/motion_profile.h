@@ -7,6 +7,9 @@ typedef struct {
     uint32_t amplitude, leg_ms, hold_ms, rounds;
 } MotionProfile;
 
+/* Fixed Studio regression profile; no host configuration. */
+extern const MotionProfile MOTION_REGRESSION_MODE7;
+
 bool motion_profile_valid(const MotionProfile *p);
 uint32_t motion_profile_block_cycles(const MotionProfile *p);
 uint32_t motion_profile_total_cycles(const MotionProfile *p);

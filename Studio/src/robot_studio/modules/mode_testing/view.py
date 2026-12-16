@@ -1,6 +1,6 @@
 """Mode Testing page: isolated initialization and regression profile preview."""
 from PySide6.QtCore import Signal
-from ...communication.protocol import MotorSettings, SettlingSettings, MotionProfile
+from ...communication.protocol import MotorSettings, SettlingSettings
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
     QPushButton, QComboBox, QScrollArea, QSpinBox,
@@ -15,7 +15,7 @@ PROFILES = {
     3: "Velocity: 30/50 raw demands; "
        "3 bidirectional rounds plus live speed changes (9 moves, 7 zero stops).",
     7: "Interpolation: 16384-count amplitude; 2 ms period; 2 s legs; "
-       "0.5 s holds; 4500 cycles / 9 s per block. Rounds are joint-specific.",
+       "0.5 s holds; one round (4500 cycles / 9 s).",
 }
 
 
@@ -128,24 +128,6 @@ class ModeTestingView(QWidget):
             settling_form.addRow(label, box)
         settling_form.addRow(QLabel("Stationary velocity: ±1 raw (unchanged)"))
         modes.addRow(self.settling_group)
-        self.motion_group = QGroupBox("Mode 7 trajectory")
-        motion_form = QFormLayout(self.motion_group)
-        self.motion_inputs = {}
-        for key,label,low,high,initial,step in (
-            ("amplitude","Amplitude (counts)",1,16384,16384,1),
-            ("leg_ms","Leg duration (ms)",2000,4000,2000,2),
-            ("hold_ms","Hold duration (ms)",500,1000,500,2),
-            ("rounds","Rounds",1,3,1,1),
-        ):
-            box=QSpinBox()
-            box.setRange(low,high)
-            box.setSingleStep(step)
-            box.setValue(initial)
-            box.valueChanged.connect(self._profile_changed)
-            self.motion_inputs[key]=box
-            motion_form.addRow(label,box)
-        motion_form.addRow(QLabel("Interpolation period: 2 ms (500 Hz)"))
-        modes.addRow(self.motion_group)
         self.profile_note = QLabel("Select a mode, prepare it, then start the regression profile.")
         self.prepare_button = QPushButton("Prepare")
         self.start_button = QPushButton("Start")
@@ -182,12 +164,7 @@ class ModeTestingView(QWidget):
         mode = self.mode.currentData()
         if mode == 3:
             return (mode, self.settling_settings())
-        if mode == 7:
-            return (mode, self.motion_profile())
         return (mode,)
-
-    def motion_profile(self):
-        return MotionProfile(**{k:box.value() for k,box in self.motion_inputs.items()})
 
     def mark_prepared(self, result):
         if result.state == 2:
@@ -202,12 +179,7 @@ class ModeTestingView(QWidget):
         self.profile.setText(PROFILES[self.mode.currentData()])
         self.settling_group.setVisible(self.mode.currentData()==3)
         m7=self.mode.currentData()==7
-        self.motion_group.setVisible(m7)
         self.prepare_button.setText("Timing Test" if m7 else "Prepare")
-        if m7:
-            p=self.motion_profile()
-            self.profile.setText(f"Smoothstep: ±{p.amplitude} counts; {p.duration_ms/1000:g} s; "
-                                 f"{p.duration_ms//2} cycles")
         self.profile_note.setText("MCU timing test only. Motor remains disabled; live PDO execution not integrated." if m7 else "Prepare, then start the regression profile.")
         self._buttons()
 
@@ -224,14 +196,9 @@ class ModeTestingView(QWidget):
         self.mode.setEnabled(self._available and not running)
         for box in self.inputs.values():
             box.setEnabled(self._available and not running)
-        profile=self.motion_profile()
-        timing_input_valid = (self.mode.currentData()!=7 or
-                              (profile.leg_ms%2==0 and profile.hold_ms%2==0))
         self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
-                                       and self.mode.currentData() in (1,3,7)
-                                       and timing_input_valid)
+                                       and self.mode.currentData() in (1,3,7))
         self.settling_group.setEnabled(ready)
-        self.motion_group.setEnabled(ready)
         settling_matches = (self.mode.currentData()!=3 or
                             self._prepared_settling==self.settling_settings())
         self.start_button.setEnabled(ready and not self._dirty and self._state==2

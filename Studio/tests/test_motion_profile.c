@@ -5,7 +5,7 @@
 
 int main(void)
 {
-    MotionProfile p={16384,2000,500,1};
+    MotionProfile p=MOTION_REGRESSION_MODE7;
     assert(motion_profile_valid(&p));
     assert(motion_profile_block_cycles(&p)==4500);
     assert(motion_profile_total_cycles(&p)==4500);

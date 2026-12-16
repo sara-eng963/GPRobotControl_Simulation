@@ -1,6 +1,10 @@
 #include "motion_profile.h"
 #include <stddef.h>
 
+const MotionProfile MOTION_REGRESSION_MODE7 = {
+    .amplitude=16384, .leg_ms=2000, .hold_ms=500, .rounds=1
+};
+
 /* Candidate envelope derived from the existing DMODE7 trajectory:
  * never increase excursion or shorten legs/holds relative to that profile. */
 bool motion_profile_valid(const MotionProfile *p)

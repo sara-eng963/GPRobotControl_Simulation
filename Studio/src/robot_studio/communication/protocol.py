@@ -256,25 +256,5 @@ def parse_mode_state(line, request_id):
     return r
 
 
-@dataclass(frozen=True)
-class MotionProfile:
-    amplitude: int = 16384
-    leg_ms: int = 2000
-    hold_ms: int = 500
-    rounds: int = 1
-
-    def values(self):
-        values = (self.amplitude, self.leg_ms, self.hold_ms, self.rounds)
-        if any(type(v) is not int or not lo <= v <= hi for v,(lo,hi) in
-               zip(values, ((1,16384),(2000,4000),(500,1000),(1,3)))) or self.leg_ms%2 or self.hold_ms%2:
-            raise ProtocolError("Unsupported interpolation profile")
-        return values
-
-    @property
-    def duration_ms(self):
-        return self.rounds*(4*self.leg_ms+2*self.hold_ms)
-
-
-def motion_preflight_command(request_id, profile):
-    return ",".join((_command("MOTION_PREFLIGHT", request_id),
-                     *(str(v) for v in profile.values())))
+def motion_preflight_command(request_id):
+    return _command("MOTION_PREFLIGHT", request_id)

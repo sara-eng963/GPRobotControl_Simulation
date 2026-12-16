@@ -40,12 +40,6 @@ void studio_dispatch(const char *line)
     bool status = len == 11 && !memcmp(line,"MODE_STATUS",len);
     bool end = len == 8 && !memcmp(line,"MODE_END",len);
     bool preflight = len == 16 && !memcmp(line,"MOTION_PREFLIGHT",len);
-    MotionProfile profile = {0};
-    if (preflight) {
-        uint32_t *fields[]={&profile.amplitude,&profile.leg_ms,&profile.hold_ms,&profile.rounds};
-        for (size_t i=0; i<4; ++i)
-            if (*p++ != ',' || !decimal(&p,fields[i])) return;
-    }
     if (apply || save || init || prepare) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
@@ -69,7 +63,7 @@ void studio_dispatch(const char *line)
     }
     if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end || preflight)) return;
     if (prepare || start || stop || status || end || preflight) {
-        const char *e=preflight?motor_service_motion_preflight(&profile):prepare?motor_service_mode_prepare((uint8_t)a,a==3?&settling:NULL):
+        const char *e=preflight?motor_service_motion_preflight():prepare?motor_service_mode_prepare((uint8_t)a,a==3?&settling:NULL):
             start?motor_service_mode_start():stop?motor_service_mode_stop():
             end?motor_service_mode_end():NULL;
         if (e) printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e);

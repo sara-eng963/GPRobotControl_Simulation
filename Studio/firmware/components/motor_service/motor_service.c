@@ -1058,8 +1058,9 @@ static const char *preflight_service(void *context)
     return fresh(&test.obs) && (test.obs.nmt==5 || test.obs.nmt==127) ? NULL : "MODE_HEARTBEAT";
 }
 
-const char *motor_service_motion_preflight(const MotionProfile *profile)
+const char *motor_service_motion_preflight(void)
 {
+    const MotionProfile *profile=&MOTION_REGRESSION_MODE7;
     if(!motion_profile_valid(profile)) return "MOTION_PROFILE_RANGE";
     if(!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
     if(test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
