@@ -856,9 +856,29 @@ static const char *mode_heartbeat(void)
     if (lock_reason || !platform.transport_clean()) return lock("MODE_TRANSPORT");
     if (now() < test.heartbeat_due) return NULL;
     CanFrame frame = {0};
-    if (!canopen_heartbeat_build(127, CANOPEN_HEARTBEAT_OPERATIONAL, &frame) ||
-        can_backend_send(&platform.can, &frame) != CAN_BACKEND_OK)
-        return lock("CONTROLLER_HEARTBEAT_TX");
+    if (!canopen_heartbeat_build(127, CANOPEN_HEARTBEAT_OPERATIONAL, &frame))
+        return lock("CONTROLLER_HEARTBEAT_BUILD");
+    if(can_backend_send(&platform.can,&frame)!=CAN_BACKEND_OK) {
+        /* Native diagnostic only, already initialized, no outstanding SDO,
+         * no motion preparation or demand. Do not refresh observation age,
+         * change the consumer watchdog, or clear an existing motor lock. */
+        if(!platform.recover_idle_heartbeat || !platform.motion_transport_qualified ||
+           platform.motion_transport_qualified() || sdo_uncertain ||
+           test.status.state!=MODE_READY || test.armed || test.finalizing ||
+           test.m7_configured || test.m7.pending || configuration.phase ||
+           test.obs.preop_pending || test.obs.start_pending || test.obs.recovery_pending ||
+           !fresh(&test.obs) || (test.obs.nmt!=5 && test.obs.nmt!=127))
+            return lock("CONTROLLER_HEARTBEAT_TX");
+        const char *e=platform.recover_idle_heartbeat();
+        if(e) {
+            printf("CONTROLLER_HEARTBEAT_RECOVERY,BLOCKED,reason=%s\n",e);
+            return lock("CONTROLLER_HEARTBEAT_TX");
+        }
+        /* Schedule the next heartbeat immediately, not a replay of the old
+         * confirmed heartbeat. The original motor heartbeat age is retained. */
+        test.heartbeat_due=now();
+        return NULL;
+    }
     test.heartbeat_due = now() + 100000;
     return NULL;
 }

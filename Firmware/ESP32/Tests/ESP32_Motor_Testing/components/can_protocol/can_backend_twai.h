@@ -9,6 +9,8 @@ void can_twai_print_status(void);
 bool can_twai_diag_clean(void);
 /* Native diagnostic retry is never qualified for motion. */
 bool can_twai_motion_transport_qualified(void);
+/* Native diagnostic idle heartbeat only; requires no outstanding SDO. */
+const char *can_twai_recover_idle_heartbeat(void);
 /* Opt-in read-only epoch. Does not clear diagnostics or recover uncertain TX.
  * Caller must independently exclude outstanding/uncertain SDO exchanges. */
 const char *can_twai_readonly_epoch_begin(void);

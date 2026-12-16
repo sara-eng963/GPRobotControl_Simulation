@@ -61,6 +61,9 @@ class ActivityHistory:
             outcome = fields[1] if len(fields) > 1 else ""
             severity = "ERROR" if outcome in ("BLOCKED", "WRITE_BLOCKED") or (outcome == "END" and not any(field in ("result=INITIALIZED", "result=COMPLETE") for field in fields[2:])) else "INFO"
             diagnostic = (severity, "Initialization ACK recovery" if prefix == "INIT_ACK_RECOVERY" else "Isolated SDO recovery")
+        elif prefix in ("TWAI_HEARTBEAT_RECOVERY", "CONTROLLER_HEARTBEAT_RECOVERY"):
+            diagnostic = ("INFO" if len(fields)>1 and fields[1]=="COMPLETE" else "ERROR",
+                          "Controller heartbeat recovery")
         elif prefix == "INIT_ENTRY":
             diagnostic = ("WARN", "Initialization entry rejected")
         elif prefix == "MODE_FAULT_DISABLE":

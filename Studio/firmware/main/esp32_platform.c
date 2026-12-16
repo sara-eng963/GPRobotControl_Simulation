@@ -49,6 +49,7 @@ MotorServicePlatform esp32_platform_init(void)
         .receive_timed = can_twai_receive_timed,
         .recover_isolated_sdo = can_twai_recover_isolated_sdo,
         .motion_transport_qualified = can_twai_motion_transport_qualified,
+        .recover_idle_heartbeat = can_twai_recover_idle_heartbeat,
     };
     can_twai_init(&platform.can);
     return platform;

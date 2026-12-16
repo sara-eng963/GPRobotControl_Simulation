@@ -33,6 +33,19 @@ static inline bool twai_ack_recovery_eligible(bool confirmed,bool callback_succe
         error_active && tec>0 && !rec;
 }
 
+/* Only an already confirmed controller heartbeat may use the no-SDO
+ * recovery route. Never use it for a motion frame or a failed completion. */
+static inline bool twai_confirmed_heartbeat_recovery(bool native_retry,
+    uint32_t id,unsigned dlc,const uint8_t *data,bool confirmed,bool callback_success,
+    bool pure_ack,unsigned events,unsigned driver_events,bool error_active,
+    unsigned tec,unsigned rec,bool no_sdo_history,bool before_deadline)
+{
+    return native_retry && data && id==0x77fU && dlc==1 && data[0]==5 &&
+        confirmed && no_sdo_history && before_deadline &&
+        twai_ack_recovery_eligible(confirmed,callback_success,pure_ack,events,
+            driver_events,error_active,tec,rec);
+}
+
 /* Diagnostic-only native transport admits no enable, target, mode change,
  * RPDO/SYNC, NMT Start, address change or save. State qualification remains
  * the motor-service responsibility. */

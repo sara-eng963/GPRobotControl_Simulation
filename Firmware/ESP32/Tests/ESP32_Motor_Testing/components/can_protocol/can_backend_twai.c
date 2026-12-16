@@ -545,9 +545,10 @@ void can_twai_print_status(void)
 
 /* Explicit controller-only recovery. No automatic calls, frame replay,
  * delete/recreate, or claim about motor pending-target clearance. */
-static const char *recover_controller(unsigned ack_events)
+static const char *recover_controller(unsigned ack_events,bool heartbeat,int64_t deadline)
 {
-    const bool isolated_sdo=ack_events!=0;
+    const bool isolated_sdo=ack_events!=0 && !heartbeat;
+    const bool attributed_ack=ack_events!=0;
     if(!is_owner() || !node || controller_disabled) return "CAN_CONTROLLER_RESET_REQUIRED";
     quarantine();discard_rx();
     twai_node_status_t s={0};
@@ -555,14 +556,15 @@ static const char *recover_controller(unsigned ack_events)
     Health old=health();
     // Discarded SDO traffic invalidates protocol history. Do not infer
     // a fresh protocol epoch from controller-only recovery.
-    if(isolated_sdo) {
+    if(attributed_ack) {
         if(s.state!=TWAI_ERROR_ACTIVE || !s.tx_error_count || s.rx_error_count ||
            old.errors-baseline_errors!=ack_events || old.loss!=baseline_rx_loss ||
            old.callbacks!=baseline_callbacks || old.states!=baseline_state ||
            old.format!=baseline_format ||
-           !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
-                                        old.matching_sdo-baseline_matching_sdo))
-            return "CAN_SDO_RECOVERY_HEALTH";
+           (heartbeat ? old.stale_sdo!=baseline_stale_sdo :
+            !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
+                                         old.matching_sdo-baseline_matching_sdo)))
+            return "CAN_ACK_RECOVERY_HEALTH";
     } else if(old.stale_sdo!=baseline_stale_sdo) return "CAN_STALE_SDO_QUARANTINE";
     bool off=s.state==TWAI_ERROR_BUS_OFF;
     bool idle=!off && twai_node_transmit_wait_all_done(node,0)==ESP_OK;
@@ -590,6 +592,7 @@ static const char *recover_controller(unsigned ack_events)
                                         old.matching_sdo-baseline_matching_sdo))
             return "CAN_SDO_RECOVERY_GUARD";
     }
+    if(deadline && esp_timer_get_time()>=deadline) return "CAN_HEARTBEAT_RECOVERY_DEADLINE";
     if(off) {
         if(twai_node_recover(node)!=ESP_OK) return "CAN_RECOVERY_REJECTED";
     } else {
@@ -602,6 +605,7 @@ static const char *recover_controller(unsigned ack_events)
         controller_disabled=false;
     }
     int64_t end=esp_timer_get_time()+2000000;
+    if(deadline && deadline<end) end=deadline;
     do {
         if(twai_node_get_info(node,&s,NULL)!=ESP_OK) return "CAN_INFO";
         if(s.state==TWAI_ERROR_ACTIVE && !s.tx_error_count && !s.rx_error_count) break;
@@ -612,10 +616,11 @@ static const char *recover_controller(unsigned ack_events)
     /* Observe 200 ms in quarantine. No application TX. The motor service
      * subsequently requires its own full discovery and state qualification. */
     Health a=health();
-    if(isolated_sdo && (a.errors!=old.errors || a.loss!=old.loss ||
+    if(attributed_ack && (a.errors!=old.errors || a.loss!=old.loss ||
        a.callbacks!=old.callbacks || a.states!=old.states || a.format!=old.format ||
        a.stale_sdo!=old.stale_sdo)) return "CAN_SDO_RECOVERY_RESET_TRAFFIC";
     int64_t quiet_until=esp_timer_get_time()+200000;
+    if(deadline && quiet_until>=deadline) return "CAN_HEARTBEAT_RECOVERY_DEADLINE";
     while(esp_timer_get_time()<quiet_until) {
         vTaskDelay(1);
         discard_rx();
@@ -645,6 +650,9 @@ static const char *recover_controller(unsigned ack_events)
     }
     portEXIT_CRITICAL(&diag_mux);
     if(!unchanged) return "CAN_RECOVERY_TRAFFIC_FAULT";
+    if(deadline && esp_timer_get_time()>=deadline) {
+        quarantine();return "CAN_HEARTBEAT_RECOVERY_DEADLINE";
+    }
     tx_blocked=false;tx_failure="NONE";
     const char *e=can_twai_readonly_epoch_begin();
     if(e) { tx_blocked=true;quarantine();return e; }
@@ -655,7 +663,7 @@ static const char *recover_controller(unsigned ack_events)
 
 const char *can_twai_readonly_recover(void)
 {
-    return recover_controller(0);
+    return recover_controller(0,false,0);
 }
 
 /* Completed pure ACK fault, including a successful native retry with
@@ -689,7 +697,7 @@ const char *can_twai_recover_isolated_sdo(const CanFrame *request)
         (unsigned)(request->id-0x600U),(unsigned)(request->data[1]|(request->data[2]<<8)),
         (unsigned)request->data[3],(unsigned)request->data[0],(unsigned)last_tx.seq,
         (unsigned)last_tx.confirmed,events,(unsigned)s.tx_error_count,configured_retry_count);
-    const char *e=recover_controller(events);
+    const char *e=recover_controller(events,false,0);
     if(e) {
         printf("TWAI_SDO_RECOVERY,BLOCKED,reason=%s\n",e);
         return e;
@@ -698,5 +706,40 @@ const char *can_twai_recover_isolated_sdo(const CanFrame *request)
     Health h=health();
     printf("TWAI_SDO_RECOVERY,COMPLETE,count=%u,epoch=%u,stale_total=%u,matching_total=%u,no_replay=1\n",
         (unsigned)isolated_recoveries,(unsigned)epoch,(unsigned)h.stale_sdo,(unsigned)h.matching_sdo);
+    return NULL;
+}
+
+/* A heartbeat has no SDO reply. Requalify only an already completed native
+ * retry in the caller's idle isolated session. The old heartbeat is not
+ * replayed. The caller must preserve its watchdog and motor-heartbeat age. */
+const char *can_twai_recover_idle_heartbeat(void)
+{
+    if(!is_owner() || !node || controller_disabled || !tx_blocked ||
+       !epoch_fault_valid || ownership!=TWAI_TX_RELEASED ||
+       !last_tx.owner_released || !last_tx.submitted || !last_tx.callback_received ||
+       !last_tx.done.match || last_tx.done.sequence!=last_tx.seq ||
+       last_tx.fence_rc!=ESP_OK ||
+       strcmp(last_tx.reason,"TX_ACK_RETRIED_RX_UNQUALIFIED"))
+        return "CAN_HEARTBEAT_RECOVERY_NOT_CONFIRMED";
+    const int64_t deadline=last_tx.done.us+350000;
+    const unsigned events=last_tx.errors_after-last_tx.errors_before;
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    if(twai_node_get_info(node,&s,&r)!=ESP_OK) return "CAN_HEARTBEAT_RECOVERY_INFO";
+    Health h=health();
+    if(last_tx.errors_before!=baseline_errors ||
+       !twai_confirmed_heartbeat_recovery(configured_retry_count==-1,
+          last_tx.frame.id,last_tx.frame.dlc,last_tx.frame.data,
+          last_tx.confirmed,last_tx.done.success,
+          !strcmp(classify_callback_error(&last_tx),"TX_ACK_ERROR"),events,
+          r.bus_err_num-baseline_driver_errors,s.state==TWAI_ERROR_ACTIVE,
+          s.tx_error_count,s.rx_error_count,h.stale_sdo==baseline_stale_sdo,
+          last_tx.done.us<last_tx.deadline && last_tx.wait_return<last_tx.deadline &&
+          esp_timer_get_time()<deadline))
+        return "CAN_HEARTBEAT_RECOVERY_NOT_ACK";
+    const char *e=recover_controller(events,true,deadline);
+    if(e) return e;
+    printf("TWAI_HEARTBEAT_RECOVERY,COMPLETE,seq=%u,ack_events=%u,tec=%u,epoch=%u,elapsed_us=%" PRId64 ",confirmed=1,no_replay=1,motor_authorization=0\n",
+        (unsigned)last_tx.seq,events,(unsigned)s.tx_error_count,(unsigned)epoch,
+        esp_timer_get_time()-last_tx.done.us);
     return NULL;
 }

@@ -46,6 +46,18 @@ int main(void)
     nmt[0]=1;assert(!twai_native_isolated_frame(0,2,nmt));++n;
     assert(!twai_native_isolated_frame(0x505,8,request));++n;
     assert(!twai_native_isolated_frame(0x80,0,request));++n;
+    uint8_t hb[1]={5};
+    for(unsigned mask=0;mask<128;++mask) {
+        bool native=(mask&1)==0,confirmed=(mask&2)==0,callback=(mask&4)==0,
+             pure=(mask&8)==0,active=(mask&16)==0,no_sdo=(mask&32)==0,
+             on_time=(mask&64)==0;
+        assert(twai_confirmed_heartbeat_recovery(native,0x77f,1,hb,confirmed,callback,
+            pure,1,1,active,7,0,no_sdo,on_time)==(mask==0));++n;
+    }
+    assert(twai_confirmed_heartbeat_recovery(true,0x77f,1,hb,true,true,true,2,2,true,15,0,true,true));++n;
+    assert(!twai_confirmed_heartbeat_recovery(true,0x605,1,hb,true,true,true,1,1,true,7,0,true,true));++n;
+    assert(!twai_confirmed_heartbeat_recovery(true,0x77f,1,hb,true,true,true,2,1,true,15,0,true,true));++n;
+    assert(!twai_confirmed_heartbeat_recovery(true,0x77f,1,hb,true,true,true,1,1,true,7,1,true,true));++n;
     printf("TWAI_TX_POLICY PASS %u\n",n);
     return 0;
 }
