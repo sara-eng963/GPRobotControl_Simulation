@@ -69,6 +69,8 @@ class ActivityHistory:
             diagnostic = ("WARN" if "reason=NONE" not in line else "INFO", "TWAI transmission")
         elif prefix in ("TWAI_RX_DETAIL", "TWAI_ERROR_SUMMARY", "TWAI_STATE_DETAIL"):
             diagnostic = ("INFO", "TWAI diagnostics")
+        elif prefix == "TWAI_DIAG_CONFIG":
+            diagnostic = ("INFO", "TWAI build configuration")
         elif prefix == "TWAI_RECOVERY":
             diagnostic = ("INFO", "Transport requalified")
         elif prefix == "CAN_STATUS":

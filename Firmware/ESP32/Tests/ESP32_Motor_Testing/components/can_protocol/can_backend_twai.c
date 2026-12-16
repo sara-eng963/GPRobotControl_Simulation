@@ -118,6 +118,11 @@ static bool error_callback(twai_node_handle_t h,const twai_error_event_data_t *e
     diag.stuff+=e->err_flags.stuff_err;
     diag.arbitration+=e->err_flags.arb_lost;
     diag.unknown+=!e->err_flags.val;
+    /* Invalidate RX immediately, before the driver delivers coalesced RX.
+     * The classic ESP32 has errata affecting RX data following bus errors.
+     * Single-shot arbitration failure also invalidates this strict epoch.
+     * Still capture TX completion so ownership can be resolved. */
+    rx_quarantined=true;
     portEXIT_CRITICAL_ISR(&diag_mux);
     return false;
 }
@@ -130,6 +135,7 @@ static bool state_callback(twai_node_handle_t h,const twai_state_change_event_da
     diag.last_state_us=t;
     diag.last_state_from=(uint32_t)e->old_sta;
     diag.last_state_to=(uint32_t)e->new_sta;
+    if(e->old_sta!=e->new_sta) rx_quarantined=true;
     portEXIT_CRITICAL_ISR(&diag_mux);
     return false;
 }
@@ -167,6 +173,7 @@ static bool rx_callback(twai_node_handle_t h,const twai_rx_done_event_data_t *e,
         portENTER_CRITICAL_ISR(&diag_mux);
         if(!loss(&diag)) diag.first_rx_loss_us=r.us;
         ++diag.rx_overflow;rx_quarantined=true;
+        if(r.frame.id>=0x580 && r.frame.id<=0x67f) ++diag.rx_stale_sdo;
         portEXIT_CRITICAL_ISR(&diag_mux);
     } else {
         UBaseType_t depth=uxQueueMessagesWaitingFromISR(rx_queue);
@@ -188,6 +195,7 @@ static bool tx_callback(twai_node_handle_t h,const twai_tx_done_event_data_t *e,
     if(xQueueSendFromISR(tx_queue,&d,&wake)!=pdTRUE) {
         portENTER_CRITICAL_ISR(&diag_mux);
         ++diag.callback_drops;
+        rx_quarantined=true;
         portEXIT_CRITICAL_ISR(&diag_mux);
     }
     return wake==pdTRUE;
@@ -247,8 +255,8 @@ bool can_twai_readonly_epoch_clean(void)
     twai_node_status_t s={0};twai_node_record_t r={0};
     if(!epoch_valid || transport_status(&s,&r)) return false;
     Health h=health();
-    return h.errors==baseline_errors && h.states==baseline_state &&
-        r.bus_err_num==baseline_driver_errors;
+    return twai_epoch_history_clean(h.errors,h.states,r.bus_err_num,
+        baseline_errors,baseline_state,baseline_driver_errors,h.quarantine);
 }
 const char *can_twai_readonly_epoch_begin(void)
 {
@@ -260,7 +268,11 @@ const char *can_twai_readonly_epoch_begin(void)
     Health b=health();
     if(a.errors!=b.errors || a.loss!=b.loss || a.callbacks!=b.callbacks ||
        a.states!=b.states || b.quarantine) return "CAN_ERRORS_DURING_QUALIFICATION";
-    baseline_errors=b.errors;baseline_state=b.states;baseline_driver_errors=r.bus_err_num;
+    if(!twai_epoch_history_clean(b.errors,b.states,r.bus_err_num,
+          baseline_errors,baseline_state,baseline_driver_errors,b.quarantine)) {
+        quarantine();
+        return "CAN_EPOCH_HISTORY_CHANGED";
+    }
     ++epoch;epoch_valid=true;
     return NULL;
 }
@@ -406,9 +418,15 @@ void can_twai_init(CanBackend *backend)
     puts("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0");
 #endif
 #endif
-    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=0,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d\n",
+    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=0,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d,strict_epoch=1,sdk_race_candidate=%d\n",
         (unsigned)TWAI_DIAG_SAMPLE_PERMILL,RX_QUEUE_LENGTH,
-        ESP_IDF_VERSION_MAJOR,ESP_IDF_VERSION_MINOR,ESP_IDF_VERSION_PATCH,(int)xPortGetCoreID());
+        ESP_IDF_VERSION_MAJOR,ESP_IDF_VERSION_MINOR,ESP_IDF_VERSION_PATCH,(int)xPortGetCoreID(),
+#ifdef TWAI_SDK_RACE_CANDIDATE
+        1
+#else
+        0
+#endif
+    );
 }
 bool can_twai_diag_clean(void)
 {
@@ -542,7 +560,8 @@ const char *can_twai_readonly_recover(void)
             b.states!=a.states || b.stale_sdo!=old.stale_sdo)
             return "CAN_RECOVERY_TRAFFIC_FAULT";
     }
-    if(twai_node_get_info(node,&s,NULL)!=ESP_OK || s.state!=TWAI_ERROR_ACTIVE ||
+    twai_node_record_t recovered_record={0};
+    if(twai_node_get_info(node,&s,&recovered_record)!=ESP_OK || s.state!=TWAI_ERROR_ACTIVE ||
         s.tx_error_count || s.rx_error_count || s.tx_queue_remaining!=TX_QUEUE_DEPTH ||
         uxQueueMessagesWaiting(tx_queue) || twai_node_transmit_wait_all_done(node,0)!=ESP_OK)
         return "CAN_RECOVERY_READBACK";
@@ -552,6 +571,8 @@ const char *can_twai_readonly_recover(void)
         diag.rx_stale_sdo==old.stale_sdo;
     if(unchanged) {
         baseline_rx_loss=loss(&diag);baseline_callbacks=diag.callback_drops;
+        baseline_errors=diag.error_events;baseline_state=diag.state_changes;
+        baseline_driver_errors=recovered_record.bus_err_num;
         rx_quarantined=false;
     }
     portEXIT_CRITICAL(&diag_mux);

@@ -11,6 +11,11 @@ int main(void)
         assert(twai_recovery_allowed((TwaiTxOwnership)owner,cb,queue,idle,off,loss)==expected);
         ++n;
       }
+    for(unsigned mask=0;mask<16;++mask) {
+        assert(twai_epoch_history_clean(10+(!!(mask&1)),20+(!!(mask&2)),
+            30+(!!(mask&4)),10,20,30,!!(mask&8))==(mask==0));
+        ++n;
+    }
     printf("TWAI_TX_POLICY PASS %u\n",n);
     return 0;
 }
