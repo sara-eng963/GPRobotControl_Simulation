@@ -1,13 +1,14 @@
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-    QPushButton, QPlainTextEdit, QMessageBox, QTabWidget,
+    QPushButton, QMessageBox, QTabWidget, QSplitter,
 )
 
 from .communication.serial_transport import available_ports
 from .worker import Worker
 from .modules.motor_testing.view import MotorTestingView
 from .modules.mode_testing.view import ModeTestingView
+from .modules.activity_log.view import ActivityLogView
 
 
 class MainWindow(QMainWindow):
@@ -44,12 +45,14 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.view, "Motor Testing")
         self.tabs.addTab(self.mode_view, "Mode Testing")
-        layout.addWidget(self.tabs, 2)
-        layout.addWidget(QLabel("Activity log"))
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(1000)
-        layout.addWidget(self.log, 1)
+        self.log = ActivityLogView()
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(self.tabs)
+        splitter.addWidget(self.log)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 1)
+        splitter.setChildrenCollapsible(False)
+        layout.addWidget(splitter, 1)
         self.setCentralWidget(central)
 
         self.thread = QThread(self)
@@ -58,7 +61,7 @@ class MainWindow(QMainWindow):
         self.request.connect(self.worker.execute)
         self.worker.completed.connect(self._completed)
         self.worker.failed.connect(self._failed)
-        self.worker.log.connect(self.log.appendPlainText)
+        self.worker.log.connect(self.log.capture)
         self.worker.mode_status.connect(self._mode_status)
         self.thread.started.connect(self.worker.start_monitor)
         self.thread.finished.connect(self.worker.shutdown)
@@ -172,6 +175,7 @@ class MainWindow(QMainWindow):
             return
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
+        self.log.observe_mode(result, self._mode_node)
         if result.state == 6:
             self.status.setText("Mode fault: " + result.reason +
                 ("; initialize again" if result.reason.startswith("RECOVERABLE_TIMING_") else ""))
@@ -187,6 +191,10 @@ class MainWindow(QMainWindow):
         self._busy = True
         self._active_action, self._active_args = action, tuple(args)
         if action == "mode_prepare":
+            self.log.history.reset_mode()
+        if not action.startswith("mode_"):
+            self.log.history.reset_mode()
+        if action == "mode_prepare":
             self.mode_view.invalidate_preparation()
         if not action.startswith("mode_"):
             self._result = None
@@ -201,12 +209,13 @@ class MainWindow(QMainWindow):
                              "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
         if action == "mode_prepare" and args and args[0] == 7:
             self.status.setText("Preparing Mode 7...")
+        self.log.event("INFO", "Request", self.status.text())
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
     def _completed(self, action, result):
         if action != self._active_action:
-            self.log.appendPlainText("Ignored stale completion: " + action)
+            self.log.event("WARN", "Stale completion ignored", action)
             return
         submitted_args = self._active_args
         self._active_action, self._active_args = None, ()
@@ -236,6 +245,16 @@ class MainWindow(QMainWindow):
                                  3: "New address verified"}.get(result.phase, "Detection complete"))
         if action == "initialize_motor":
             self.mode_view.show_initialization(result)
+            self.log.event("PASS", "Motor initialized",
+                f"Node {result.node} | NMT {result.nmt} | heartbeat {result.producer} ms | "
+                f"consumer {result.consumer & 0xffff} ms | current limit {result.current_limit} raw | "
+                f"CW 0x{result.cw:04X} | SW 0x{result.sw:04X} | SYNC {result.sync}")
+        elif action in ("detect", "apply_node", "save_node"):
+            self.log.event("PASS", self.status.text(),
+                f"Node {result.node} | configured {result.configured_node} | NMT {result.nmt} | "
+                f"mode {result.mode} | SW 0x{result.statusword:04X}")
+        elif not action.startswith("mode_"):
+            self.log.event("INFO", self.status.text())
         self._controls()
         if action == "save_node":
             QMessageBox.information(self, "Node address saved",
@@ -250,7 +269,7 @@ class MainWindow(QMainWindow):
         if connected and action in ("mode_prepare", "mode_start", "mode_stop"):
             self.mode_view.invalidate_preparation()
             self.status.setText("Error: " + message)
-            self.log.appendPlainText("ERROR: " + message)
+            self.log.event("ERROR", action.replace("_", " ").capitalize(), message)
             self._controls()
             return
         self._motion_state = 0
@@ -259,7 +278,7 @@ class MainWindow(QMainWindow):
         self.view.clear()
         self.mode_view.clear()
         self.status.setText("Error: " + message)
-        self.log.appendPlainText("ERROR: " + message)
+        self.log.event("ERROR", action.replace("_", " ").capitalize(), message)
         self._controls()
 
     def closeEvent(self, event):
