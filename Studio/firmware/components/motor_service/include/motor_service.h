@@ -33,6 +33,8 @@ void motor_service_idle(void);
 /* Report backend state; recovery is explicit and does not clear SDO locks. */
 void motor_service_report_transport(void);
 const char *motor_service_recover_transport(void);
+/* Explicit terminal-only watchdog disable; no restart authorization. */
+const char *motor_service_fault_disable(uint8_t expected, MotorInitReport *result);
 // Returns NULL on success, otherwise an error token. Never writes motor state.
 const char *motor_service_detect(MotorDetection *result);
 

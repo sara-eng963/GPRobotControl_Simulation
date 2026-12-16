@@ -37,6 +37,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self.connect_button)
         self.recover_button = QPushButton("Recover CAN")
         row.addWidget(self.recover_button)
+        self.fault_disable_button = QPushButton("Fault Disable")
+        row.addWidget(self.fault_disable_button)
         layout.addLayout(row)
         self.status = QLabel("Disconnected")
         layout.addWidget(self.status)
@@ -71,6 +73,7 @@ class MainWindow(QMainWindow):
         self.refresh.clicked.connect(self._refresh_ports)
         self.connect_button.clicked.connect(self._toggle_connection)
         self.recover_button.clicked.connect(self._recover_can)
+        self.fault_disable_button.clicked.connect(self._fault_disable)
         self.view.detect_requested.connect(lambda: self._start("detect"))
         self.view.apply_requested.connect(self._apply_node)
         self.view.save_requested.connect(self._save_node)
@@ -104,6 +107,8 @@ class MainWindow(QMainWindow):
         self.view.detect_button.setEnabled(self._connected and not self._busy and not moving)
         self.recover_button.setEnabled(self._connected and not self._busy and not moving)
         ready = self._connected and not self._busy and not moving and self._result is not None
+        self.fault_disable_button.setEnabled(bool(
+            ready and self._result.phase in (0, 3) and self._result.nmt == 4))
         edit = ready and self._result.phase in (0, 3)
         self.view.new_node.setEnabled(bool(edit))
         self.view.apply_button.setEnabled(bool(edit and self.view.new_node.value() != self._result.configured_node))
@@ -125,6 +130,17 @@ class MainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self._start("recover_can")
+
+    def _fault_disable(self):
+        if self._result is None or self._result.nmt != 4:
+            return
+        node = self._result.node
+        if self._confirm("Fault disable",
+            f"Node {node}: confirm the secured, unloaded actuator is continuously "
+            "independently torque isolated, with rated supply and sole controller. "
+            "Request terminal disable only? This does not clear retained targets "
+            "or authorize motor restart."):
+            self._start("fault_disable", (node,))
 
     def _confirm(self, title, message):
         return QMessageBox.question(
@@ -202,6 +218,7 @@ class MainWindow(QMainWindow):
             self.mode_view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
                              "detect": "Detecting motor...", "recover_can": "Recovering CAN...",
+                             "fault_disable": "Verifying fault disable...",
                              "apply_node": "Applying address...", "save_node": "Saving parameters...",
                              "initialize_motor": "Initializing motor...", "mode_prepare": "Preparing mode...",
                              "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
@@ -233,7 +250,9 @@ class MainWindow(QMainWindow):
             self._connected = False
             self.status.setText("Disconnected")
         elif action == "recover_can":
-            self.status.setText("CAN transport qualified; detect motor separately")
+            self.status.setText("CAN transport qualified; motor lock may remain; detect separately")
+        elif action == "fault_disable":
+            self.status.setText("Disable registers verified; pending-demand clearance unverified")
         elif action.startswith("mode_"):
             if action == "mode_prepare":
                 self.mode_view.mark_prepared(result, submitted_args)

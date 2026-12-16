@@ -3,7 +3,10 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from .communication.connection import Connection
-from .communication.protocol import DeviceError, recover_command, parse_recovery
+from .communication.protocol import (
+    DeviceError, recover_command, parse_recovery,
+    fault_disable_command, parse_fault_disabled,
+)
 from .modules.motor_testing.service import MotorService
 from .modules.mode_testing.service import ModeTestingService
 
@@ -119,6 +122,10 @@ class Worker(QObject):
                 return
             elif action == "recover_can":
                 self._connection.request(recover_command, parse_recovery, 10)
+            elif action == "fault_disable":
+                self._connection.request(
+                    lambda request_id: fault_disable_command(request_id, *args),
+                    parse_fault_disabled, 45)
             elif action == "apply_node":
                 self._motor.apply_node(*args)
             elif action == "save_node":

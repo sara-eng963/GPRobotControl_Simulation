@@ -102,6 +102,15 @@ def parse_recovery(line, request_id):
         raise ProtocolError("Invalid CAN recovery response")
 
 
+def fault_disable_command(request_id, node):
+    return f"{_command('FAULT_DISABLE', request_id)},{_node(node)}"
+
+
+def parse_fault_disabled(line, request_id):
+    if _response_parts(line, request_id)[3:] != ["FAULT_DISABLED"]:
+        raise ProtocolError("Invalid fault disable response")
+
+
 def parse_detection(line, request_id):
     parts = _response_parts(line, request_id)
     if parts[3] != "OK" or len(parts) != 12:

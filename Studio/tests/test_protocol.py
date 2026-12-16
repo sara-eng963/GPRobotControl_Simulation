@@ -147,3 +147,14 @@ def test_mode7_prepare_command():
     assert r.step == 4500
     with pytest.raises(ProtocolError):
         parse_mode_state("STUDIO,3,42,MODE_STATE,3,7,0,16,2044699,0,1076,NONE",42)
+
+def test_fault_disable_protocol():
+    from robot_studio.communication.protocol import fault_disable_command, parse_fault_disabled
+    assert fault_disable_command(42, 126) == "FAULT_DISABLE,42,126"
+    parse_fault_disabled("STUDIO,3,42,FAULT_DISABLED", 42)
+    with pytest.raises(ProtocolError):
+        fault_disable_command(42, 127)
+    with pytest.raises(ProtocolError):
+        parse_fault_disabled("STUDIO,3,43,FAULT_DISABLED", 42)
+    with pytest.raises(DeviceError):
+        parse_fault_disabled("STUDIO,3,42,ERR,FAULT_DISABLE_ENTRY", 42)

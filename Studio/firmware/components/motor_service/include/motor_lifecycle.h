@@ -12,6 +12,11 @@ MotorEntry motor_lifecycle_classify(const MotorInitReport *, uint8_t expected, b
 bool motor_lifecycle_same_motion_state(const MotorInitReport *, const MotorInitReport *);
 bool motor_lifecycle_unchanged(const MotorInitReport *, const MotorInitReport *);
 
+/* Terminal watchdog disable only. No heartbeat, target, SYNC, NMT or
+ * configuration writes. Independent physical torque isolation is required. */
+bool motor_lifecycle_fault_disable_eligible(const MotorInitReport *, uint8_t);
+const char *motor_lifecycle_fault_disable(const MotorInitIo *, uint8_t, MotorInitReport *);
+
 /* Disabled-state recovery. Neither heartbeat nor sync-off proves internal
  * target-buffer clearance. The caller must supply independent qualification. */
 const char *motor_lifecycle_restore_watchdog(const MotorInitIo *, uint8_t,

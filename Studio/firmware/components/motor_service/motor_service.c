@@ -20,6 +20,8 @@ static MotorServicePlatform platform;
 static bool initialized;
 static const char *lock_reason;
 static bool idle_transport_lock;
+/* A recovered controller is not a fresh SDO transaction history. */
+static bool sdo_uncertain, fault_diagnostics_eligible, diagnostic_epoch;
 static char locked_response[64];
 
 typedef struct {
@@ -67,6 +69,7 @@ static int64_t now(void) { return platform.now_us(); }
 
 static const char *lock(const char *reason)
 {
+    diagnostic_epoch=false;
     if (!lock_reason) {
         lock_reason = reason;
         snprintf(locked_response, sizeof locked_response, "LOCKED_%s", reason);
@@ -157,6 +160,7 @@ void motor_service_idle(void)
         }
         if (f.id >= 0x580U && f.id <= 0x67FU) {
             idle_transport_lock=false;
+            sdo_uncertain=true;
             lock("UNSOLICITED_SDO");
         }
         track_configuration(&f);
@@ -188,10 +192,15 @@ const char *motor_service_recover_transport(void)
        !test.m7_configured && !test.m7.pending && platform.transport_clean()) {
         lock_reason=NULL;idle_transport_lock=false;
     }
+    if(!platform.transport_clean()) {platform.report_transport();return "TRANSPORT";}
     if(!lock_reason) test.status=(MotorModeStatus){.state=MODE_OFF,.reason="NONE"};
+    else {
+        diagnostic_epoch=fault_diagnostics_eligible && !sdo_uncertain && !configuration.phase;
+        printf("MOTOR_LIFECYCLE,TRANSPORT_ONLY,motor_lock=%s,diagnostic_access=%u,rearm=0\n",
+               lock_reason,(unsigned)diagnostic_epoch);
+    }
     platform.report_transport();
-    if(lock_reason) return locked_response;
-    return platform.transport_clean()?NULL:"TRANSPORT";
+    return NULL;
 }
 
 static const char *drain(Observation *o, bool exchange_started)
@@ -205,7 +214,10 @@ static const char *drain(Observation *o, bool exchange_started)
             return platform.transport_clean() ? NULL :
                 (exchange_started ? lock("TRANSPORT") : "TRANSPORT");
         if (rc != CAN_BACKEND_OK) return lock("RX_BACKEND");
-        if (f.id >= 0x580U && f.id <= 0x67FU) return lock("UNSOLICITED_SDO");
+        if (f.id >= 0x580U && f.id <= 0x67FU) {
+            sdo_uncertain=true;
+            return lock("UNSOLICITED_SDO");
+        }
         const char *e = observe(o, &f);
         if (e) return exchange_started ? lock(e) : e;
     }
@@ -271,6 +283,7 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
         width == 4 ? canopen_sdo_build_write_u32(o->request_node, index, sub,
                                                *value, &request) : false;
     if (!built) return lock("SDO_BUILD");
+    sdo_uncertain=true; // retain on any ambiguous transaction outcome
     if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
         return lock("SDO_TX");
     const int64_t deadline = now() + 250000;
@@ -298,14 +311,19 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
             o->response_node = reply_node;
             e = drain(o, true);
             if (e) return e;
-            return fresh(o) ? NULL : lock("HEARTBEAT_STALE");
+            if(!fresh(o)) return lock("HEARTBEAT_STALE");
+            sdo_uncertain=false;
+            return NULL;
         }
         e = observe(o, &f);
         if (e) return lock(e);
     }
     // A clean, read-only route probe may time out. No download is retried.
-    if (route_probe && platform.transport_clean() && fresh(o))
+    if (route_probe && platform.transport_clean() && fresh(o)) {
+        // Address commissioning owns this route-probe exception only.
+        sdo_uncertain=false;
         return "ROUTE_NO_REPLY";
+    }
     return lock("SDO_TIMEOUT");
 }
 
@@ -321,11 +339,12 @@ static const char *read_object(Observation *o, uint16_t index, uint8_t width,
     return exchange(o, index, width, false, value, false);
 }
 
-static const char *discover(Observation *o)
+static const char *discover_route(Observation *o,bool diagnostic)
 {
     if (!initialized) return "NOT_INITIALIZED";
     motor_service_idle();
-    if (lock_reason) return locked_response;
+    if(lock_reason && !(diagnostic && diagnostic_epoch && !sdo_uncertain &&
+                        !test.heartbeat && !configuration.phase)) return locked_response;
     const char *e = platform.prepare_detection();
     if (e) return e;
     const int64_t deadline = now() + 3500000;
@@ -337,7 +356,13 @@ static const char *discover(Observation *o)
     if (o->heartbeats < 3) return "HEARTBEAT_MISSING";
     if (!fresh(o)) return "HEARTBEAT_STALE";
     o->request_node = o->response_node = o->node;
+    if(lock_reason && o->node!=test.obs.node) return "FAULT_NODE_CHANGED";
     return NULL;
+}
+
+static const char *discover(Observation *o)
+{
+    return discover_route(o,false);
 }
 
 static const char *snapshot(Observation *o, MotorDetection *result)
@@ -370,7 +395,7 @@ const char *motor_service_detect(MotorDetection *result)
 {
     if (!result) return "INTERNAL";
     Observation o = {0};
-    const char *e = discover(&o);
+    const char *e = discover_route(&o,true);
     if (e) return e;
     if (configuration.phase == 1 && (e = pending_route(&o))) return e;
     if (configuration.phase == 2) {
@@ -623,6 +648,40 @@ static uint8_t init_nmt(void *context)
     return ((Observation *)context)->nmt;
 }
 
+const char *motor_service_fault_disable(uint8_t expected,MotorInitReport *result)
+{
+    if(!result || expected<1 || expected>126) return "INVALID_NODE";
+    if(configuration.phase) return "CONFIGURATION_PENDING";
+    if(test.heartbeat || test.armed || test.status.state==MODE_RUNNING ||
+       test.status.state==MODE_STOPPING) return "FAULT_DISABLE_OFFLINE_REQUIRED";
+    Observation o={0};
+    const char *e=discover_route(&o,true);
+    if(e) return e;
+    if(o.node!=expected) return "NODE_CHANGED";
+    MotorInitIo io={.context=&o,.read=init_read,.disable=init_disable,
+                    .pause=init_pause,.nmt=init_nmt};
+    e=motor_lifecycle_fault_disable(&io,expected,result);
+    if(e) {
+        if(o.initialization_changed) lock(e);
+        printf("MOTOR_LIFECYCLE,FAULT_DISABLE_FAILED,node=%u,reason=%s,write_attempts=%u,rearm=0\n",
+            (unsigned)expected,e,(unsigned)result->disable_writes);
+        fflush(stdout);
+        return e;
+    }
+    test.status=(MotorModeStatus){.state=MODE_FAULT,.mode=(uint8_t)result->mode,
+        .position=result->position,.velocity=result->velocity,.statusword=result->sw,
+        .reason="FAULT_DISABLED_CLEARANCE_REQUIRED"};
+    test.finalizing=false;
+    atomic_store(&stop_requested,false);
+    printf("MOTOR_LIFECYCLE,FAULT_DISABLED,node=%u,nmt=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,cache=%08x,disable_writes=%u,pending_clearance=UNVERIFIED,motor_lock=%s,rearm=0\n",
+        (unsigned)result->node,(unsigned)result->nmt,(unsigned)result->cw,
+        (unsigned)result->sw,(unsigned)result->pwm,(unsigned)result->alarm,
+        (unsigned)result->sync,(unsigned)result->cache,(unsigned)result->disable_writes,
+        lock_reason?lock_reason:"NONE");
+    fflush(stdout);
+    return NULL;
+}
+
 const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *settings,
                                      MotorInitReport *result)
 {
@@ -668,6 +727,8 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
         return e;
     }
     test.obs = *o;
+    fault_diagnostics_eligible=false;
+    diagnostic_epoch=false;
     test.settings = *settings;
     test.status = (MotorModeStatus){.state=MODE_READY,.position=result->position,
         .velocity=result->velocity,.statusword=result->sw,.reason="NONE"};
@@ -793,6 +854,7 @@ static void mode_fault(const char *reason)
     test.finalizing=false;
     test.status.state=MODE_FAULT;
     test.status.reason=lock(reason);
+    fault_diagnostics_eligible=!sdo_uncertain && !configuration.phase && test.obs.node;
     // Report only after containment/stop path; first TX fault retained by backend.
     platform.report_transport();
     if(cleanup_error) {

@@ -3,8 +3,96 @@
 #include <assert.h>
 #include <stdio.h>
 
+typedef struct {
+    MotorInitReport s;
+    unsigned writes,pauses;
+    bool fail_write,bad_readback;
+} FakeFault;
+static const char *fault_read(void *ctx,uint16_t i,uint8_t sub,uint8_t width,uint32_t *v)
+{
+    FakeFault *f=ctx;
+    (void)sub;(void)width;
+    switch(i) {
+    case 0x2615:*v=f->s.node;break;
+    case 0x6060:*v=f->s.mode;break;
+    case 0x261c:*v=f->s.sync;break;
+    case 0x2613:*v=f->s.pwm;break;
+    case 0x6040:*v=f->s.cw;break;
+    case 0x6041:*v=f->s.sw;break;
+    case 0x260e:*v=f->s.alarm;break;
+    case 0x607a:*v=f->s.cache;break;
+    case 0x60ff:*v=f->s.velocity_target;break;
+    case 0x6064:*v=f->s.position;break;
+    case 0x606c:*v=f->s.velocity;break;
+    case 0x1017:*v=f->s.producer;break;
+    case 0x1016:*v=f->s.consumer;break;
+    case 0x261d:*v=f->s.current_limit;break;
+    case 0x6078:*v=f->s.current;break;
+    case 0x6079:*v=f->s.voltage;break;
+    case 0x6081:*v=f->s.profile_velocity;break;
+    case 0x6083:*v=f->s.profile_acceleration;break;
+    default:return "UNKNOWN_OBJECT";
+    }
+    return NULL;
+}
+static const char *fault_disable(void *ctx)
+{
+    FakeFault *f=ctx;++f->writes;
+    if(f->fail_write) return "SDO_TX";
+    f->s.cw=0;f->s.sw=0x0434;f->s.pwm=0;
+    if(f->bad_readback) ++f->s.cache;
+    return NULL;
+}
+static const char *fault_pause(void *ctx)
+{
+    ++((FakeFault *)ctx)->pauses;return NULL;
+}
+static uint8_t fault_nmt(void *ctx){return (uint8_t)((FakeFault *)ctx)->s.nmt;}
+static FakeFault fault_fixture(uint8_t node)
+{
+    return (FakeFault){.s={.node=node,.nmt=4,.mode=7,.cw=0xf,.sw=0x0437,
+        .pwm=0x179,.alarm=0x20,.sync=1,.cache=0xaf51f80,.position=183836548,
+        .velocity=1,.producer=1000,.consumer=0x007f03e8,.current_limit=3503,
+        .current=8,.voltage=11233,.profile_acceleration=1000}};
+}
+static void test_fault_disable(void)
+{
+    for(unsigned n=1;n<=126;++n) {
+        FakeFault f=fault_fixture((uint8_t)n);
+        MotorInitIo io={.context=&f,.read=fault_read,.disable=fault_disable,
+                        .pause=fault_pause,.nmt=fault_nmt};
+        MotorInitReport r={0};
+        assert(motor_lifecycle_fault_disable_eligible(&f.s,(uint8_t)n));
+        assert(motor_lifecycle_classify(&f.s,(uint8_t)n,true)==ENTRY_BLOCKED);
+        assert(!motor_lifecycle_fault_disable(&io,(uint8_t)n,&r));
+        assert(f.writes==1 && r.disable_writes==1 && r.cw==0 && r.pwm==0);
+        assert(r.nmt==4 && r.alarm==0x20 && r.sync==1 && r.cache==0xaf51f80);
+        assert(motor_lifecycle_classify(&r,(uint8_t)n,false)==ENTRY_BLOCKED);
+        assert(!motor_lifecycle_fault_disable(&io,(uint8_t)n,&r));
+        assert(f.writes==1 && r.disable_writes==0);
+    }
+    FakeFault f=fault_fixture(2);
+    MotorInitIo io={.context=&f,.read=fault_read,.disable=fault_disable,
+                    .pause=fault_pause,.nmt=fault_nmt};
+    MotorInitReport r={0};
+    assert(motor_lifecycle_fault_disable(&io,3,&r) && !f.writes);
+    f.s.velocity=2;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && !f.writes);
+    f=fault_fixture(2);f.s.alarm=0x21;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && !f.writes);
+    f=fault_fixture(2);f.s.mode=3;f.s.sync=0;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && !f.writes);
+    f=fault_fixture(2);f.fail_write=true;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1);
+    f=fault_fixture(2);f.bad_readback=true;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1);
+    f=fault_fixture(2);f.s.mode=1;f.s.sync=0;f.s.cw=0x2f;
+    assert(!motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1);
+}
+
 int main(void)
 {
+    test_fault_disable();
     MotorInitReport s={.node=3,.nmt=4,.mode=7,.cw=0,.sw=0x0434,
         .pwm=0,.alarm=0x0020,.sync=1,.velocity=0xffff,.consumer=0x007f07d0,
         .producer=1000,.current_limit=3503,.current=8,.voltage=11325};

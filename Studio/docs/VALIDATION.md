@@ -52,3 +52,7 @@ After watchdog recovery and initialization at 1000 ms producer, 1000 ms consumer
 ### TWAI backend candidate verification
 
 Portable C ownership policy: 96/96 input combinations passed with GCC, C11, -Wall -Wextra -Werror. The test enumerates descriptor ownership, callback/driver queue emptiness, driver idle, bus-off and callback loss. This does not test ESP-IDF driver integration, ISR scheduling, physical ACK or actual recovery. Full build, isolated normal-ACK peer stress campaign and motor qualification pending. No SDK patch applied.
+
+### Shared watchdog fault-disable candidate
+
+The J2 16 December log (NMT4, CW000F, SW0437, PWM0179, alarm0020, SYNC1; 23/23 clean CAN sends) is a regression fixture, not a node-specific exception. Shared policy tests cover all 126 permitted node IDs, idempotent disabled readback, mismatched node, moving state, other alarms, unsupported retained-enable mode, ambiguous disable and changed demand readback. Hardware and full firmware qualification are pending; no claim of physical stop or retained PDO clearance.

@@ -37,6 +37,7 @@ void studio_dispatch(const char *line)
     bool hello = len == 5 && !memcmp(line, "HELLO", len);
     bool detect = len == 6 && !memcmp(line, "DETECT", len);
     bool recover = len == 11 && !memcmp(line, "CAN_RECOVER", len);
+    bool fault_disable = len == 13 && !memcmp(line, "FAULT_DISABLE", len);
     bool apply = len == 10 && !memcmp(line, "APPLY_NODE", len);
     bool save = len == 9 && !memcmp(line, "SAVE_NODE", len);
     bool init = len == 10 && !memcmp(line, "MOTOR_INIT", len);
@@ -62,7 +63,7 @@ void studio_dispatch(const char *line)
         if(!realtime_output || !realtime_output(reply)) motor_service_signal_stop();
         return;
     }
-    if (apply || save || init || prepare) {
+    if (apply || save || init || prepare || fault_disable) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
@@ -88,7 +89,17 @@ void studio_dispatch(const char *line)
                 settings.pending_clearance_confirmed>1) return;
         }
     }
-    if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end)) return;
+    if (*p || !(hello || detect || recover || fault_disable || apply || save || init || prepare || start || stop || status || end)) return;
+    if(fault_disable) {
+        MotorInitReport r={0};
+        const char *e=motor_service_fault_disable((uint8_t)a,&r);
+        if(e) {
+            motor_service_report_transport();
+            printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e);
+        } else printf("STUDIO,3,%" PRIu32 ",FAULT_DISABLED\n",id);
+        fflush(stdout);
+        return;
+    }
     if (prepare || start || stop || status || end) {
         const char *e=prepare?motor_service_mode_prepare((uint8_t)a,(a==1 || a==3)?&settling:NULL):
             start?motor_service_mode_start():stop?motor_service_mode_stop():

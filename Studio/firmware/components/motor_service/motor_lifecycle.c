@@ -48,8 +48,8 @@ static bool consumer_valid(uint32_t v)
 {
     return v==0 || ((v>>24)==0 && ((v>>16)&0xff)<=127);
 }
-const char *motor_lifecycle_entry_reason(const MotorInitReport *s,
-                                         uint8_t expected,bool confirmed)
+static const char *observed_entry_reason(const MotorInitReport *s,
+                                         uint8_t expected)
 {
     if(!s || !expected || expected>126 || s->node!=expected) return "INIT_NODE_MISMATCH";
     if(!motor_lifecycle_idle_velocity(s->velocity)) return "INIT_ENTRY_MOVING";
@@ -59,9 +59,16 @@ const char *motor_lifecycle_entry_reason(const MotorInitReport *s,
     if(!s->producer || s->producer>65535 || !consumer_valid(s->consumer) ||
         s->current_limit>10009) return "INIT_OBSERVED_CONFIG_RANGE";
     if(s->mode!=1 && s->mode!=3 && s->mode!=7) return "INIT_UNSUPPORTED_MODE";
-    if(s->mode==7 && !confirmed) return "INIT_PENDING_CLEARANCE_REQUIRED";
     if((s->mode!=7 && s->sync) || s->sync>1) return "INIT_SYNC_STATE";
     return NULL;
+}
+
+const char *motor_lifecycle_entry_reason(const MotorInitReport *s,
+                                         uint8_t expected,bool confirmed)
+{
+    const char *e=observed_entry_reason(s,expected);
+    if(e) return e;
+    return s->mode==7 && !confirmed ? "INIT_PENDING_CLEARANCE_REQUIRED" : NULL;
 }
 
 MotorEntry motor_lifecycle_classify(const MotorInitReport *s,uint8_t expected,bool confirmed)
@@ -109,6 +116,64 @@ bool motor_lifecycle_unchanged(const MotorInitReport *anchor, const MotorInitRep
         s->profile_acceleration == anchor->profile_acceleration;
 }
 
+
+/* The fault-disable route intentionally does not depend on pending-demand
+ * clearance. Disabling cannot establish clearance or authorize restart. */
+static bool watchdog_fault_base(const MotorInitReport *s,uint8_t expected)
+{
+    return !observed_entry_reason(s,expected) && s->nmt==4 &&
+        s->alarm==0x0020 && (s->consumer>>16)==127 && (s->consumer&0xffff);
+}
+static bool watchdog_disabled(const MotorInitReport *s,uint8_t expected)
+{
+    return watchdog_fault_base(s,expected) && !s->cw && !s->pwm &&
+        motor_lifecycle_disabled_status(s->sw);
+}
+bool motor_lifecycle_fault_disable_eligible(const MotorInitReport *s,uint8_t expected)
+{
+    if(!watchdog_fault_base(s,expected) || (s->sw!=0x0037 && s->sw!=0x0437))
+        return false;
+    /* DCAN02 and the inhibited absolute-SDO regression provide these
+     * candidate signatures; no joint ID or factory-setting constants. */
+    return (s->mode==1 && s->cw==0x002f) ||
+        (s->mode==7 && (s->cw==0x000f || s->cw==0x002f));
+}
+const char *motor_lifecycle_fault_disable(const MotorInitIo *io,uint8_t expected,
+                                         MotorInitReport *result)
+{
+    if(!io || !result || !io->read || !io->disable || !io->pause || !io->nmt)
+        return "INTERNAL";
+    *result=(MotorInitReport){0};
+    MotorInitReport anchor={0},sample={0};
+    const char *e=motor_lifecycle_snapshot(io,&anchor);
+    if(e) return e;
+    *result=anchor;
+    bool already=watchdog_disabled(&anchor,expected);
+    if(!already && !motor_lifecycle_fault_disable_eligible(&anchor,expected))
+        return "FAULT_DISABLE_ENTRY";
+    for(unsigned i=0;i<2;++i) {
+        if((e=io->pause(io->context)) || (e=motor_lifecycle_snapshot(io,&sample))) return e;
+        if(!motor_lifecycle_unchanged(&anchor,&sample) ||
+           (already ? !watchdog_disabled(&sample,expected) :
+             (!motor_lifecycle_fault_disable_eligible(&sample,expected) ||
+              sample.cw!=anchor.cw || sample.sw!=anchor.sw)))
+            return "FAULT_DISABLE_ENTRY_UNSTABLE";
+    }
+    if(!already) {
+        result->disable_writes=1; /* attempt, not confirmation */
+        if((e=io->disable(io->context))) return e;
+    }
+    for(unsigned i=0;i<3;++i) {
+        if((i && (e=io->pause(io->context))) ||
+           (e=motor_lifecycle_snapshot(io,&sample))) return e;
+        if(!watchdog_disabled(&sample,expected) ||
+           !motor_lifecycle_unchanged(&anchor,&sample))
+            return "FAULT_DISABLE_READBACK";
+    }
+    *result=sample;
+    result->disable_writes=already?0:1;
+    return NULL;
+}
 
 const char *motor_lifecycle_restore_watchdog(const MotorInitIo *io, uint8_t expected,
     const MotorInitReport *anchor, MotorInitReport *sample, bool confirmed)
