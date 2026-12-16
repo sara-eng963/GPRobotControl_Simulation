@@ -16,4 +16,24 @@ GP Robot Studio is a modular engineering workstation for developing, testing and
 | Numerical processing | NumPy | Engineering and numerical calculations |
 | Automated testing | pytest | Software testing |
 
-PyQtGraph, NumPy and pytest are planned additions when their corresponding functionality is needed.
+PySide6 and pySerial are application dependencies; pytest is a development dependency. PyQtGraph and NumPy are planned additions when needed.
+
+## 3. Architectural requirements
+
+- Studio is a self-contained subproject in the main repository, with independent desktop and firmware builds.
+- MCU independence is required from day one: changing ESP32 to STM32 must not require rewriting the desktop protocol or motor-service logic.
+- Keep components modular, testable and simple; reuse shared libraries through explicit dependencies.
+- AVATAR M-series is the supported motor family. Supporting other motor manufacturers is not a requirement.
+
+## 4. Motor Testing
+
+One simple Motor Testing page with Motor Detection and Node Configuration sections.
+
+| Feature | Status |
+| --- | --- |
+| Select COM port and connect | Implemented in source |
+| Detect CAN node and display NMT state | Implemented in source |
+| Read configured node ID, controlword, statusword and requested operating mode | Implemented in source |
+| Change and save node ID | Planned; disabled in current UI |
+
+The initial milestone is read-only. Hardware verification is pending. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
