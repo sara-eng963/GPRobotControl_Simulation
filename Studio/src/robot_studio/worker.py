@@ -56,8 +56,6 @@ class Worker(QObject):
                 result = self._motor.apply_node(*args)
             elif action == "save_node":
                 result = self._motor.save_node(*args)
-            elif action == "verify_node":
-                result = self._motor.verify_node()
             elif action == "detect":
                 result = self._motor.detect()
             else:

@@ -72,13 +72,12 @@ def test_recovery_protocol():
 
 def test_node_configuration_protocol():
     from robot_studio.communication.protocol import (apply_node_command, save_node_command,
-        verify_node_command, parse_applied, parse_saved, parse_verified)
+        parse_applied, parse_saved)
     assert apply_node_command(42, 1, 3) == "APPLY_NODE,42,1,3"
     assert save_node_command(42, 3) == "SAVE_NODE,42,3"
-    assert verify_node_command(42) == "VERIFY_NODE,42"
     assert parse_applied("STUDIO,3,42,OK,1,5,3,2,1044,1,0,1", 42, 3).node == 1
     assert parse_saved("STUDIO,3,42,OK,3,5,3,2,1044,1,2,2", 42, 3).phase == 2
-    assert parse_verified("STUDIO,3,42,OK,3,5,3,2,1044,1,2,3", 42).node == 3
+    assert parse_detection("STUDIO,3,42,OK,3,5,3,2,1044,1,2,3", 42).node == 3
     with pytest.raises(ProtocolError):
         apply_node_command(42, 1, 127)
     with pytest.raises(ProtocolError):

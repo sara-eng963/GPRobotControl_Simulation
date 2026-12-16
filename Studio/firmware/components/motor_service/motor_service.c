@@ -24,7 +24,7 @@ typedef struct {
 static struct {
     uint8_t phase, target, active, request_node, response_node;
     int64_t last_heartbeat;
-    bool continuity_lost;
+    bool continuity_lost, interruption_seen;
 } configuration;
 
 static int64_t now(void) { return platform.now_us(); }
@@ -38,8 +38,30 @@ static const char *lock(const char *reason)
     return reason;
 }
 
+/* Observe continuity during commissioning only. Not proof of motor identity
+ * or physical power history; the operator must repower the same motor. */
+static void track_configuration(const CanFrame *f)
+{
+    if (!configuration.phase) return;
+    int64_t t = now();
+    bool gap = t - configuration.last_heartbeat > 1500000;
+    if (configuration.phase == 1 && gap) configuration.continuity_lost = true;
+    if (configuration.phase == 2 && gap) configuration.interruption_seen = true;
+    if (!f || f->id < 0x701U || f->id > 0x77EU) return;
+    uint8_t n = (uint8_t)(f->id - 0x700U);
+    if (configuration.phase == 1) {
+        if (n != configuration.active || f->dlc != 1 || f->data[0] != 5)
+            configuration.continuity_lost = true;
+        else configuration.last_heartbeat = t;
+    } else if ((n == configuration.active || n == configuration.target) && f->dlc == 1) {
+        if (f->data[0] == 0) configuration.interruption_seen = true;
+        configuration.last_heartbeat = t;
+    }
+}
+
 static const char *observe(Observation *o, const CanFrame *f)
 {
+    track_configuration(f);
     uint8_t node = (uint8_t)(f->id & 0x7FU);
     if (node < 1 || node > 126) return "UNEXPECTED_FRAME";
     uint16_t base = f->id & 0x780U;
@@ -84,15 +106,9 @@ void motor_service_idle(void)
         if (rc == CAN_BACKEND_WOULD_BLOCK) break;
         if (rc != CAN_BACKEND_OK) { lock("RX_BACKEND"); break; }
         if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
-        if (configuration.phase == 1 && f.id >= 0x701U && f.id <= 0x77EU) {
-            if (f.id != 0x700U + configuration.active || f.dlc != 1 ||
-                f.data[0] != 5 || now() - configuration.last_heartbeat > 1500000)
-                configuration.continuity_lost = true;
-            else configuration.last_heartbeat = now();
-        }
+        track_configuration(&f);
     }
-    if (configuration.phase == 1 && now() - configuration.last_heartbeat > 1500000)
-        configuration.continuity_lost = true;
+    track_configuration(NULL);
 }
 
 void motor_service_report_transport(void)
@@ -243,17 +259,24 @@ static const char *pending_route(Observation *o)
 const char *motor_service_detect(MotorDetection *result)
 {
     if (!result) return "INTERNAL";
-    if (configuration.phase == 2) return "REPOWER_REQUIRED";
     Observation o = {0};
     const char *e = discover(&o);
     if (e) return e;
     if (configuration.phase == 1 && (e = pending_route(&o))) return e;
+    if (configuration.phase == 2) {
+        if (!configuration.interruption_seen) return "REPOWER_REQUIRED";
+        if (o.node != configuration.target) return "NEW_NODE_NOT_ACTIVE";
+    }
     if ((e = snapshot(&o, result))) return e;
     if (configuration.phase == 1) {
         if (result->configured_node != configuration.target)
             return lock("ADDRESS_READBACK");
         configuration.last_heartbeat = o.last_heartbeat;
     } else if (result->configured_node != o.node) return "NODE_MISMATCH";
+    if (configuration.phase == 2) {
+        configuration.phase = 0;
+        result->phase = 3;
+    }
     return NULL;
 }
 
@@ -377,9 +400,13 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
         if ((e = read_object(&o, 0x2614, 2, &flag))) return e;
         if (flag == 2) {
             configuration.phase = 2;
+            configuration.last_heartbeat = o.last_heartbeat;
+            configuration.interruption_seen = false;
             if ((e = snapshot(&o, result))) return lock(e);
             if (result->configured_node != expected || result->save_flag != 2)
                 return lock("SAVE_READBACK");
+            configuration.last_heartbeat = o.last_heartbeat;
+            configuration.interruption_seen = false;
             return NULL;
         }
         if (flag > 2) return lock("SAVE_FLAG");
@@ -390,21 +417,4 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
         }
     } while (now() < deadline);
     return lock("SAVE_TIMEOUT");
-}
-
-/* Called only after operator confirms the documented motor repower.
- * This proves current address/route and readback, not electrical power history. */
-const char *motor_service_verify_node(MotorDetection *result)
-{
-    if (!result || configuration.phase != 2) return "NO_SAVED_ADDRESS";
-    Observation o = {0};
-    const char *e = discover(&o);
-    if (e) return e;
-    if (o.node != configuration.target) return "NEW_NODE_NOT_ACTIVE";
-    if ((e = snapshot(&o, result))) return e;
-    if (result->configured_node != configuration.target)
-        return lock("ADDRESS_READBACK");
-    configuration.phase = 0;
-    result->phase = 3; // Verified event, not a permanent saved-state claim.
-    return NULL;
 }

@@ -1,7 +1,7 @@
 """Motor operations only; shared connection owns transport and handshake."""
 from ...communication.protocol import (
     detect_command, parse_detection, apply_node_command, parse_applied,
-    save_node_command, parse_saved, verify_node_command, parse_verified,
+    save_node_command, parse_saved,
 )
 
 
@@ -21,6 +21,3 @@ class MotorService:
         return self.connection.request(
             lambda rid: save_node_command(rid, target),
             lambda line, rid: parse_saved(line, rid, target), 15)
-
-    def verify_node(self):
-        return self.connection.request(verify_node_command, parse_verified, 8)

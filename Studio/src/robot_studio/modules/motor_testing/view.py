@@ -92,7 +92,7 @@ class MotorTestingView(QWidget):
         self.config_status.setText({0: "Address observed; saved address not independently verified.",
                                     1: "Applied and read back; not saved by Studio. Keep the same motor connected.",
                                     2: "Save completed; repower motor before verification.",
-                                    3: "New address verified after operator-confirmed repower."}[result.phase])
+                                    3: "New address detected after observed communication interruption."}[result.phase])
         self.new_node.setValue(result.configured_node)
         for key, value in values.items():
             self.labels[key].setText(value)

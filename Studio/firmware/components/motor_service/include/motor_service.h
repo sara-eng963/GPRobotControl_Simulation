@@ -33,4 +33,3 @@ const char *motor_service_detect(MotorDetection *result);
 /* Single isolated actuator; no drive-control or reset commands. */
 const char *motor_service_apply_node(uint8_t expected, uint8_t target, MotorDetection *result);
 const char *motor_service_save_node(uint8_t expected, MotorDetection *result);
-const char *motor_service_verify_node(MotorDetection *result);

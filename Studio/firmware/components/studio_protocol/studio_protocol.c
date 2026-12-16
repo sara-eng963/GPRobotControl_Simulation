@@ -33,12 +33,11 @@ void studio_dispatch(const char *line)
     bool recover = len == 11 && !memcmp(line, "CAN_RECOVER", len);
     bool apply = len == 10 && !memcmp(line, "APPLY_NODE", len);
     bool save = len == 9 && !memcmp(line, "SAVE_NODE", len);
-    bool verify = len == 11 && !memcmp(line, "VERIFY_NODE", len);
     if (apply || save) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
-    if (*p || !(hello || detect || recover || apply || save || verify)) return;
+    if (*p || !(hello || detect || recover || apply || save)) return;
     if (hello) {
         printf("STUDIO,3,%" PRIu32 ",READY\n", id);
         fflush(stdout);
@@ -54,7 +53,7 @@ void studio_dispatch(const char *line)
     MotorDetection r = {0};
     const char *e = apply ? motor_service_apply_node((uint8_t)a, (uint8_t)b, &r) :
         save ? motor_service_save_node((uint8_t)a, &r) :
-        verify ? motor_service_verify_node(&r) : motor_service_detect(&r);
+        motor_service_detect(&r);
     if (e) {
         motor_service_report_transport();
         printf("STUDIO,3,%" PRIu32 ",ERR,%s\n", id, e);

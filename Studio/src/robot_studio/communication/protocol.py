@@ -69,10 +69,6 @@ def save_node_command(request_id, target):
     return f"{_command('SAVE_NODE', request_id)},{_node(target)}"
 
 
-def verify_node_command(request_id):
-    return _command("VERIFY_NODE", request_id)
-
-
 def ready_request_id(line):
     parts = line.split(",")
     if len(parts) != 4 or parts[:2] != ["STUDIO", VERSION] or parts[3] != "READY":
@@ -132,11 +128,4 @@ def parse_saved(line, request_id, target):
     r = parse_detection(line, request_id)
     if r.phase != 2 or r.save_flag != 2 or r.configured_node != target:
         raise ProtocolError("Address save result mismatch")
-    return r
-
-
-def parse_verified(line, request_id):
-    r = parse_detection(line, request_id)
-    if r.phase != 3:
-        raise ProtocolError("Address verification result mismatch")
     return r

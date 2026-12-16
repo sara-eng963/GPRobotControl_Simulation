@@ -79,7 +79,7 @@ MCU: Entry point -> Studio protocol -> Motor service -> CAN interface
                                                         AVATAR motor
 ```
 
-Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE, SAVE_NODE and VERIFY_NODE commands; no periodic READY announcements. DETECT runs synchronously. Only explicit AVATAR address and parameter-save downloads are allowed; no enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
+Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE and SAVE_NODE commands; no periodic READY announcements. DETECT runs synchronously. Only explicit AVATAR address and parameter-save downloads are allowed; no enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
 
 ## 5. Current platform: ESP32
 

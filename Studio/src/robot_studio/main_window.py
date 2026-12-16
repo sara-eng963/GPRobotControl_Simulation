@@ -19,7 +19,6 @@ class MainWindow(QMainWindow):
         self._connected = False
         self._busy = False
         self._result = None
-        self._repower_pending = False
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(QLabel("Motor Testing"))
@@ -60,7 +59,7 @@ class MainWindow(QMainWindow):
         self.refresh.clicked.connect(self._refresh_ports)
         self.connect_button.clicked.connect(self._toggle_connection)
         self.recover_button.clicked.connect(self._recover_can)
-        self.view.detect_requested.connect(self._detect)
+        self.view.detect_requested.connect(lambda: self._start("detect"))
         self.view.apply_requested.connect(self._apply_node)
         self.view.save_requested.connect(self._save_node)
         self.view.new_node.valueChanged.connect(self._controls)
@@ -87,7 +86,7 @@ class MainWindow(QMainWindow):
         self.view.detect_button.setEnabled(self._connected and not self._busy)
         self.recover_button.setEnabled(self._connected and not self._busy)
         ready = self._connected and not self._busy and self._result is not None
-        edit = ready and self._result.phase in (0, 3) and not self._repower_pending
+        edit = ready and self._result.phase in (0, 3)
         self.view.new_node.setEnabled(bool(edit))
         self.view.apply_button.setEnabled(bool(edit and self.view.new_node.value() != self._result.configured_node))
         self.view.save_button.setEnabled(bool(ready and self._result.phase == 1))
@@ -113,15 +112,6 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
-
-    def _detect(self):
-        if self._repower_pending:
-            if self._confirm("Verify new node ID",
-                "Confirm that you have safely repowered the same motor, "
-                "with independent torque isolation maintained. Verify its new node ID?"):
-                self._start("verify_node")
-        else:
-            self._start("detect")
 
     def _apply_node(self):
         if self._result is None or self._result.phase not in (0, 3):
@@ -149,8 +139,7 @@ class MainWindow(QMainWindow):
         self.view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
                              "detect": "Detecting motor...", "recover_can": "Recovering CAN...",
-                             "apply_node": "Applying address...", "save_node": "Saving parameters...",
-                             "verify_node": "Verifying new address..."}[action])
+                             "apply_node": "Applying address...", "save_node": "Saving parameters..."}[action])
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
@@ -166,7 +155,6 @@ class MainWindow(QMainWindow):
             self.status.setText("CAN transport qualified; detect motor separately")
         else:
             self._result = result
-            self._repower_pending = result.phase == 2
             self.view.show_detection(result)
             self.status.setText({1: "Address applied; Save separately",
                                  2: "Saved; repower required",
@@ -182,10 +170,6 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._connected = connected
         self._result = None
-        if message == 'REPOWER_REQUIRED':
-            self._repower_pending = True
-        elif message == 'NO_SAVED_ADDRESS':
-            self._repower_pending = False
         self.view.clear()
         self.status.setText("Error: " + message)
         self.log.appendPlainText("ERROR: " + message)
