@@ -51,6 +51,7 @@ static const char *mode_heartbeat(void);
 static void mode7_tick(void);
 static const char *mode7_prepare(void);
 static const char *mode7_restore(void);
+static const char *mode7_quiesce(bool stopped);
 
 /* One commissioning operation at a time, held in MCU RAM, never auto-saved.
  * A live heartbeat can change before the stored address is activated. */
@@ -729,6 +730,30 @@ static void mode_fault(const char *reason)
         motor_service_mode_stop();
         return;
     }
+    /* Common fault disposition. Only an explicitly qualified local timing
+     * miss may use normal disabled cleanup; all other faults stay locked. */
+    bool clean= !lock_reason && platform.transport_clean() &&
+        fresh(&test.obs) && test.obs.nmt==5;
+    const char *cleanup_error=NULL;
+    if(test.stage==2 && test.m7_configured && !test.m7_disable_attempted &&
+        motor_lifecycle_clean_timing_fault(reason,test.status.mode,clean,
+            test.m7.pending,test.m7.cycles,test.m7.rpdo_count,test.m7.sync_count)) {
+        cleanup_error=mode7_quiesce(true);
+        if(!cleanup_error) {
+            test.status.state=MODE_FAULT;
+            test.status.reason="RECOVERABLE_TIMING_FAULT";
+            test.finalizing=false;
+            atomic_store(&stop_requested,false);
+            if(test.end_after_stop || now()>test.lease) {
+                test.heartbeat=false;
+                test.status.reason="RECOVERABLE_TIMING_OFFLINE";
+            }
+            printf("MOTOR_LIFECYCLE,FAULT_QUIESCED,reason=%s,disable=verified,sync=0,configuration=restored,rearm=0\n",reason);
+            fflush(stdout);
+            return;
+        }
+        reason=cleanup_error;
+    }
     /* Only a clean, unambiguous route permits a terminal disable attempt. */
     if (test.armed && !lock_reason && platform.transport_clean() && fresh(&test.obs) &&
         (test.status.mode!=7 || !test.m7_disable_attempted)) {
@@ -743,6 +768,10 @@ static void mode_fault(const char *reason)
     test.finalizing=false;
     test.status.state=MODE_FAULT;
     test.status.reason=lock(reason);
+    if(cleanup_error) {
+        printf("MOTOR_LIFECYCLE,FAULT_CLEANUP_FAILED,%s\n",cleanup_error);
+        fflush(stdout);
+    }
 }
 static const char *mode_common(void)
 {
@@ -873,6 +902,8 @@ const char *motor_service_mode_end(void)
     test.heartbeat=false;
     atomic_store(&stop_requested,false);
     if (test.status.state!=MODE_FAULT) test.status.state=MODE_OFF;
+    else if(test.status.reason && !strcmp(test.status.reason,"RECOVERABLE_TIMING_FAULT"))
+        test.status.reason="RECOVERABLE_TIMING_OFFLINE";
     return NULL;
 }
 void motor_service_mode_status(MotorModeStatus *result)
@@ -1349,35 +1380,7 @@ static const char *mode7_finish(bool stopped)
 
 static void mode7_abort(const char *reason)
 {
-    bool clean= !lock_reason && platform.transport_clean() &&
-        fresh(&test.obs) && test.obs.nmt==5;
-    if(test.stage==2 && test.m7_configured && !test.m7_disable_attempted &&
-        motor_lifecycle_clean_timing_fault(reason,test.status.mode,clean,
-            test.m7.pending,test.m7.cycles,test.m7.rpdo_count,test.m7.sync_count)) {
-        const char *e=mode7_quiesce(true);
-        if(!e) {
-            // Retain the failed test and the healthy communication session.
-            // Only a subsequent explicit Initialize may leave this fault.
-            test.status.state=MODE_FAULT;
-            test.status.reason="RECOVERABLE_TIMING_FAULT";
-            test.finalizing=false;
-            atomic_store(&stop_requested,false);
-            if(test.end_after_stop || now()>test.lease) {
-                test.heartbeat=false;
-                test.status.reason="RECOVERABLE_TIMING_OFFLINE";
-            }
-            mode7_report(reason);
-            printf("MOTOR_LIFECYCLE,FAULT_QUIESCED,disable=verified,sync=0,configuration=restored,rearm=0\n");
-            fflush(stdout);
-            return;
-        }
-        printf("MOTOR_LIFECYCLE,FAULT_CLEANUP_FAILED,%s\n",e);
-        fflush(stdout);
-        mode_fault(e);
-    } else {
-        // Pending, uncertain, electrical or protocol faults remain locked.
-        mode_fault(reason);
-    }
+    mode_fault(reason);
     mode7_report(reason);
 }
 bool motor_service_realtime(void)

@@ -57,13 +57,13 @@ MotorEntry motor_lifecycle_classify(const MotorInitReport *s, uint8_t expected, 
      * The existing operator confirmation establishes history/isolation;
      * matching registers alone do not prove clearance of hidden demands. */
     if (s->nmt == 4 && s->cw == 0 && s->pwm == 0 &&
-        (s->sw == 0x0414 || s->sw == 0x0434) && s->alarm == 0x0020 &&
+        motor_lifecycle_disabled_status(s->sw) && s->alarm == 0x0020 &&
         mode_ok && s->current_limit == 3503 &&
         (s->consumer == 0x007f03e8 || s->consumer == 0x007f07d0))
         return ENTRY_WATCHDOG;
     if (s->alarm) return ENTRY_BLOCKED;
     if ((s->nmt == 5 || s->nmt == 127) && s->cw == 0 && !s->pwm &&
-        (s->sw == 0x0414 || s->sw == 0x0434) &&
+        motor_lifecycle_disabled_status(s->sw) &&
         mode_ok)
         return ENTRY_DISABLED;
     if (s->nmt == 5 && s->cw == 2 && s->sw == 0x0414 &&
@@ -123,7 +123,9 @@ const char *motor_lifecycle_normalize_sync(const MotorInitIo *io,uint8_t expecte
         motor_lifecycle_classify(sample,expected,confirmed)!=ENTRY_DISABLED)
         return "INIT_PENDING_CLEARANCE_REQUIRED";
     const char *e;
-    MotorInitReport before=*sample;
+    MotorInitReport before=*anchor;
+    before.nmt=sample->nmt;
+    if(!motor_lifecycle_unchanged(&before,sample)) return "INIT_SYNC_ENTRY_DRIFT";
     if(sample->nmt==5 && (e=io->preoperational(io->context))) return e;
     if((e=motor_lifecycle_snapshot(io,sample))) return e;
     before.nmt=127;
@@ -139,7 +141,9 @@ const char *motor_lifecycle_normalize_sync(const MotorInitIo *io,uint8_t expecte
         if(motor_lifecycle_classify(sample,expected,confirmed)!=ENTRY_DISABLED ||
             !motor_lifecycle_unchanged(&before,sample)) return "INIT_SYNC_READBACK";
     }
-    *anchor=*sample;
+    // Keep the original position reference across normalization.
+    anchor->sync=0;
+    anchor->nmt=127;
     return NULL;
 }
 
