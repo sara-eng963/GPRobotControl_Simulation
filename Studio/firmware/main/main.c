@@ -98,7 +98,11 @@ void app_main(void)
     for (;;) {
         // This task owns all CAN operations and command responses, as before.
         // The receiver can keep accepting bytes while a command is executing.
-        if (atomic_load(&queue_fault)) (void)motor_service_mode_end();
+        if (atomic_load(&queue_fault)) {
+            if(motor_service_realtime()) motor_service_signal_stop();
+            (void)motor_service_mode_end();
+            motor_service_idle();
+        }
         if (atomic_load(&queue_fault)) {
             if (!fault_reported) {
                 puts("STUDIO_LINK_FAULT,COMMAND_QUEUE_OVERFLOW");

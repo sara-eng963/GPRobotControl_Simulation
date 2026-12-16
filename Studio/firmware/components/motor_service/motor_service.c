@@ -1236,7 +1236,9 @@ static const char *mode7_restore(void)
     if((e=mode_read(0x261c,0,2,&sync))) return e;
     if(sync>1) return "MODE7_SYNC_STATE";
     if(sync && (e=mode_wr(0x261c,2,0))) return e;
-    if((e=mode7_type(test.m7_previous_type)) ||
+    uint32_t type=0;
+    if((e=mode_read(0x1403,2,1,&type))) return e;
+    if((type!=test.m7_previous_type && (e=mode7_type(test.m7_previous_type))) ||
         (e=mode7_mapping(test.m7_previous_type)) ||
         (e=mode_eq(0x261c,0,2,0)) || (e=mode_disabled()) ||
         (e=mode_operational()) || (e=mode_disabled())) return e;
@@ -1308,6 +1310,7 @@ static const char *mode7_finish(bool stopped)
 {
     const char *e;
     if(test.m7.pending) return "MODE7_PENDING_TARGET";
+    test.status.state=MODE_STOPPING;
     if(test.armed) {
         test.m7_disable_attempted=true;
         if((e=mode_wr(0x6040,2,0)) || (e=mode_eq(0x2613,0,2,0))) return e;
@@ -1322,6 +1325,10 @@ static const char *mode7_finish(bool stopped)
             (e=mode_eq(0x261c,0,2,1))) return e;
     }
     if((e=mode7_restore())) return e;
+    if(distance(signed32(test.status.position),anchor)>32) return "MODE7_EXIT_POSITION";
+    // A Stop received during final readback changes the terminal outcome.
+    stopped=stopped || atomic_load(&stop_requested);
+    atomic_store(&stop_requested,false);
     // No automatic restart; another Prepare/Start is a separate test.
     mode_finish_verified(stopped);
     mode7_report(stopped?"STOPPED":"COMPLETE");
@@ -1353,7 +1360,8 @@ static void mode7_tick(void)
             motor_service_mode_stop(); return;
         }
         test.armed=true;
-        if((e=mode_wr(0x6040,2,6)) || (e=mode7_stationary(test.reference,false)) ||
+        if((e=mode_wr(0x6040,2,6)) || (e=mode_eq(0x6041,0,2,0x0434)) ||
+            (e=mode7_stationary(test.reference,false)) ||
             (e=mode_wr(0x6040,2,7)) || (e=mode7_stationary(test.reference,true)) ||
             (e=mode_wr(0x6040,2,15)) || (e=mode7_stationary(test.reference,true))) {
             mode7_abort(e); return;
