@@ -21,6 +21,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._result = None
         self._mode_node = None
+        self._motion_state = 0
         central = QWidget()
         layout = QVBoxLayout(central)
         row = QHBoxLayout()
@@ -56,6 +57,7 @@ class MainWindow(QMainWindow):
         self.worker.completed.connect(self._completed)
         self.worker.failed.connect(self._failed)
         self.worker.log.connect(self.log.appendPlainText)
+        self.worker.mode_status.connect(self._mode_status)
         self.thread.started.connect(self.worker.start_monitor)
         self.thread.finished.connect(self.worker.shutdown)
         self.thread.finished.connect(self.worker.deleteLater)
@@ -69,6 +71,10 @@ class MainWindow(QMainWindow):
         self.view.save_requested.connect(self._save_node)
         self.view.new_node.valueChanged.connect(self._controls)
         self.mode_view.initialize_requested.connect(self._initialize_motor)
+        self.mode_view.prepare_requested.connect(lambda: self._start('mode_prepare',(self.mode_view.mode.currentData(),)))
+        self.mode_view.start_requested.connect(lambda: self._start('mode_start'))
+        self.mode_view.stop_requested.connect(lambda: self._start('mode_stop'))
+        self.mode_view.settings_changed.connect(self._settings_changed)
         self._refresh_ports()
 
     def _refresh_ports(self):
@@ -86,12 +92,13 @@ class MainWindow(QMainWindow):
     def _controls(self):
         self.ports.setEnabled(not self._connected and not self._busy)
         self.refresh.setEnabled(not self._connected and not self._busy)
-        self.connect_button.setEnabled(not self._busy and (
+        moving = self._motion_state in (3,4)
+        self.connect_button.setEnabled(not self._busy and not moving and (
             self._connected or self.ports.count() > 0))
         self.connect_button.setText("Disconnect" if self._connected else "Connect")
-        self.view.detect_button.setEnabled(self._connected and not self._busy)
-        self.recover_button.setEnabled(self._connected and not self._busy)
-        ready = self._connected and not self._busy and self._result is not None
+        self.view.detect_button.setEnabled(self._connected and not self._busy and not moving)
+        self.recover_button.setEnabled(self._connected and not self._busy and not moving)
+        ready = self._connected and not self._busy and not moving and self._result is not None
         edit = ready and self._result.phase in (0, 3)
         self.view.new_node.setEnabled(bool(edit))
         self.view.apply_button.setEnabled(bool(edit and self.view.new_node.value() != self._result.configured_node))
@@ -149,18 +156,33 @@ class MainWindow(QMainWindow):
             "Apply the selected temporary common configuration and verify disable?"):
             self._start("initialize_motor", (self._mode_node, self.mode_view.settings()))
 
+    def _settings_changed(self):
+        self.status.setText("Settings changed; initialize again to apply.")
+
+    def _mode_status(self, result):
+        self._motion_state = result.state
+        self.mode_view.show_mode_state(result)
+        if result.state == 6:
+            self.status.setText("Mode fault: " + result.reason)
+        elif result.state in (3,4,5,7):
+            self.status.setText({3:"Mode running",4:"Stopping motor",5:"Test complete; drive disabled",7:"Stopped; drive disabled"}[result.state])
+        self._controls()
+
     def _start(self, action, args=()):
         if self._busy:
             return
         self._busy = True
-        self._result = None
-        self._mode_node = None
-        self.view.clear()
-        self.mode_view.clear()
+        if not action.startswith("mode_"):
+            self._result = None
+            self._mode_node = None
+            self._motion_state = 0
+            self.view.clear()
+            self.mode_view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
                              "detect": "Detecting motor...", "recover_can": "Recovering CAN...",
                              "apply_node": "Applying address...", "save_node": "Saving parameters...",
-                             "initialize_motor": "Initializing motor..."}[action])
+                             "initialize_motor": "Initializing motor...", "mode_prepare": "Preparing mode...",
+                             "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
@@ -174,7 +196,10 @@ class MainWindow(QMainWindow):
             self.status.setText("Disconnected")
         elif action == "recover_can":
             self.status.setText("CAN transport qualified; detect motor separately")
+        elif action.startswith("mode_"):
+            self._mode_status(result)
         elif action == "initialize_motor":
+            self._motion_state = 1
             self._mode_node = result.node
             self.status.setText("Common configuration verified; drive not enabled")
         else:
@@ -196,6 +221,12 @@ class MainWindow(QMainWindow):
     def _failed(self, action, message, connected):
         self._busy = False
         self._connected = connected
+        if connected and action in ("mode_prepare", "mode_start", "mode_stop"):
+            self.status.setText("Error: " + message)
+            self.log.appendPlainText("ERROR: " + message)
+            self._controls()
+            return
+        self._motion_state = 0
         self._result = None
         self._mode_node = None
         self.view.clear()
@@ -205,8 +236,8 @@ class MainWindow(QMainWindow):
         self._controls()
 
     def closeEvent(self, event):
-        if self._busy:
-            self.status.setText("Operation in progress; close after completion.")
+        if self._busy or self._motion_state in (3,4):
+            self.status.setText("Operation in progress; stop the motor before closing.")
             event.ignore()
             return
         self.thread.quit()

@@ -34,7 +34,12 @@ void studio_dispatch(const char *line)
     bool apply = len == 10 && !memcmp(line, "APPLY_NODE", len);
     bool save = len == 9 && !memcmp(line, "SAVE_NODE", len);
     bool init = len == 10 && !memcmp(line, "MOTOR_INIT", len);
-    if (apply || save || init) {
+    bool prepare = len == 12 && !memcmp(line,"MODE_PREPARE",len);
+    bool start = len == 10 && !memcmp(line,"MODE_START",len);
+    bool stop = len == 9 && !memcmp(line,"MODE_STOP",len);
+    bool status = len == 11 && !memcmp(line,"MODE_STATUS",len);
+    bool end = len == 8 && !memcmp(line,"MODE_END",len);
+    if (apply || save || init || prepare) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
@@ -45,7 +50,26 @@ void studio_dispatch(const char *line)
         for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i)
             if (*p++ != ',' || !decimal(&p, fields[i])) return;
     }
-    if (*p || !(hello || detect || recover || apply || save || init)) return;
+    if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end)) return;
+    if (prepare || start || stop || status || end) {
+        const char *e=prepare?motor_service_mode_prepare((uint8_t)a):
+            start?motor_service_mode_start():stop?motor_service_mode_stop():
+            end?motor_service_mode_end():NULL;
+        if (e) printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e);
+        else {
+            MotorModeStatus s={0};
+            motor_service_mode_status(&s);
+            printf("STUDIO,3,%" PRIu32 ",MODE_STATE,%u,%u,%u,%u,%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%s\n",
+                id,(unsigned)s.state,(unsigned)s.mode,s.step,s.total,
+                s.position,s.velocity,s.statusword,s.reason);
+        }
+        fflush(stdout);
+        return;
+    }
+    if (!init) {
+        const char *e=motor_service_mode_end();
+        if (e) { printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e); fflush(stdout); return; }
+    }
     if (hello) {
         printf("STUDIO,3,%" PRIu32 ",READY\n", id);
         fflush(stdout);

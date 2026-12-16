@@ -1,7 +1,7 @@
-"""Application coordinator; queued Qt slots and one serial owner."""
+"""Application coordinator; queued Qt slots and a single serial owner."""
+import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
-
 from .communication.connection import Connection
 from .communication.protocol import DeviceError, recover_command, parse_recovery
 from .modules.motor_testing.service import MotorService
@@ -12,6 +12,7 @@ class Worker(QObject):
     completed = Signal(str, object)
     failed = Signal(str, str, bool)
     log = Signal(str)
+    mode_status = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -20,10 +21,12 @@ class Worker(QObject):
         self._modes = ModeTestingService(self._connection)
         self._timer = None
         self._action = None
+        self._mode_session = False
+        self._queued = None
+        self._next_status = 0.0
 
     @Slot()
     def start_monitor(self):
-        # Timer is constructed, started and stopped in the worker thread.
         self._timer = QTimer(self)
         self._timer.setInterval(10)
         self._timer.timeout.connect(self._poll)
@@ -31,12 +34,16 @@ class Worker(QObject):
 
     def _failure(self, action, exc):
         self._action = None
+        queued, self._queued = self._queued, None
         if not isinstance(exc, DeviceError):
+            self._mode_session = False
             try:
                 self._connection.close()
             except Exception as close_error:
                 self.log.emit(str(close_error))
-        self.failed.emit(action, str(exc), self._connection.connected)
+        elif action not in ("mode_prepare", "mode_start", "mode_stop"):
+            self._mode_session = False
+        self.failed.emit(queued[0] if queued else action, str(exc), self._connection.connected)
 
     @Slot()
     def _poll(self):
@@ -46,7 +53,26 @@ class Worker(QObject):
                 action, self._action = self._action, None
                 if action is None:
                     raise RuntimeError("Response without an active operation")
-                self.completed.emit(action, completion.value)
+                if action == "initialize_motor":
+                    self._mode_session = True
+                    self._next_status = 0.0
+                if action == "mode_status":
+                    self.mode_status.emit(completion.value)
+                    self._mode_session = completion.value.state not in (0, 6)
+                elif action == "disconnect":
+                    self._connection.close()
+                    self._mode_session = False
+                    self.completed.emit(action, None)
+                else:
+                    self.completed.emit(action, completion.value)
+                if self._queued is not None:
+                    queued, self._queued = self._queued, None
+                    self.execute(*queued)
+            elif (self._mode_session and not self._connection.pending and
+                  self._action is None and time.monotonic() >= self._next_status):
+                self._next_status = time.monotonic() + 0.25
+                self._action = "mode_status"
+                self._modes.operation("STATUS")
         except Exception as exc:
             self._failure(self._action or "connection", exc)
 
@@ -55,6 +81,8 @@ class Worker(QObject):
         if self._timer is not None:
             self._timer.stop()
         self._action = None
+        self._queued = None
+        self._mode_session = False
         try:
             self._connection.close()
         except Exception as exc:
@@ -62,16 +90,22 @@ class Worker(QObject):
 
     @Slot(str, str, object)
     def execute(self, action, port, args):
+        if self._action == "mode_status" and self._queued is None:
+            self._queued = (action, port, args)
+            return
         if self._action is not None or self._connection.pending:
-            # Keep the outstanding operation intact. The GUI admits one
-            # ordinary request at a time; future motion START must ACK early.
             self.log.emit("Ignored concurrent ordinary operation: " + action)
             return
         self._action = action
+        if action not in ("initialize_motor", "mode_prepare", "mode_start", "mode_stop", "disconnect"):
+            self._mode_session = False
         try:
             if action == "connect":
                 self._connection.connect(port)
             elif action == "disconnect":
+                if self._mode_session:
+                    self._modes.operation("END")
+                    return
                 self._connection.close()
                 self._action = None
                 self.completed.emit(action, None)
@@ -84,6 +118,8 @@ class Worker(QObject):
                 self._motor.save_node(*args)
             elif action == "initialize_motor":
                 self._modes.initialize(*args)
+            elif action in ("mode_prepare", "mode_start", "mode_stop"):
+                self._modes.operation(action[5:].upper(), *args)
             elif action == "detect":
                 self._motor.detect()
             else:

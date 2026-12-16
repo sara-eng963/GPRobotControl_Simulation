@@ -1,5 +1,5 @@
 """Mode Testing uses the existing shared serial connection."""
-from ...communication.protocol import initialize_command, parse_initialized
+from ...communication.protocol import initialize_command, parse_initialized, mode_command, parse_mode_state
 
 
 class ModeTestingService:
@@ -10,3 +10,8 @@ class ModeTestingService:
         return self.connection.request(
             lambda rid: initialize_command(rid, node, settings),
             lambda line, rid: parse_initialized(line, rid, node, settings), 85)
+
+    def operation(self, name, mode=None):
+        return self.connection.request(
+            lambda rid: mode_command(rid, name, mode), parse_mode_state,
+            15 if name == "PREPARE" else 5)

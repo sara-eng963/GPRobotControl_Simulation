@@ -1,10 +1,12 @@
 /* Detection and explicit address commissioning based on D05/DADDR.
  * Single actuator/controller, independent torque isolation required.
- * Address/save and explicitly authorized common configuration; no enable or motion.
+ * Address/save, isolated initialization and explicit bench mode tests.
  */
 #include "motor_service.h"
 #include "canopen_sdo.h"
 #include "canopen_nmt.h"
+#include "canopen_heartbeat.h"
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -17,9 +19,24 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
-    bool preop_pending, initialization_changed;
+    bool preop_pending, start_pending, initialization_changed;
     int64_t last_heartbeat;
 } Observation;
+
+/* CAN ownership is unchanged. All session work runs on the CAN owner. */
+enum { MODE_OFF, MODE_READY, MODE_PREPARED, MODE_RUNNING, MODE_STOPPING,
+       MODE_COMPLETE, MODE_FAULT, MODE_STOPPED };
+static struct {
+    MotorModeStatus status;
+    Observation obs;
+    MotorInitSettings settings;
+    int64_t heartbeat_due, lease, deadline, steady;
+    int32_t reference, target;
+    unsigned stage, samples;
+    bool heartbeat, armed, end_after_stop;
+} test;
+static void mode_tick(void);
+static const char *mode_heartbeat(void);
 
 /* One commissioning operation at a time, held in MCU RAM, never auto-saved.
  * A live heartbeat can change before the stored address is activated. */
@@ -71,9 +88,11 @@ static const char *observe(Observation *o, const CanFrame *f)
         if (f->dlc != 1 || (f->data[0] != 4 && f->data[0] != 5 &&
                              f->data[0] != 127)) return "HEARTBEAT_STATE";
         if (o->heartbeats && o->nmt != f->data[0] &&
-            !(o->preop_pending && o->nmt == 5 && f->data[0] == 127))
+            !(o->preop_pending && o->nmt == 5 && f->data[0] == 127) &&
+            !(o->start_pending && o->nmt == 127 && f->data[0] == 5))
             return "HEARTBEAT_CHANGED";
         if (o->preop_pending && f->data[0] == 127) o->preop_pending = false;
+        if (o->start_pending && f->data[0] == 5) o->start_pending = false;
         o->nmt = f->data[0];
         o->heartbeats++;
         o->last_heartbeat = now();
@@ -104,6 +123,7 @@ bool motor_service_init(const MotorServicePlatform *dependencies)
 void motor_service_idle(void)
 {
     if (!initialized) return;
+    if (test.heartbeat) { mode_tick(); return; }
     // No SDO request is outstanding here. Stale/foreign SDO traffic is a fault.
     for (unsigned i = 0; i < 64; ++i) {
         CanFrame f = {0};
@@ -138,6 +158,8 @@ const char *motor_service_recover_transport(void)
 
 static const char *drain(Observation *o, bool exchange_started)
 {
+    const char *hb = mode_heartbeat();
+    if (hb) return hb;
     for (unsigned i = 0; i < 64; ++i) {
         CanFrame f = {0};
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
@@ -180,8 +202,18 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
                 (*value == 0x007f03e8 || *value == 0x007f07d0)) ||
              (sub == 0 && index == 0x6081 && (*value == 0 || *value == 100)) ||
              (sub == 0 && index == 0x6083 && (*value == 100 || *value == 1000)))));
-    if (write && !(address_write || init_write)) return lock("WRITE_ALLOWLIST");
+    /* Internal mode executor only; no generic host register downloads. */
+    bool mode_write = write && o == &test.obs && sub == 0 &&
+        ((index == 0x6060 && width == 1 && (*value == 1 || *value == 3) &&
+            test.status.state != MODE_RUNNING && test.status.state != MODE_STOPPING) ||
+         (index == 0x6040 && width == 2 &&
+            (*value == 0 || *value == 15 || *value == 47 || *value == 79 ||
+             *value == 95 || *value == 0x10f)) ||
+         (width == 4 && (index == 0x607a || index == 0x60ff)));
+    if (write && !(address_write || init_write || mode_write)) return lock("WRITE_ALLOWLIST");
     bool built = !write ? canopen_sdo_build_read(o->request_node, index, sub, &request) :
+        width == 1 ? canopen_sdo_build_write_u8(o->request_node, index, sub,
+                                              (uint8_t)*value, &request) :
         width == 2 ? canopen_sdo_build_write_u16(o->request_node, index, sub,
                                                (uint16_t)*value, &request) :
         width == 4 ? canopen_sdo_build_write_u32(o->request_node, index, sub,
@@ -191,6 +223,8 @@ static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
         return lock("SDO_TX");
     const int64_t deadline = now() + 250000;
     while (now() < deadline) {
+        e = mode_heartbeat();
+        if (e) return e;
         CanFrame f = {0};
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK) { platform.wait(); continue; }
@@ -514,14 +548,370 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
 {
     if (!result || expected < 1 || expected > 126) return "INVALID_NODE";
     if (configuration.phase) return "CONFIGURATION_PENDING";
-    Observation o = {0};
-    const char *e = discover(&o);
-    if (e) return e;
-    if (o.node != expected) return "NODE_CHANGED";
-    MotorInitIo io = {.context=&o, .read=init_read, .disable=init_disable,
+    if (test.status.state == MODE_RUNNING || test.status.state == MODE_STOPPING)
+        return "MODE_RUNNING";
+    Observation local = {0};
+    Observation *o = &local;
+    const char *e;
+    if (test.heartbeat) {
+        o = &test.obs;
+        if ((e = drain(o, true))) return e;
+    } else if ((e = discover(o))) return e;
+    if (o->node != expected) return "NODE_CHANGED";
+    o->initialization_changed = false;
+    MotorInitIo io = {.context=o, .read=init_read, .disable=init_disable,
                       .configure=init_configure, .preoperational=init_preoperational,
                       .pause=init_pause, .nmt=init_nmt};
     e = motor_initialization_run(&io, expected, settings, result);
-    if (e && o.initialization_changed) return lock(e);
+    if (e) {
+        test.heartbeat = false;
+        test.status.state = MODE_FAULT;
+        test.status.reason = e;
+        if (o->initialization_changed) return lock(e);
+        return e;
+    }
+    test.obs = *o;
+    test.settings = *settings;
+    test.status = (MotorModeStatus){.state=MODE_READY,.position=result->position,
+        .velocity=result->velocity,.statusword=result->sw,.reason="NONE"};
+    test.armed = false;
+    test.end_after_stop = false;
+    test.heartbeat = true;
+    test.heartbeat_due = now();
+    test.lease = now() + 3000000;
+    e = mode_heartbeat();
+    if (e) { test.heartbeat=false; test.status.state=MODE_FAULT; test.status.reason=e; }
     return e;
+}
+
+/* Node 127 heartbeat, nominal 100 ms, throughout a healthy initialized
+ * session. Never automatically restore it after a fault. */
+static const char *mode_heartbeat(void)
+{
+    if (!test.heartbeat) return NULL;
+    if (lock_reason || !platform.transport_clean()) return lock("MODE_TRANSPORT");
+    if (now() < test.heartbeat_due) return NULL;
+    CanFrame frame = {0};
+    if (!canopen_heartbeat_build(127, CANOPEN_HEARTBEAT_OPERATIONAL, &frame) ||
+        can_backend_send(&platform.can, &frame) != CAN_BACKEND_OK)
+        return lock("CONTROLLER_HEARTBEAT_TX");
+    test.heartbeat_due = now() + 100000;
+    return NULL;
+}
+
+static int32_t signed32(uint32_t v)
+{
+    return v <= INT32_MAX ? (int32_t)v : (int32_t)((int64_t)v - INT64_C(4294967296));
+}
+static int32_t signed16(uint32_t v) { return v < 32768 ? (int32_t)v : (int32_t)v - 65536; }
+static int64_t distance(int32_t a, int32_t b)
+{
+    int64_t d = (int64_t)a - b;
+    return d < 0 ? -d : d;
+}
+static bool speed_idle(void) { return distance(signed16(test.status.velocity),0) <= 1; }
+static bool enabled(void) { return (test.status.statusword & 0x3fU) == 0x37U; }
+static const char *mode_read(uint16_t idx, uint8_t sub, uint8_t width, uint32_t *value)
+{
+    return exchange_sub(&test.obs, idx, sub, width, false, value, false, false);
+}
+static const char *mode_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t value)
+{
+    uint32_t actual = 0;
+    const char *e = mode_read(idx,sub,width,&actual);
+    return e ? e : actual == value ? NULL : "MODE_READBACK";
+}
+static const char *mode_wr(uint16_t idx,uint8_t width,uint32_t value)
+{
+    const char *e = exchange_sub(&test.obs,idx,0,width,true,&value,false,false);
+    return e ? e : mode_eq(idx,0,width,value);
+}
+static const char *mode_sample(void)
+{
+    uint32_t alarm=0, voltage=0;
+    const char *e;
+    if ((e=mode_read(0x6064,0,4,&test.status.position)) ||
+        (e=mode_read(0x606c,0,2,&test.status.velocity)) ||
+        (e=mode_read(0x6041,0,2,&test.status.statusword)) ||
+        (e=mode_read(0x260e,0,2,&alarm)) ||
+        (e=mode_read(0x6079,0,2,&voltage))) return e;
+    if (alarm || (test.status.statusword & 8U)) return "MOTOR_ALARM";
+    if (voltage * 10U < 324U*327U || voltage * 10U > 396U*327U)
+        return "MOTOR_VOLTAGE";
+    return NULL;
+}
+static const char *mode_disabled(void)
+{
+    const char *e;
+    if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
+        (e=mode_sample())) return e;
+    return speed_idle() && (test.status.statusword==0x0414 ||
+        test.status.statusword==0x0434) ? NULL : "MODE_NOT_DISABLED";
+}
+static void mode_fault(const char *reason)
+{
+    /* Only a clean, unambiguous route permits a terminal disable attempt. */
+    if (test.armed && !lock_reason && platform.transport_clean() && fresh(&test.obs)) {
+        const char *e = mode_wr(0x6040,2,0);
+        if (!e) e=mode_eq(0x2613,0,2,0);
+        printf("MODE_FAULT_DISABLE,%s\n",e ? e : "REGISTER_VERIFIED");
+        fflush(stdout);
+    }
+    test.heartbeat=false;
+    test.armed=false;
+    test.status.state=MODE_FAULT;
+    test.status.reason=lock(reason);
+}
+static const char *mode_common(void)
+{
+    const char *e;
+    if ((e=mode_eq(0x1017,0,2,test.settings.producer)) ||
+        (e=mode_eq(0x1016,1,4,0x007f0000U|test.settings.consumer_timeout)) ||
+        (e=mode_eq(0x261d,0,2,test.settings.current_limit)) ||
+        (e=mode_eq(0x6081,0,4,test.settings.profile_velocity)) ||
+        (e=mode_eq(0x6083,0,4,test.settings.profile_acceleration))) return e;
+    return NULL;
+}
+static const char *mode_operational(void)
+{
+    if (test.obs.nmt==5) return NULL;
+    if (test.obs.nmt!=127) return "MODE_NMT";
+    CanFrame frame={0};
+    if (!canopen_nmt_build(CANOPEN_NMT_START,test.obs.node,&frame)) return "MODE_NMT_BUILD";
+    test.obs.start_pending=true;
+    if (can_backend_send(&platform.can,&frame)!=CAN_BACKEND_OK) return lock("MODE_NMT_TX");
+    int64_t end=now()+2500000;
+    while (now()<end) {
+        const char *e=drain(&test.obs,true);
+        if (e) return e;
+        if (!test.obs.start_pending && test.obs.nmt==5) return NULL;
+        platform.wait();
+    }
+    return lock("MODE_NMT_TIMEOUT");
+}
+
+const char *motor_service_mode_prepare(uint8_t mode)
+{
+    if (!test.heartbeat || lock_reason) return "INITIALIZE_FIRST";
+    if (mode!=1 && mode!=3) return "MODE7_TIMING_NOT_QUALIFIED";
+    if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
+    if (mode==1 && !test.settings.profile_velocity) return "POSITION_SPEED_ZERO";
+    test.status.state=MODE_READY;
+    const char *e;
+    if ((e=mode_disabled()) || (e=mode_common()) || (e=mode_eq(0x261c,0,2,0))) {
+        mode_fault(e); return e;
+    }
+    test.reference=signed32(test.status.position);
+    if (test.reference < INT32_MIN+135168 || test.reference > INT32_MAX-135168)
+        return "POSITION_RANGE";
+    if ((e=mode_wr(0x60ff,4,0)) ||
+        (e=mode_wr(0x607a,4,(uint32_t)test.reference)) ||
+        (e=mode_wr(0x6060,1,mode)) || (e=mode_operational()) ||
+        (e=mode_disabled()) || (e=mode_common())) {
+        mode_fault(e); return e;
+    }
+    if (distance(signed32(test.status.position),test.reference)>32) {
+        mode_fault("PREPARE_POSITION"); return "PREPARE_POSITION";
+    }
+    test.status.mode=mode;
+    test.status.step=0;
+    test.status.total=mode==1 ? 10 : 16;
+    test.status.state=MODE_PREPARED;
+    test.status.reason="NONE";
+    test.lease=now()+3000000;
+    return NULL;
+}
+
+const char *motor_service_mode_start(void)
+{
+    if (!test.heartbeat || test.status.state!=MODE_PREPARED || lock_reason)
+        return "PREPARE_FIRST";
+    /* START response precedes enable. */
+    test.status.state=MODE_RUNNING;
+    test.stage=0;
+    test.samples=0;
+    test.steady=0;
+    test.status.step=0;
+    test.lease=now()+3000000;
+    test.end_after_stop=false;
+    return NULL;
+}
+const char *motor_service_mode_stop(void)
+{
+    if (test.status.state==MODE_RUNNING) {
+        test.status.state=MODE_STOPPING;
+        test.stage=0;
+        test.steady=0;
+        test.samples=0;
+    } else if (test.status.state==MODE_PREPARED) {
+        test.status.state=MODE_STOPPED;
+    }
+    return NULL;
+}
+const char *motor_service_mode_end(void)
+{
+    if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) {
+        test.end_after_stop=true;
+        motor_service_mode_stop();
+        return "MODE_STOPPING";
+    }
+    test.heartbeat=false;
+    if (test.status.state!=MODE_FAULT) test.status.state=MODE_OFF;
+    return NULL;
+}
+void motor_service_mode_status(MotorModeStatus *result)
+{
+    if (test.heartbeat) test.lease=now()+3000000;
+    *result=test.status;
+    if (!result->reason) result->reason="NONE";
+}
+
+/* Fixed original regression profiles. Common acceleration and speed
+ * settings remain owned by initialization. */
+static const int32_t position_offsets[]={131072,0,-131072,0,131072,0,-131072,0};
+static const int32_t velocity_demands[]={30,0,-30,0,30,0,-30,0,30,0,-30,0,30,50,30,0};
+
+static const char *mode_issue(void)
+{
+    const char *e;
+    unsigned k=test.status.step;
+    int32_t actual=signed32(test.status.position);
+    if (!enabled()) return "DRIVE_NOT_ENABLED";
+    if (test.status.mode==1) {
+        if (!speed_idle()) return "POSITION_NOT_SETTLED";
+        if (k<8) {
+            test.target=test.reference+position_offsets[k];
+            if ((e=mode_wr(0x607a,4,(uint32_t)test.target))) return e;
+        } else {
+            int32_t delta=k==8 ? 131072 : -131072;
+            int64_t target=(int64_t)actual+delta;
+            if (target<INT32_MIN || target>INT32_MAX ||
+                distance((int32_t)target,test.reference)>131104) return "RELATIVE_RANGE";
+            test.target=(int32_t)target;
+            if (k==8) {
+                if ((e=mode_wr(0x6040,2,15)) || (e=mode_sample())) return e;
+                if (!speed_idle() || distance(signed32(test.status.position),actual)>32)
+                    return "RELATIVE_STAGE_MOVED";
+            }
+            if ((e=mode_wr(0x607a,4,(uint32_t)delta)) || (e=mode_sample())) return e;
+            if (!speed_idle() || distance(signed32(test.status.position),actual)>32)
+                return "RELATIVE_STAGE_MOVED";
+            if (k==8 && ((e=mode_wr(0x6040,2,79)) || (e=mode_sample()))) return e;
+            if (!speed_idle() || distance(signed32(test.status.position),actual)>32)
+                return "RELATIVE_STAGE_MOVED";
+            uint32_t cw=95; /* self-clearing bit 4; verify stable CW79 after settle */
+            if ((e=exchange_sub(&test.obs,0x6040,0,2,true,&cw,false,false))) return e;
+        }
+        test.deadline=now()+20000000;
+    } else {
+        test.target=velocity_demands[k];
+        if (distance(actual,test.reference)>(test.target?98304:131072))
+            return "VELOCITY_TRAVEL";
+        if ((e=mode_wr(0x60ff,4,(uint32_t)test.target))) return e;
+        test.deadline=now()+(test.target?2000000:4000000);
+    }
+    test.samples=0; test.steady=0;
+    test.stage=3;
+    return NULL;
+}
+static const char *mode_finish(bool stopped)
+{
+    const char *e=mode_wr(0x6040,2,0);
+    if (!e) e=mode_disabled();
+    if (e) return e;
+    test.armed=false;
+    test.status.state=stopped?MODE_STOPPED:MODE_COMPLETE;
+    if (test.end_after_stop) { test.heartbeat=false; test.status.state=MODE_OFF; }
+    return NULL;
+}
+
+/* Cooperative steps, with UART dispatch between steps. */
+static void mode_tick(void)
+{
+    const char *e=drain(&test.obs,true);
+    if (e || lock_reason || !fresh(&test.obs) ||
+        (test.obs.nmt!=5 && test.obs.nmt!=127)) {
+        mode_fault(e?e:"MODE_HEARTBEAT"); return;
+    }
+    if (now()>test.lease && !test.end_after_stop) {
+        if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) {
+            test.end_after_stop=true; motor_service_mode_stop();
+        } else { test.heartbeat=false; test.status.state=MODE_OFF; return; }
+    }
+    if (test.status.state==MODE_STOPPING) {
+        if (!test.armed) { test.status.state=MODE_STOPPED;
+            if (test.end_after_stop) { test.heartbeat=false; test.status.state=MODE_OFF; }
+            return;
+        }
+        if (!test.stage) {
+            e=test.status.mode==3 ? mode_wr(0x60ff,4,0) : mode_wr(0x6040,2,0x10f);
+            if (e) { mode_fault(e); return; }
+            test.stage=1; test.deadline=now()+4000000; test.samples=0;
+            return;
+        }
+        if ((e=mode_sample())) { mode_fault(e); return; }
+        if (speed_idle()) ++test.samples; else test.samples=0;
+        if (test.samples>=3) { if ((e=mode_finish(true))) mode_fault(e); }
+        else if (now()>test.deadline) mode_fault("STOP_TIMEOUT");
+        return;
+    }
+    if (test.status.state!=MODE_RUNNING) return;
+    if (test.stage==0) {
+        if ((e=mode_disabled()) || (e=mode_eq(0x6060,0,1,test.status.mode)) ||
+            (e=mode_common()) || (e=mode_eq(0x607a,0,4,(uint32_t)test.reference)) ||
+            (e=mode_eq(0x60ff,0,4,0)) ||
+            distance(signed32(test.status.position),test.reference)>32) {
+            mode_fault(e?e:"START_POSITION"); return;
+        }
+        test.armed=true;
+        if ((e=mode_wr(0x6040,2,15))) { mode_fault(e); return; }
+        test.stage=1; test.deadline=now()+1500000; test.samples=0;
+        return;
+    }
+    if ((e=mode_sample())) { mode_fault(e); return; }
+    int32_t actual=signed32(test.status.position);
+    if (test.stage==1) {
+        if (enabled() && speed_idle() && distance(actual,test.reference)<=32) ++test.samples;
+        else test.samples=0;
+        if (test.samples>=3) {
+            if (test.status.mode==1 && (e=mode_wr(0x6040,2,47))) { mode_fault(e); return; }
+            test.stage=2;
+        } else if (now()>test.deadline) mode_fault("ENABLE_TIMEOUT");
+        return;
+    }
+    if (test.stage==2) {
+        if ((e=mode_issue())) mode_fault(e);
+        return;
+    }
+    if (!enabled()) { mode_fault("DRIVE_NOT_ENABLED"); return; }
+    bool reached=false;
+    if (test.status.mode==1) {
+        if (distance(actual,test.reference)>135168) { mode_fault("POSITION_TRAVEL"); return; }
+        reached=speed_idle() && (test.status.statusword&0x400U) &&
+            distance(actual,test.target)<=32;
+    } else {
+        int32_t velocity=signed16(test.status.velocity);
+        if (distance(velocity,0)>600 || distance(actual,test.reference)>(test.target?98304:131072) ||
+            (test.target>0 && velocity< -10) || (test.target<0 && velocity>10)) {
+            mode_fault("VELOCITY_TRAVEL_OR_DIRECTION"); return;
+        }
+        int32_t tolerance=test.target ? (test.target<0?-test.target:test.target) : 3;
+        reached=distance(velocity,test.target*10)<=tolerance;
+        if (test.status.step+1==test.status.total) reached=reached && speed_idle();
+    }
+    if (reached) {
+        if (!test.samples) test.steady=now();
+        ++test.samples;
+    } else test.samples=0;
+    if (test.samples>=3 && (test.status.mode==1 || now()-test.steady>=400000)) {
+        if (test.status.mode==1 && test.status.step>=8 &&
+            (e=mode_eq(0x6040,0,2,79))) { mode_fault(e); return; }
+        ++test.status.step;
+        if (test.status.step==test.status.total) {
+            if (test.status.mode==1 && distance(actual,test.reference)>64) {
+                mode_fault("FINAL_POSITION"); return;
+            }
+            if ((e=mode_finish(false))) mode_fault(e);
+        } else test.stage=2;
+    } else if (now()>test.deadline) mode_fault("TARGET_TIMEOUT");
 }

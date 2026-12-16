@@ -199,3 +199,40 @@ def parse_initialized(line, request_id, expected, settings):
     if actual != (producer, 0x007F0000 | timeout, current, velocity, acceleration):
         raise ProtocolError("Common configuration readback mismatch")
     return r
+
+
+@dataclass(frozen=True)
+class ModeState:
+    state: int
+    mode: int
+    step: int
+    total: int
+    position: int
+    velocity: int
+    statusword: int
+    reason: str
+
+
+def mode_command(request_id, operation, mode=None):
+    if operation not in ("PREPARE", "START", "STOP", "STATUS", "END"):
+        raise ProtocolError("Invalid mode operation")
+    command = _command("MODE_" + operation, request_id)
+    if operation == "PREPARE":
+        if mode not in (1, 3):
+            raise ProtocolError("Mode executor unavailable")
+        return f"{command},{mode}"
+    return command
+
+
+def parse_mode_state(line, request_id):
+    p = _response_parts(line, request_id)
+    if len(p) != 12 or p[3] != "MODE_STATE" or not re.fullmatch(r"[A-Z0-9_]{1,64}", p[11]):
+        raise ProtocolError("Invalid mode status")
+    values = tuple(_uint(v, limit) for v, limit in zip(
+        p[4:11], (7, 7, 16, 16, 0xFFFFFFFF, 65535, 65535)))
+    r = ModeState(*values, p[11])
+    if r.mode not in (0, 1, 3) or r.step > r.total or (
+        r.state in (2,3,4,5,7) and (r.mode not in (1,3) or r.total != (10 if r.mode==1 else 16))
+    ):
+        raise ProtocolError("Inconsistent mode status")
+    return r

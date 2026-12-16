@@ -106,3 +106,15 @@ def test_initialization_response():
         parse_initialized(line, 42, 1, MotorSettings(profile_acceleration=100))
     with pytest.raises(ProtocolError):
         initialize_command(42, 1, MotorSettings(producer=500))
+
+
+def test_mode_protocol():
+    from robot_studio.communication.protocol import mode_command, parse_mode_state
+    assert mode_command(42, "PREPARE", 1) == "MODE_PREPARE,42,1"
+    assert mode_command(42, "STOP") == "MODE_STOP,42"
+    r = parse_mode_state("STUDIO,3,42,MODE_STATE,3,1,2,10,1975275,0,55,NONE", 42)
+    assert (r.state, r.step, r.total) == (3,2,10)
+    with pytest.raises(ProtocolError):
+        parse_mode_state("STUDIO,3,43,MODE_STATE,3,1,2,10,1975275,0,55,NONE", 42)
+    with pytest.raises(ProtocolError):
+        mode_command(42, "PREPARE", 7)

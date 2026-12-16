@@ -38,3 +38,16 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result);
 /* Isolated initialization and temporary common parameter configuration. */
 const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *settings,
                                      MotorInitReport *result);
+
+/* Live initialized session; single CAN owner. */
+typedef struct {
+    uint8_t state, mode;
+    unsigned step, total;
+    uint32_t position, velocity, statusword;
+    const char *reason;
+} MotorModeStatus;
+const char *motor_service_mode_prepare(uint8_t mode);
+const char *motor_service_mode_start(void);
+const char *motor_service_mode_stop(void);
+const char *motor_service_mode_end(void);
+void motor_service_mode_status(MotorModeStatus *result);

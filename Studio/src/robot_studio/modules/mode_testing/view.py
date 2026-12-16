@@ -21,10 +21,18 @@ PROFILES = {
 
 class ModeTestingView(QWidget):
     initialize_requested = Signal()
+    prepare_requested = Signal()
+    start_requested = Signal()
+    stop_requested = Signal()
+    settings_changed = Signal()
 
     def __init__(self):
         super().__init__()
         self._node = None
+        self._state = 0
+        self._prepared_mode = 0
+        self._dirty = True
+        self._available = False
         layout = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -52,7 +60,8 @@ class ModeTestingView(QWidget):
             control.currentIndexChanged.connect(self._settings_changed)
             self.inputs[key] = control
             form.addRow(label, control)
-        form.addRow("Controller heartbeat (planned)", QLabel("100 ms; service not active"))
+        self.heartbeat_label = QLabel("Inactive")
+        form.addRow("Controller heartbeat", self.heartbeat_label)
         self.values = {}
         for key, label in (
             ("producer", "Motor heartbeat (ms)"),
@@ -86,7 +95,7 @@ class ModeTestingView(QWidget):
         form.addRow(self.status)
         note = QLabel("Temporary common settings, independent of mode. "
                       "Voltage is measured, not commanded. Current increase is refused. "
-                      "Controller heartbeat service and mode execution are not active yet.")
+                      "Mode 1 and 3 regression profiles; Mode 7 timing qualification pending.")
         note.setWordWrap(True)
         form.addRow(note)
         body.addWidget(config)
@@ -101,8 +110,18 @@ class ModeTestingView(QWidget):
         self.profile = QLabel()
         self.profile.setWordWrap(True)
         modes.addRow("Regression profile", self.profile)
-        self.profile_note = QLabel("Profile preview only. Prepare, Start and Stop "
-                                    "are not available until the mode executor is integrated.")
+        self.profile_note = QLabel("Select a mode, prepare it, then start the regression profile.")
+        self.prepare_button = QPushButton("Prepare")
+        self.start_button = QPushButton("Start")
+        self.stop_button = QPushButton("Stop")
+        self.prepare_button.clicked.connect(self.prepare_requested.emit)
+        self.start_button.clicked.connect(self.start_requested.emit)
+        self.stop_button.clicked.connect(self.stop_requested.emit)
+        modes.addRow(self.prepare_button, self.start_button)
+        modes.addRow(self.stop_button)
+        self.test_status = QLabel("Idle")
+        self.test_status.setWordWrap(True)
+        modes.addRow("Test status", self.test_status)
         self.profile_note.setWordWrap(True)
         modes.addRow(self.profile_note)
         self.mode.currentIndexChanged.connect(self._profile_changed)
@@ -115,23 +134,57 @@ class ModeTestingView(QWidget):
 
     def _settings_changed(self, *_):
         if hasattr(self, "status"):
+            self._dirty = True
             self.status.setText("Settings changed; initialize again to apply.")
+            self._buttons()
+            self.settings_changed.emit()
 
     def _profile_changed(self, *_):
         self.profile.setText(PROFILES[self.mode.currentData()])
+        self.profile_note.setText("Mode 7 requires the 2 ms scheduler; unavailable in this build." if self.mode.currentData()==7 else "Prepare, then start the regression profile.")
+        self._buttons()
 
     def set_context(self, node, enabled):
         self._node = node
         self.node_label.setText(str(node) if node is not None else "Detect motor first")
-        self.initialize_button.setEnabled(enabled and node is not None)
-        self.mode.setEnabled(enabled)
+        self._available = enabled
+        self._buttons()
+
+    def _buttons(self):
+        running = self._state in (3,4)
+        ready = self._available and self._node is not None and not running
+        self.initialize_button.setEnabled(ready)
+        self.mode.setEnabled(self._available and not running)
         for box in self.inputs.values():
-            box.setEnabled(enabled)
+            box.setEnabled(self._available and not running)
+        self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
+                                       and self.mode.currentData() in (1,3))
+        self.start_button.setEnabled(ready and not self._dirty and self._state==2
+                                     and self._prepared_mode==self.mode.currentData())
+        self.stop_button.setEnabled(self._available and self._state in (2,3))
+
+    def show_mode_state(self, r):
+        self._state = r.state
+        self._prepared_mode = r.mode
+        self.heartbeat_label.setText("Active (100 ms nominal)" if r.state not in (0,6) else "Inactive")
+        names = ("Inactive","Initialized","Prepared","Running","Stopping","Complete","Fault","Stopped")
+        pos = r.position if r.position < 2**31 else r.position - 2**32
+        vel = r.velocity if r.velocity < 32768 else r.velocity - 65536
+        self.test_status.setText(f"{names[r.state]} | {r.step}/{r.total} | Position {pos} | "
+                                 f"Velocity {vel} raw | SW 0x{r.statusword:04X} | {r.reason}")
+        if r.state in (0,6):
+            self._dirty = True
+        self._buttons()
 
     def clear(self):
         for value in self.values.values():
             value.setText("—")
         self.status.setText("Not initialized")
+        self._state=0
+        self._dirty=True
+        self.heartbeat_label.setText("Inactive")
+        self.test_status.setText("Idle")
+        self._buttons()
 
     def show_initialization(self, r):
         self.node_label.setText(str(r.node))
@@ -148,5 +201,8 @@ class ModeTestingView(QWidget):
             else:
                 text = str(value)
             label.setText(text)
-        self.status.setText("Common settings applied and read back; disabled registers verified. "
-                            "Snapshot only; no heartbeat service or motion authorization.")
+        self._state=1
+        self._dirty=False
+        self.heartbeat_label.setText("Active (100 ms nominal)")
+        self.status.setText("Common settings verified; drive disabled.")
+        self._buttons()
