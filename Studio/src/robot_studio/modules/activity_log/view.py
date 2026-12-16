@@ -1,7 +1,8 @@
 """Resizable, searchable event and captured serial views."""
 from pathlib import Path
 
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QFileDialog, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
@@ -41,7 +42,9 @@ class ActivityLogView(QWidget):
         self.table.setUniformRowHeights(True)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         header = self.table.header()
+        header.setResizeContentsPrecision(100)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
@@ -60,14 +63,29 @@ class ActivityLogView(QWidget):
         return self.history.raw if self._raw() else self.history.events
 
     def _item(self, entry):
-        item = QTreeWidgetItem([entry.timestamp[11:23], entry.level, entry.title, entry.detail])
+        detail = entry.detail
+        if not self._raw() and detail.split(",", 1)[0] in (
+            "MOTION_PREFLIGHT", "MODE7_STREAM", "MODE7_RELEASE_DETAIL",
+            "MOTION_PREFLIGHT_RELEASE", "CAN_STATUS", "INIT_ENTRY",
+            "INIT_WATCHDOG_HEARTBEAT", "MOTOR_LIFECYCLE", "MODE_FAULT_DISABLE",
+            "STUDIO_RT_CORES",
+        ):
+            fields = detail.split(",")[1:]
+            # Keep the exact original diagnostic in the tooltip and raw view.
+            fields.sort(key=lambda f: not f.startswith("reason="))
+            detail = " | ".join(f.replace("=", ": ", 1) for f in fields)
+        item = QTreeWidgetItem([entry.timestamp[11:23], entry.level, entry.title, detail])
         item.setToolTip(0, entry.timestamp)
         item.setToolTip(3, entry.detail)
-        item.setData(0, 256, entry.text())  # Qt.UserRole; full timestamp for copying
+        item.setData(0, Qt.ItemDataRole.UserRole, entry.text())
         if entry.level in ("ERROR", "WARN", "PASS"):
             font = QFont(item.font(1))
             font.setBold(True)
             item.setFont(1, font)
+            dark = self.table.palette().color(QPalette.ColorRole.Base).lightness() < 128
+            colors = ({"ERROR": "#ff9a9a", "WARN": "#f0c674", "PASS": "#91d6a6"} if dark else
+                      {"ERROR": "#a61b1b", "WARN": "#8a5900", "PASS": "#17673a"})
+            item.setForeground(1, QBrush(QColor(colors[entry.level])))
         return item
 
     def _summary(self, message=""):
@@ -123,7 +141,7 @@ class ActivityLogView(QWidget):
             items = [self.table.topLevelItem(i) for i in range(self.table.topLevelItemCount())]
         else:
             items.sort(key=self.table.indexOfTopLevelItem)
-        QApplication.clipboard().setText("\n".join(item.data(0, 256) for item in items))
+        QApplication.clipboard().setText("\n".join(item.data(0, Qt.ItemDataRole.UserRole) for item in items))
         self._summary(f"Copied {len(items)} displayed lines")
 
     def save_raw(self):

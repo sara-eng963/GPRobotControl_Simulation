@@ -190,9 +190,7 @@ class MainWindow(QMainWindow):
             return
         self._busy = True
         self._active_action, self._active_args = action, tuple(args)
-        if action == "mode_prepare":
-            self.log.history.reset_mode()
-        if not action.startswith("mode_"):
+        if action == "mode_prepare" or not action.startswith("mode_"):
             self.log.history.reset_mode()
         if action == "mode_prepare":
             self.mode_view.invalidate_preparation()
@@ -209,7 +207,15 @@ class MainWindow(QMainWindow):
                              "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
         if action == "mode_prepare" and args and args[0] == 7:
             self.status.setText("Preparing Mode 7...")
-        self.log.event("INFO", "Request", self.status.text())
+        detail = self.status.text()
+        if action == "mode_prepare" and args:
+            detail = f"Mode {args[0]} preparation"
+            if len(args) > 1:
+                s = args[1]
+                detail += f" | settling {s.timeout_ms} ms, {s.samples} samples, {s.interval_ms} ms interval"
+        elif action == "initialize_motor" and args:
+            detail = f"Node {args[0]} initialization"
+        self.log.event("INFO", "Request", detail)
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
