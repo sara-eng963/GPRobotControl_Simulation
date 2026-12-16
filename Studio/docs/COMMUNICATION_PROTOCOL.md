@@ -190,3 +190,12 @@ The [AVATAR object dictionary](../src/robot_studio/modules/motor_testing/avatar_
 | [motor_service.c](../firmware/components/motor_service/motor_service.c) | CAN detection and SDO uploads |
 
 Update this document when the implemented protocol changes. See [Architecture](ARCHITECTURE.md) for backend settings and portability.
+
+
+### Mode Testing: isolated initialization (phase 1)
+
+`MOTOR_INIT,<request_id>,<expected_node>` is an additive protocol v3 command. Both updated desktop and firmware are required. Existing HELLO, DETECT, CAN_RECOVER, APPLY_NODE and SAVE_NODE wire formats are unchanged.
+
+`STUDIO,3,<request_id>,INITIALIZED,<node>,<nmt>,<mode>,<cw>,<sw>,<pwm>,<alarm>,<sync>,<cache>,<velocity_target>,<position>,<velocity>,<current>,<producer>,<consumer>,<current_limit>,<voltage>,<profile_velocity>,<profile_acceleration>,<disable_writes>`
+
+All values are decimal raw register values. The 16-object boot audit from regression drive_init is extended with 0x6081 and 0x6083 for display. 0x1016:01 is a four-byte consumer configuration. Three complete observations qualify a stable cold or disabled signature; only the cold signature admits one 0x6040:00 u16 zero download, followed by three disabled readbacks. All SDO exchanges use the existing correlated single-owner transport. Entry bounds follow drive_init.h at regression commit 8839bff; no new physical qualification is implied. Independent physical torque isolation, known clean entry and pending-demand clearance are required. Initialization does not assert hidden-buffer clearance, enable, change modes, issue NMT, start controller heartbeat, set operating parameters, save or reset. Mode-specific writes and heartbeat lifetime belong to future Prepare/Start integrations. GUI timeout is 50 s; no automatic retry. Results are a point-in-time snapshot, not persistent readiness. No motion execution is implemented.

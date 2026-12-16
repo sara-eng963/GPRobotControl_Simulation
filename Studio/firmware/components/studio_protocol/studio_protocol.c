@@ -33,11 +33,12 @@ void studio_dispatch(const char *line)
     bool recover = len == 11 && !memcmp(line, "CAN_RECOVER", len);
     bool apply = len == 10 && !memcmp(line, "APPLY_NODE", len);
     bool save = len == 9 && !memcmp(line, "SAVE_NODE", len);
-    if (apply || save) {
+    bool init = len == 10 && !memcmp(line, "MOTOR_INIT", len);
+    if (apply || save || init) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
-    if (*p || !(hello || detect || recover || apply || save)) return;
+    if (*p || !(hello || detect || recover || apply || save || init)) return;
     if (hello) {
         printf("STUDIO,3,%" PRIu32 ",READY\n", id);
         fflush(stdout);
@@ -47,6 +48,25 @@ void studio_dispatch(const char *line)
         const char *e = motor_service_recover_transport();
         if (e) printf("STUDIO,3,%" PRIu32 ",ERR,%s\n", id, e);
         else printf("STUDIO,3,%" PRIu32 ",RECOVERED\n", id);
+        fflush(stdout);
+        return;
+    }
+    if (init) {
+        MotorInitReport r = {0};
+        const char *e = motor_service_initialize((uint8_t)a, &r);
+        if (e) {
+            motor_service_report_transport();
+            printf("STUDIO,3,%" PRIu32 ",ERR,%s\n", id, e);
+        } else {
+            const uint32_t values[] = {r.node, r.nmt, r.mode, r.cw, r.sw, r.pwm, r.alarm,
+                r.sync, r.cache, r.velocity_target, r.position, r.velocity, r.current,
+                r.producer, r.consumer, r.current_limit, r.voltage,
+                r.profile_velocity, r.profile_acceleration, r.disable_writes};
+            printf("STUDIO,3,%" PRIu32 ",INITIALIZED", id);
+            for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i)
+                printf(",%" PRIu32, values[i]);
+            puts("");
+        }
         fflush(stdout);
         return;
     }

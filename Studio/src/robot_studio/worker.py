@@ -5,6 +5,7 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from .communication.connection import Connection
 from .communication.protocol import DeviceError, recover_command, parse_recovery
 from .modules.motor_testing.service import MotorService
+from .modules.mode_testing.service import ModeTestingService
 
 
 class Worker(QObject):
@@ -16,6 +17,7 @@ class Worker(QObject):
         super().__init__()
         self._connection = Connection(self.log.emit)
         self._motor = MotorService(self._connection)
+        self._modes = ModeTestingService(self._connection)
         self._timer = None
 
     @Slot()
@@ -56,6 +58,8 @@ class Worker(QObject):
                 result = self._motor.apply_node(*args)
             elif action == "save_node":
                 result = self._motor.save_node(*args)
+            elif action == "initialize_motor":
+                result = self._modes.initialize(*args)
             elif action == "detect":
                 result = self._motor.detect()
             else:

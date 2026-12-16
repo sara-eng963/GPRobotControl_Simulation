@@ -129,3 +129,51 @@ def parse_saved(line, request_id, target):
     if r.phase != 2 or r.save_flag != 2 or r.configured_node != target:
         raise ProtocolError("Address save result mismatch")
     return r
+
+
+@dataclass(frozen=True)
+class Initialization:
+    node: int
+    nmt: int
+    mode: int
+    cw: int
+    sw: int
+    pwm: int
+    alarm: int
+    sync: int
+    cache: int
+    velocity_target: int
+    position: int
+    velocity: int
+    current: int
+    producer: int
+    consumer: int
+    current_limit: int
+    voltage: int
+    profile_velocity: int
+    profile_acceleration: int
+    disable_writes: int
+
+
+def initialize_command(request_id, node):
+    return f"{_command('MOTOR_INIT', request_id)},{_node(node)}"
+
+
+def parse_initialized(line, request_id, expected):
+    parts = _response_parts(line, request_id)
+    if parts[3] != "INITIALIZED" or len(parts) != 24:
+        raise ProtocolError("Invalid initialization response")
+    limits = (126, 127, 255, 65535, 65535, 65535, 65535, 65535,
+              0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 65535, 65535,
+              65535, 0xFFFFFFFF, 65535, 65535, 0xFFFFFFFF, 0xFFFFFFFF, 1)
+    r = Initialization(*(_uint(v, limit) for v, limit in zip(parts[4:], limits)))
+    if (not r.node or r.node != expected or r.nmt not in (5, 127) or
+            r.mode not in (1, 3, 7) or r.cw or r.pwm or r.alarm or
+            r.sw not in (0x0414, 0x0434) or r.sync > 1 or r.velocity_target or
+            r.velocity not in (0, 1, 65535) or r.current > 100 or
+            r.producer not in (100, 1000) or
+            r.consumer not in (0, 0x007F03E8, 0x007F07D0) or
+            r.current_limit not in (3503, 7003) or
+            not 324 * 327 <= r.voltage * 10 <= 396 * 327):
+        raise ProtocolError("Initialization readback not qualified")
+    return r

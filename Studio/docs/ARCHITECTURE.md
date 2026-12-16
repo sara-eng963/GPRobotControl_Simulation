@@ -22,7 +22,9 @@ Studio/
 │   │   ├── serial_transport.py
 │   │   ├── protocol.py
 │   │   └── connection.py
-│   └── modules/motor_testing/
+│   └── modules/
+│       ├── mode_testing/       # Initialization and profile preview
+│       └── motor_testing/
 │       ├── view.py
 │       ├── service.py
 │       ├── decoder.py
@@ -46,6 +48,8 @@ uv generates the dependency lockfile and virtual environment.
 | __main__.py | Start Qt application |
 | main_window.py | Window, connection controls and operation state |
 | motor_testing/view.py | Motor Testing page |
+| mode_testing/view.py | Mode Testing page: live initialization snapshot and profile preview |
+| mode_testing/service.py | Initialization command through shared Connection |
 | motor_testing/service.py | Motor detection command and response interpretation |
 | motor_testing/decoder.py | Presentation-only interpretation of raw values |
 | motor_testing/avatar_object_dictionary.json | Current AVATAR register definitions and manual references |
@@ -63,7 +67,8 @@ GUI actions delegate to the application worker. It owns one shared Connection an
 | main/main.c | Composition root, serial reception and one-time boot marker |
 | main/esp32_platform.c | TWAI initialization, transport health, ESP timer and FreeRTOS wait |
 | studio_protocol | Command parsing, dispatch and response formatting |
-| motor_service | Node detection and validated AVATAR SDO reads |
+| motor_service | Node detection, address configuration and correlated SDO owner |
+| motor_initialization.c | MCU-independent shared isolated initialization policy |
 | Shared CANopen library | SDO encoding and decoding |
 | CAN backend | CAN send, receive and transport health |
 
@@ -79,7 +84,7 @@ MCU: Entry point -> Studio protocol -> Motor service -> CAN interface
                                                         AVATAR motor
 ```
 
-Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE and SAVE_NODE commands; no periodic READY announcements. DETECT runs synchronously. Only explicit AVATAR address and parameter-save downloads are allowed; no enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
+Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO, DETECT, CAN_RECOVER, APPLY_NODE, SAVE_NODE and MOTOR_INIT commands; no periodic READY announcements. DETECT runs synchronously. Only explicit AVATAR address/parameter-save downloads and the isolated initialization CW0 download are allowed; no enable, motion or automatic motor recovery. CAN_RECOVER is an explicit transport-only command; the motor service gates it on absence of a latched SDO fault and delegates to the platform.
 
 ## 5. Current platform: ESP32
 
@@ -111,10 +116,10 @@ Portable Studio protocol + AVATAR motor operations
 
 The motor service now accepts a MotorServicePlatform structure at initialization. It contains the existing CanBackend interface and platform callbacks for detection qualification, health, status reporting, explicit recovery, monotonic time and wait. The ESP32 adapter implements them using the existing TWAI backend, ESP timer and one FreeRTOS tick. main.c constructs the adapter and injects it once. Reinitialization is rejected so it cannot clear a latched fault. The motor service source has no ESP-IDF or FreeRTOS includes.
 
-The adapter must supply bounded CAN send/receive operations, honest transport health, a monotonic microsecond clock and a short bounded wait that allows time and receive processing to advance. The current service is single-owner and synchronous. The TX ownership fence remains enabled. Each explicit DETECT starts a fresh passive observation and a read-only transport diagnostic epoch. Historical idle bus errors can be baselined only with an error-active controller, zero TEC/REC, no lost RX, no uncertain TX and an empty completed TX path. Counters and the strict regression diagnostic remain unchanged. Passive discovery failures can be retried manually; uncertain exchanges preserve their original lock reason. Motor swaps are supported without restarting the MCU when these conditions hold. This interface is for the current read-only diagnostic, not a real-time motion-control contract. STM32 support would require an adapter, target build configuration and serial I/O integration. The ESP-IDF build still links the shared CAN protocol component; an alternate platform must link the same generic CANopen codec. No generic motor-vendor framework is needed.
+The adapter must supply bounded CAN send/receive operations, honest transport health, a monotonic microsecond clock and a short bounded wait that allows time and receive processing to advance. The current service is single-owner and synchronous. The TX ownership fence remains enabled. Each explicit DETECT starts a fresh passive observation and a read-only transport diagnostic epoch. Historical idle bus errors can be baselined only with an error-active controller, zero TEC/REC, no lost RX, no uncertain TX and an empty completed TX path. Counters and the strict regression diagnostic remain unchanged. Passive discovery failures can be retried manually; uncertain exchanges preserve their original lock reason. Motor swaps are supported without restarting the MCU when these conditions hold. The current interface supports diagnostics and isolated configuration, not real-time motion control. STM32 support would require an adapter, target build configuration and serial I/O integration. The ESP-IDF build still links the shared CAN protocol component; an alternate platform must link the same generic CANopen codec. No generic motor-vendor framework is needed.
 
 The existing protocol dispatcher and AVATAR register definitions can remain common. Do not duplicate CANopen codecs or copy regression application entry points.
 
 ## 7. Verification status
 
-The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 and v2 detection on node 1 succeeded. v2 reconnect attempts also produced stale READY replies and binary overflow; the connection refactor succeeded in a subsequent handshake and detection; motor replacement produced a generic session lock. Read-only motor replacement was observed (node 3 then node 1); missing-motor testing encountered serial corruption and accidental transceiver removal produced CAN_STATE. Operator-requested recovery is implemented in source; hardware validation is pending. STM32 integration remains pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 and v2 detection on node 1 succeeded. v2 reconnect attempts also produced stale READY replies and binary overflow; the connection refactor succeeded in a subsequent handshake and detection; motor replacement produced a generic session lock. Read-only motor replacement was observed (node 3 then node 1); missing-motor testing encountered serial corruption and accidental transceiver removal produced CAN_STATE. Operator-requested CAN requalification and node changes 1→7→1 have been observed on hardware. Actual bus-off recovery remains untested. Mode Testing phase 1 adds the initialization policy; hardware retest is pending. Mode executors and mode-specific parameter writes are not implemented. STM32 integration remains pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.

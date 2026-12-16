@@ -84,3 +84,20 @@ def test_node_configuration_protocol():
         parse_saved("STUDIO,3,42,OK,3,5,3,2,1044,1,0,2", 42, 3)
     with pytest.raises(ProtocolError):
         parse_applied("STUDIO,3,42,OK,1,5,3,2,1044,1,0,1", 42, 4)
+
+
+def test_initialization_response():
+    from robot_studio.communication.protocol import initialize_command, parse_initialized
+    line = ("STUDIO,3,42,INITIALIZED,1,5,1,0,1044,0,0,0,0,0,1844572,"
+            "0,8,1000,8324072,7003,11259,1500,100,1")
+    assert initialize_command(42, 1) == "MOTOR_INIT,42,1"
+    r = parse_initialized(line, 42, 1)
+    assert (r.node, r.cw, r.producer, r.disable_writes) == (1, 0, 1000, 1)
+    with pytest.raises(ProtocolError):
+        parse_initialized(line, 43, 1)
+    with pytest.raises(ProtocolError):
+        parse_initialized(line, 42, 2)
+    with pytest.raises(ProtocolError):
+        parse_initialized(line.replace(",0,1044,", ",15,1044,"), 42, 1)
+    with pytest.raises(ProtocolError):
+        parse_initialized(line + ",0", 42, 1)

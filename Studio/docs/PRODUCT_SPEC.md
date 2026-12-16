@@ -35,6 +35,10 @@ One simple Motor Testing page with Motor Detection and Node Configuration sectio
 | Detect CAN node and display NMT state | Implemented in source |
 | Read configured node ID, controlword, statusword and requested operating mode | Implemented in source |
 | Display manual-backed meaning beside raw detection values | Implemented in source; retest pending |
-| Change and save node ID | Implemented in source; separate Apply, Save and repower verification; hardware retest pending |
+| Change and save node ID | Implemented in source; separate Apply, Save and repower verification; hardware observed 1→7→1 |
 
-Physical detection on nodes 1 and 3, missing-heartbeat detection and CAN requalification have been observed. Node configuration is implemented in source and awaits physical validation. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
+Physical detection on nodes 1 and 3, missing-heartbeat detection and CAN requalification have been observed. Node configuration was observed working in both directions, 1→7→1. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
+
+## 5. Mode Testing
+
+Separate tab sharing the existing connection and motor detection. Phase 1 implements isolated boot audit, verified disable and observed motor configuration values. Profiles from DMODE1, DMODE3 and DMODE7 are shown as previews. Mode-specific parameter downloads, controller heartbeat ownership, Prepare/Start/Stop, motion execution and configurable movement remain subsequent phases. No regression app_main is copied.

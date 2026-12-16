@@ -1,6 +1,6 @@
 /* Detection and explicit address commissioning based on D05/DADDR.
  * Single actuator/controller, independent torque isolation required.
- * Only 2615 and 2614 downloads; no NMT, drive control, motion or reset.
+ * Address/save downloads and explicit initialization CW0 only; no enable or motion.
  */
 #include "motor_service.h"
 #include "canopen_sdo.h"
@@ -154,20 +154,23 @@ static bool fresh(const Observation *o)
 
 /* Exact node/index/subindex/type correlation; only the route-learning read
  * may accept a reply from either of the two explicitly known addresses. */
-static const char *exchange(Observation *o, uint16_t index, uint8_t width,
-                            bool write, uint32_t *value, bool route_probe)
+static const char *exchange_sub(Observation *o, uint16_t index, uint8_t sub,
+                            uint8_t width, bool write, uint32_t *value,
+                            bool route_probe, bool initialization_disable)
 {
     const char *e = drain(o, true);
     if (e) return e;
     if (!fresh(o)) return lock("HEARTBEAT_STALE");
     CanFrame request = {0};
-    if (write && (width != 2 || (index != 0x2615 && index != 0x2614) ||
-                  (index == 0x2614 && *value != 1) ||
-                  (index == 0x2615 && (*value < 1 || *value > 126))))
-        return lock("WRITE_ALLOWLIST");
-    bool built = write ? canopen_sdo_build_write_u16(o->request_node, index, 0,
+    bool address_write = write && sub == 0 && width == 2 &&
+        ((index == 0x2614 && *value == 1) ||
+         (index == 0x2615 && *value >= 1 && *value <= 126));
+    bool disable_write = write && initialization_disable && sub == 0 && width == 2 &&
+        index == 0x6040 && *value == 0;
+    if (write && !(address_write || disable_write)) return lock("WRITE_ALLOWLIST");
+    bool built = write ? canopen_sdo_build_write_u16(o->request_node, index, sub,
                                                    (uint16_t)*value, &request)
-                       : canopen_sdo_build_read(o->request_node, index, 0, &request);
+                       : canopen_sdo_build_read(o->request_node, index, sub, &request);
     if (!built) return lock("SDO_BUILD");
     if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
         return lock("SDO_TX");
@@ -183,7 +186,7 @@ static const char *exchange(Observation *o, uint16_t index, uint8_t width,
              (route_probe && reply_node == o->alternate_response))) {
             CanopenSdoResponse reply = {0};
             if (!canopen_sdo_parse_response(reply_node, &f, &reply) ||
-                reply.index != index || reply.subindex != 0)
+                reply.index != index || reply.subindex != sub)
                 return lock("SDO_CORRELATION");
             if (reply.type == CANOPEN_SDO_RESPONSE_ABORT)
                 return lock("SDO_ABORT");
@@ -203,6 +206,12 @@ static const char *exchange(Observation *o, uint16_t index, uint8_t width,
     if (route_probe && platform.transport_clean() && fresh(o))
         return "ROUTE_NO_REPLY";
     return lock("SDO_TIMEOUT");
+}
+
+static const char *exchange(Observation *o, uint16_t index, uint8_t width,
+                            bool write, uint32_t *value, bool route_probe)
+{
+    return exchange_sub(o, index, 0, width, write, value, route_probe, false);
 }
 
 static const char *read_object(Observation *o, uint16_t index, uint8_t width,
@@ -417,4 +426,51 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
         }
     } while (now() < deadline);
     return lock("SAVE_TIMEOUT");
+}
+
+/* Adapter for the isolated shared initialization policy. No second CAN owner,
+ * no change to the existing detection or node-configuration workflow. */
+static const char *init_read(void *context, uint16_t index, uint8_t sub,
+                             uint8_t width, uint32_t *value)
+{
+    return exchange_sub(context, index, sub, width, false, value, false, false);
+}
+
+static const char *init_disable(void *context)
+{
+    uint32_t zero = 0;
+    return exchange_sub(context, 0x6040, 0, 2, true, &zero, false, true);
+}
+
+static const char *init_pause(void *context)
+{
+    Observation *o = context;
+    int64_t end = now() + 20000;
+    while (now() < end) {
+        const char *e = drain(o, true);
+        if (e) return e;
+        if (!fresh(o)) return lock("HEARTBEAT_STALE");
+        platform.wait();
+    }
+    return NULL;
+}
+
+static uint8_t init_nmt(void *context)
+{
+    return ((Observation *)context)->nmt;
+}
+
+const char *motor_service_initialize(uint8_t expected, MotorInitReport *result)
+{
+    if (!result || expected < 1 || expected > 126) return "INVALID_NODE";
+    if (configuration.phase) return "CONFIGURATION_PENDING";
+    Observation o = {0};
+    const char *e = discover(&o);
+    if (e) return e;
+    if (o.node != expected) return "NODE_CHANGED";
+    MotorInitIo io = {.context=&o, .read=init_read, .disable=init_disable,
+                      .pause=init_pause, .nmt=init_nmt};
+    e = motor_initialization_run(&io, expected, result);
+    if (e && result->disable_writes) return lock(e);
+    return e;
 }

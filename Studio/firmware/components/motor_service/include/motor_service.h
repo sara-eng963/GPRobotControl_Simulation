@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "can_backend.h"
+#include "motor_initialization.h"
 
 /* Single-owner diagnostic platform. CAN operations must be bounded,
  * health must report actual transport faults, time is monotonic in us,
@@ -33,3 +34,6 @@ const char *motor_service_detect(MotorDetection *result);
 /* Single isolated actuator; no drive-control or reset commands. */
 const char *motor_service_apply_node(uint8_t expected, uint8_t target, MotorDetection *result);
 const char *motor_service_save_node(uint8_t expected, MotorDetection *result);
+
+/* Isolated initialization: audit and verified disable only. */
+const char *motor_service_initialize(uint8_t expected, MotorInitReport *result);
