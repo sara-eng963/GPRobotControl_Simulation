@@ -28,6 +28,24 @@ int main(void)
     for(unsigned stale=0;stale<4;++stale)for(unsigned matched=0;matched<4;++matched) {
         assert(twai_sdo_disposal_qualified(stale,matched)==(stale==matched && stale<=1));++n;
     }
+    assert(twai_ack_recovery_eligible(false,false,true,1,1,true,8,0));++n;
+    assert(twai_ack_recovery_eligible(true,true,true,1,1,true,7,0));++n;
+    assert(twai_ack_recovery_eligible(true,true,true,2,2,true,15,0));++n;
+    assert(!twai_ack_recovery_eligible(true,true,false,1,1,true,7,0));++n;
+    assert(!twai_ack_recovery_eligible(true,true,true,1,2,true,7,0));++n;
+    assert(!twai_ack_recovery_eligible(true,false,true,1,1,true,7,0));++n;
+    assert(!twai_ack_recovery_eligible(false,false,true,2,2,true,16,0));++n;
+    assert(!twai_ack_recovery_eligible(true,true,true,1,1,false,7,0));++n;
+    assert(!twai_ack_recovery_eligible(true,true,true,1,1,true,7,1));++n;
+    uint8_t disable[8]={0x2b,0x40,0x60,0,0,0,0,0};
+    assert(twai_native_isolated_frame(0x605,8,disable));++n;
+    disable[4]=15;assert(!twai_native_isolated_frame(0x605,8,disable));++n;
+    disable[4]=0;disable[1]=0x7a;assert(!twai_native_isolated_frame(0x605,8,disable));++n;
+    uint8_t nmt[2]={0x80,5};
+    assert(twai_native_isolated_frame(0,2,nmt));++n;
+    nmt[0]=1;assert(!twai_native_isolated_frame(0,2,nmt));++n;
+    assert(!twai_native_isolated_frame(0x505,8,request));++n;
+    assert(!twai_native_isolated_frame(0x80,0,request));++n;
     printf("TWAI_TX_POLICY PASS %u\n",n);
     return 0;
 }

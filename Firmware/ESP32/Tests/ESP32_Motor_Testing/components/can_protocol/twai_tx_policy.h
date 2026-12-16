@@ -21,6 +21,42 @@ static inline bool twai_sdo_disposal_qualified(unsigned stale,unsigned matched)
     return stale==matched && stale<=1U;
 }
 
+/* Both failed single-shot and successful native retransmission may
+ * leave a dirty RX epoch. Ownership and the attributed ACK history, not
+ * a magic TEC of 8, determine whether isolated recovery can be tried. */
+static inline bool twai_ack_recovery_eligible(bool confirmed,bool callback_success,
+    bool pure_ack,unsigned events,unsigned driver_events,bool error_active,
+    unsigned tec,unsigned rec)
+{
+    return confirmed==callback_success && pure_ack && events>0 &&
+        (confirmed || events==1U) && events==driver_events &&
+        error_active && tec>0 && !rec;
+}
+
+/* Diagnostic-only native transport admits no enable, target, mode change,
+ * RPDO/SYNC, NMT Start, address change or save. State qualification remains
+ * the motor-service responsibility. */
+static inline bool twai_native_isolated_frame(uint32_t id,unsigned dlc,const uint8_t *data)
+{
+    if(!data) return false;
+    if(id==0) return dlc==2 && data[0]==0x80 && data[1]>=1 && data[1]<=126;
+    if(id==0x77f) return dlc==1 && data[0]==5;
+    if(!twai_sdo_request(id,dlc,data[0])) return false;
+    if(data[0]==0x40) return true;
+    unsigned i=(unsigned)data[1]|((unsigned)data[2]<<8), sub=data[3];
+    uint32_t value=(uint32_t)data[4]|((uint32_t)data[5]<<8)|
+        ((uint32_t)data[6]<<16)|((uint32_t)data[7]<<24);
+    if(data[0]==0x2b && sub==0)
+        return ((i==0x6040 || i==0x261c) && value==0) ||
+            (i==0x261d && (value==3503 || value==7003)) ||
+            (i==0x1017 && (value==100 || value==1000));
+    if(data[0]==0x23)
+        return (i==0x1016 && sub==1 && (value==0x007f03e8 || value==0x007f07d0)) ||
+            (i==0x6081 && sub==0 && (value==0 || value==100)) ||
+            (i==0x6083 && sub==0 && (value==100 || value==1000));
+    return false;
+}
+
 /* Pure ownership policy. Delivery certainty belongs to the protocol layer.
  * A failed matched callback may release ownership without proving that a
  * peer did not receive the frame. No automatic retry or replay. */

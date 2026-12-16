@@ -28,7 +28,8 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
-    unsigned init_ack_budget;
+    unsigned init_ack_recoveries;
+    int64_t init_ack_deadline;
     bool init_recovery_scope;
     bool preop_pending, start_pending, recovery_pending, initialization_changed;
     int64_t last_heartbeat;
@@ -59,6 +60,9 @@ static void mode7_tick(void);
 static const char *mode7_prepare(void);
 static const char *mode7_restore(void);
 static const char *mode7_quiesce(bool stopped);
+static const char *init_read(void *,uint16_t,uint8_t,uint8_t,uint32_t *);
+static bool open_isolated_recovery(Observation *,int64_t);
+static void close_isolated_recovery(Observation *,const char *);
 
 /* One commissioning operation at a time, held in MCU RAM, never auto-saved.
  * A live heartbeat can change before the stored address is activated. */
@@ -339,7 +343,8 @@ static const char *exchange(Observation *o, uint16_t index, uint8_t width,
 static const char *read_object(Observation *o, uint16_t index, uint8_t width,
                                uint32_t *value)
 {
-    return exchange(o, index, width, false, value, false);
+    return o->init_recovery_scope ? init_read(o,index,0,width,value) :
+        exchange(o, index, width, false, value, false);
 }
 
 static const char *discover_route(Observation *o,bool diagnostic)
@@ -405,7 +410,10 @@ const char *motor_service_detect(MotorDetection *result)
         if (!configuration.interruption_seen) return "REPOWER_REQUIRED";
         if (o.node != configuration.target) return "NEW_NODE_NOT_ACTIVE";
     }
-    if ((e = snapshot(&o, result))) return e;
+    open_isolated_recovery(&o,10000000LL);
+    e=snapshot(&o,result);
+    close_isolated_recovery(&o,e);
+    if(e) return e;
     if (configuration.phase == 1) {
         if (result->configured_node != configuration.target)
             return lock("ADDRESS_READBACK");
@@ -557,13 +565,28 @@ const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
     return lock("SAVE_TIMEOUT");
 }
 
-/* Only explicit isolated Initialize opens this recovery scope. Never
- * enable recovery in an armed, heartbeat-active or pending-motion session. */
-#define INIT_ACK_RECOVERY_BUDGET 8U
-#define INIT_ACK_READ_RETRIES 2U
+/* Explicit offline Detect/Initialize only. Bound elapsed recovery time,
+ * not an arbitrary total count of otherwise-qualified ACK faults. */
+static bool open_isolated_recovery(Observation *o,int64_t window_us)
+{
+    o->init_recovery_scope = !test.heartbeat && !test.armed &&
+        !test.m7_configured && !test.m7.pending && !configuration.phase &&
+        !lock_reason && !sdo_uncertain &&
+        test.status.state!=MODE_RUNNING && test.status.state!=MODE_STOPPING;
+    o->init_ack_recoveries=0;
+    o->init_ack_deadline=now()+window_us;
+    return o->init_recovery_scope;
+}
+static void close_isolated_recovery(Observation *o,const char *e)
+{
+    if(o->init_ack_recoveries)
+        printf("INIT_ACK_RECOVERY,END,node=%u,used=%u,result=%s\n",
+               (unsigned)o->node,o->init_ack_recoveries,e?e:"COMPLETE");
+    o->init_recovery_scope=false;o->init_ack_deadline=0;
+}
 static bool init_recovery_scope(const Observation *o)
 {
-    return o->init_recovery_scope && o->init_ack_budget &&
+    return o->init_recovery_scope &&
         platform.recover_isolated_sdo && !test.heartbeat && !test.armed &&
         !test.m7_configured && !test.m7.pending && !configuration.phase &&
         !o->preop_pending && !o->start_pending && !o->recovery_pending &&
@@ -574,11 +597,16 @@ static const char *init_recover_ack(Observation *o,const CanFrame *request)
     if(!init_recovery_scope(o) || !lock_reason ||
        strcmp(lock_reason,"SDO_TX") || !sdo_uncertain)
         return "INIT_ACK_RECOVERY_NOT_ALLOWED";
-    --o->init_ack_budget;
+    if(now()>=o->init_ack_deadline) {
+        printf("INIT_ACK_RECOVERY,BLOCKED,node=%u,reason=RECOVERY_DEADLINE,used=%u\n",
+               (unsigned)o->node,o->init_ack_recoveries);
+        return "INIT_ACK_RECOVERY_DEADLINE";
+    }
+    ++o->init_ack_recoveries;
     const char *e=platform.recover_isolated_sdo(request);
     if(e) {
-        printf("INIT_ACK_RECOVERY,BLOCKED,node=%u,reason=%s,budget=%u\n",
-               (unsigned)o->node,e,o->init_ack_budget);
+        printf("INIT_ACK_RECOVERY,BLOCKED,node=%u,reason=%s,used=%u\n",
+               (unsigned)o->node,e,o->init_ack_recoveries);
         return e;
     }
     /* Only this exact SDO lock may be cleared. Motor-state qualification
@@ -589,8 +617,8 @@ static const char *init_recover_ack(Observation *o,const CanFrame *request)
     while(now()<deadline) {
         if((e=drain(o,true))) return e;
         if(o->heartbeats>previous && fresh(o)) {
-            printf("INIT_ACK_RECOVERY,RESUME,node=%u,nmt=%u,budget=%u\n",
-                   (unsigned)o->node,(unsigned)o->nmt,o->init_ack_budget);
+            printf("INIT_ACK_RECOVERY,RESUME,node=%u,nmt=%u,used=%u\n",
+                   (unsigned)o->node,(unsigned)o->nmt,o->init_ack_recoveries);
             return NULL;
         }
         platform.wait();
@@ -604,7 +632,7 @@ static const char *init_read(void *context, uint16_t index, uint8_t sub,
     for(unsigned attempt=0;;++attempt) {
         bool eligible=init_recovery_scope(o) && !lock_reason && !sdo_uncertain;
         const char *e=exchange_sub(o,index,sub,width,false,value,false,false);
-        if(!e || !eligible || strcmp(e,"SDO_TX") || attempt>=INIT_ACK_READ_RETRIES)
+        if(!e || !eligible || strcmp(e,"SDO_TX"))
             return e;
         CanFrame request={0};
         if(!canopen_sdo_build_read(o->request_node,index,sub,&request))
@@ -773,19 +801,16 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     } else if ((e = discover(o))) return e;
     if (o->node != expected) return "NODE_CHANGED";
     o->initialization_changed = false;
-    o->init_recovery_scope = !test.heartbeat && !test.armed && !test.m7_configured &&
-        !test.m7.pending && !lock_reason && !sdo_uncertain;
-    o->init_ack_budget=INIT_ACK_RECOVERY_BUDGET;
+    open_isolated_recovery(o,45000000LL);
     MotorInitIo io = {.context=o, .read=init_read, .disable=init_disable,
                       .configure=init_configure, .preoperational=init_preoperational,
                       .restore_heartbeat=init_restore_heartbeat,
                       .pause=init_pause, .nmt=init_nmt};
     e = motor_initialization_run(&io, expected, settings, result);
-    o->init_recovery_scope=false;
-    if(o->init_ack_budget!=INIT_ACK_RECOVERY_BUDGET)
+    if(o->init_ack_recoveries)
         printf("INIT_ACK_RECOVERY,END,node=%u,used=%u,result=%s\n",
-               (unsigned)expected,INIT_ACK_RECOVERY_BUDGET-o->init_ack_budget,e?e:"INITIALIZED");
-    o->init_ack_budget=0;
+               (unsigned)expected,o->init_ack_recoveries,e?e:"INITIALIZED");
+    o->init_recovery_scope=false;o->init_ack_deadline=0;
     if (e) {
         if (result->node == expected) {
             printf("INIT_ENTRY,node=%u,nmt=%u,mode=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,velocity=%04x,producer=%u,consumer=%08x,current_limit=%u,current=%u,voltage=%u,cache=%08x,velocity_target=%08x,position=%u,profile_velocity=%u,profile_acceleration=%u,reason=%s\n",
@@ -972,6 +997,8 @@ static const char *mode7_preflight(void);
 
 const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling)
 {
+    if(platform.motion_transport_qualified && !platform.motion_transport_qualified())
+        return "NATIVE_RETRY_MOTION_UNQUALIFIED";
     if(test.status.state==MODE_FAULT) return "INITIALIZE_FIRST";
     if(test.heartbeat && !motor_supply_profile(test.settings.nominal_voltage).regression_motion_qualified)
         return "MOTOR_PROFILE_MOTION_UNQUALIFIED";
@@ -1013,6 +1040,8 @@ const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settli
 
 const char *motor_service_mode_start(void)
 {
+    if(platform.motion_transport_qualified && !platform.motion_transport_qualified())
+        return "NATIVE_RETRY_MOTION_UNQUALIFIED";
     if (!test.heartbeat || test.status.state!=MODE_PREPARED || lock_reason ||
         now()>test.lease || atomic_load(&stop_requested))
         return "PREPARE_FIRST";

@@ -10,7 +10,7 @@ class MotorService:
         self.connection = connection
 
     def detect(self):
-        return self.connection.request(detect_command, parse_detection, 8)
+        return self.connection.request(detect_command, parse_detection, 20)
 
     def apply_node(self, expected, target):
         return self.connection.request(

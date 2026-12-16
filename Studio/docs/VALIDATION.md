@@ -76,3 +76,7 @@ Added pure correlation/disposal tests and a scoped initialization integration pa
 ### State-aware initialization write retry candidate
 
 Added 882 fake-I/O initialization scenarios across nodes 1–126 covering unapplied and already-applied recovered disable/configuration commands, exhaustion, state drift, and unrelated TX failure. These are policy tests, not a hardware qualification. 24 V motion admission remains unchanged. J5's prior three recovered ACKs establish controller recovery only, not disable or initialization completion.
+
+### Native ACK completion candidate
+
+J5 native successful callback with TEC7 and dirty RX epoch reproduced in user log. Added pure policy tests for confirmed/failed callback combinations, counters, error attribution and native diagnostic frame exclusion. Not yet executed or hardware-qualified. Strict single-shot remains the motion build; native is isolated diagnostic only.

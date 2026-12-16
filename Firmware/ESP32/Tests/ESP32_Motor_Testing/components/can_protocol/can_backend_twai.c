@@ -19,6 +19,9 @@
 #define TX_TIMEOUT_MS 100
 #define TX_QUEUE_DEPTH 4
 #define TRACE_LENGTH 32
+#ifndef TWAI_FAIL_RETRY_COUNT
+#define TWAI_FAIL_RETRY_COUNT 0
+#endif
 #ifndef TWAI_DIAG_SAMPLE_PERMILL
 #define TWAI_DIAG_SAMPLE_PERMILL 0
 #endif
@@ -63,6 +66,7 @@ static bool tx_blocked, controller_disabled;
 static uint32_t epoch,requests,tx_attempts,tx_successes,fence_before,fence_after,fence_fail;
 static uint32_t baseline_errors,baseline_rx_loss,baseline_callbacks,baseline_state,baseline_driver_errors;
 static bool epoch_valid;
+static int configured_retry_count;
 static uint32_t baseline_stale_sdo,baseline_matching_sdo,baseline_format,isolated_recoveries;
 static TxReport last_tx,first_fault,epoch_fault;
 static bool first_fault_valid,epoch_fault_valid;
@@ -222,7 +226,7 @@ static const char *classify_callback_error(const TxReport *r)
     uint32_t flags=0;
     for(uint32_t i=r->errors_before;i<r->errors_after;++i) {
         BusError e=d.recent[i%TRACE_LENGTH];
-        if(e.sequence!=r->seq || e.us<r->submit || e.us>r->done.us)
+        if(!e.flags || e.sequence!=r->seq || e.us<r->submit || e.us>r->done.us)
             return "TX_CALLBACK_FAILED";
         flags|=e.flags;
     }
@@ -301,6 +305,9 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(f) last_tx.frame=*f;
     if(!f || f->id>CAN_STANDARD_ID_MAX || f->dlc>CAN_CLASSIC_MAX_DATA_BYTES)
         return fail("TX_INVALID_FRAME");
+    if(configured_retry_count!=0 &&
+       (timed || !twai_native_isolated_frame(f->id,f->dlc,f->data)))
+        return fail("TX_NATIVE_MOTION_OR_COMMAND_UNQUALIFIED");
     if(!done_us || deadline<=start || (timed && deadline-start>2000))
         return fail("TX_DEADLINE_BEFORE_SUBMIT");
     if(controller_disabled || health().quarantine) return fail("TX_QUARANTINED");
@@ -372,6 +379,10 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(last_tx.done.us>=deadline || last_tx.wait_return>=deadline ||
        esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_SUBMIT");
     if(health().callbacks!=baseline_callbacks) return fail("TX_CALLBACK_LOSS");
+    /* Physical confirmation is not an SDO response qualification. */
+    if(health().errors!=last_tx.errors_before &&
+       !strcmp(classify_callback_error(&last_tx),"TX_ACK_ERROR"))
+        return fail("TX_ACK_RETRIED_RX_UNQUALIFIED");
     if((timed || epoch_valid) && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
     if(esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_FENCE");
     *done_us=last_tx.done.us;
@@ -415,8 +426,9 @@ void can_twai_init(CanBackend *backend)
         .flags.enable_loopback=1,
 #endif
 #endif
-        .fail_retry_cnt=0,.tx_queue_depth=TX_QUEUE_DEPTH
+        .fail_retry_cnt=TWAI_FAIL_RETRY_COUNT,.tx_queue_depth=TX_QUEUE_DEPTH
     };
+    configured_retry_count=cfg.fail_retry_cnt;
     ESP_ERROR_CHECK(twai_new_node_onchip(&cfg,&node));
     twai_event_callbacks_t cb={.on_rx_done=rx_callback,.on_tx_done=tx_callback,
         .on_error=error_callback,.on_state_change=state_callback};
@@ -433,8 +445,8 @@ void can_twai_init(CanBackend *backend)
     puts("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0");
 #endif
 #endif
-    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=0,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d,strict_epoch=1,sdk_race_candidate=%d\n",
-        (unsigned)TWAI_DIAG_SAMPLE_PERMILL,RX_QUEUE_LENGTH,
+    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=%d,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d,strict_epoch=1,sdk_race_candidate=%d\n",
+        (unsigned)TWAI_DIAG_SAMPLE_PERMILL,configured_retry_count,RX_QUEUE_LENGTH,
         ESP_IDF_VERSION_MAJOR,ESP_IDF_VERSION_MINOR,ESP_IDF_VERSION_PATCH,(int)xPortGetCoreID(),
 #ifdef TWAI_SDK_RACE_CANDIDATE
         1
@@ -442,6 +454,10 @@ void can_twai_init(CanBackend *backend)
         0
 #endif
     );
+}
+bool can_twai_motion_transport_qualified(void)
+{
+    return node && configured_retry_count==0;
 }
 bool can_twai_diag_clean(void)
 {
@@ -529,8 +545,9 @@ void can_twai_print_status(void)
 
 /* Explicit controller-only recovery. No automatic calls, frame replay,
  * delete/recreate, or claim about motor pending-target clearance. */
-static const char *recover_controller(bool isolated_sdo)
+static const char *recover_controller(unsigned ack_events)
 {
+    const bool isolated_sdo=ack_events!=0;
     if(!is_owner() || !node || controller_disabled) return "CAN_CONTROLLER_RESET_REQUIRED";
     quarantine();discard_rx();
     twai_node_status_t s={0};
@@ -539,8 +556,8 @@ static const char *recover_controller(bool isolated_sdo)
     // Discarded SDO traffic invalidates protocol history. Do not infer
     // a fresh protocol epoch from controller-only recovery.
     if(isolated_sdo) {
-        if(s.state!=TWAI_ERROR_ACTIVE || s.tx_error_count!=8 || s.rx_error_count ||
-           old.errors-baseline_errors!=1U || old.loss!=baseline_rx_loss ||
+        if(s.state!=TWAI_ERROR_ACTIVE || !s.tx_error_count || s.rx_error_count ||
+           old.errors-baseline_errors!=ack_events || old.loss!=baseline_rx_loss ||
            old.callbacks!=baseline_callbacks || old.states!=baseline_state ||
            old.format!=baseline_format ||
            !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
@@ -566,7 +583,7 @@ static const char *recover_controller(bool isolated_sdo)
                 return "CAN_SDO_RECOVERY_GUARD";
         } while(esp_timer_get_time()<guard);
         old=health();
-        if(old.errors-baseline_errors!=1U || old.loss!=baseline_rx_loss ||
+        if(old.errors-baseline_errors!=ack_events || old.loss!=baseline_rx_loss ||
            old.callbacks!=baseline_callbacks || old.states!=baseline_state ||
            old.format!=baseline_format ||
            !twai_sdo_disposal_qualified(old.stale_sdo-baseline_stale_sdo,
@@ -595,6 +612,9 @@ static const char *recover_controller(bool isolated_sdo)
     /* Observe 200 ms in quarantine. No application TX. The motor service
      * subsequently requires its own full discovery and state qualification. */
     Health a=health();
+    if(isolated_sdo && (a.errors!=old.errors || a.loss!=old.loss ||
+       a.callbacks!=old.callbacks || a.states!=old.states || a.format!=old.format ||
+       a.stale_sdo!=old.stale_sdo)) return "CAN_SDO_RECOVERY_RESET_TRAFFIC";
     int64_t quiet_until=esp_timer_get_time()+200000;
     while(esp_timer_get_time()<quiet_until) {
         vTaskDelay(1);
@@ -635,33 +655,41 @@ static const char *recover_controller(bool isolated_sdo)
 
 const char *can_twai_readonly_recover(void)
 {
-    return recover_controller(false);
+    return recover_controller(0);
 }
 
-/* Exact, completed single-shot ACK failure only. Never resume retained
- * driver TX, replay a write, or infer motor demand clearance. */
+/* Completed pure ACK fault, including a successful native retry with
+ * unqualified RX. Never resume retained TX or infer motor clearance. */
 const char *can_twai_recover_isolated_sdo(const CanFrame *request)
 {
     if(!is_owner() || !node || !request ||
        !twai_sdo_request(request->id,request->dlc,request->data[0]) ||
        !epoch_fault_valid || !tx_blocked || controller_disabled ||
        ownership!=TWAI_TX_RELEASED || !last_tx.owner_released ||
-       !last_tx.submitted || last_tx.confirmed || !last_tx.callback_received ||
-       !last_tx.done.match || last_tx.done.success ||
+       !last_tx.submitted || !last_tx.callback_received ||
+       !last_tx.done.match ||
        last_tx.done.sequence!=last_tx.seq || last_tx.fence_rc!=ESP_OK ||
        last_tx.frame.id!=request->id || last_tx.frame.dlc!=request->dlc ||
-       memcmp(last_tx.frame.data,request->data,request->dlc) ||
-       strcmp(last_tx.reason,"TX_ACK_ERROR") ||
-       last_tx.errors_after-last_tx.errors_before!=1U)
-        return "CAN_SDO_RECOVERY_NOT_ACK";
+       memcmp(last_tx.frame.data,request->data,request->dlc))
+        return "CAN_SDO_RECOVERY_OWNERSHIP_OR_REQUEST";
+    const unsigned events=last_tx.errors_after-last_tx.errors_before;
+    const bool reason_ok=last_tx.confirmed ?
+        (!strcmp(last_tx.reason,"TX_ACK_RETRIED_RX_UNQUALIFIED") ||
+         !strcmp(last_tx.reason,"TX_EPOCH_CHANGED")) :
+        !strcmp(last_tx.reason,"TX_ACK_ERROR");
     twai_node_status_t s={0};twai_node_record_t rec={0};
-    if(twai_node_get_info(node,&s,&rec)!=ESP_OK ||
-       rec.bus_err_num-baseline_driver_errors!=1U)
+    if(twai_node_get_info(node,&s,&rec)!=ESP_OK)
         return "CAN_SDO_RECOVERY_COUNTER";
-    printf("TWAI_SDO_RECOVERY,BEGIN,node=%u,index=%04X,sub=%u,command=%02X,seq=%u\n",
+    if(!reason_ok || !twai_ack_recovery_eligible(last_tx.confirmed,last_tx.done.success,
+        !strcmp(classify_callback_error(&last_tx),"TX_ACK_ERROR"),events,
+        rec.bus_err_num-baseline_driver_errors,s.state==TWAI_ERROR_ACTIVE,
+        s.tx_error_count,s.rx_error_count))
+        return "CAN_SDO_RECOVERY_NOT_ACK";
+    printf("TWAI_SDO_RECOVERY,BEGIN,node=%u,index=%04X,sub=%u,command=%02X,seq=%u,confirmed=%u,ack_events=%u,tec=%u,retry=%d\n",
         (unsigned)(request->id-0x600U),(unsigned)(request->data[1]|(request->data[2]<<8)),
-        (unsigned)request->data[3],(unsigned)request->data[0],(unsigned)last_tx.seq);
-    const char *e=recover_controller(true);
+        (unsigned)request->data[3],(unsigned)request->data[0],(unsigned)last_tx.seq,
+        (unsigned)last_tx.confirmed,events,(unsigned)s.tx_error_count,configured_retry_count);
+    const char *e=recover_controller(events);
     if(e) {
         printf("TWAI_SDO_RECOVERY,BLOCKED,reason=%s\n",e);
         return e;

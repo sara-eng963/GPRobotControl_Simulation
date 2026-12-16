@@ -7,6 +7,8 @@ void can_twai_init(CanBackend *backend);
 void can_twai_print_status(void);
 /* Read-only diagnostic snapshot; not a motion authorization. */
 bool can_twai_diag_clean(void);
+/* Native diagnostic retry is never qualified for motion. */
+bool can_twai_motion_transport_qualified(void);
 /* Opt-in read-only epoch. Does not clear diagnostics or recover uncertain TX.
  * Caller must independently exclude outstanding/uncertain SDO exchanges. */
 const char *can_twai_readonly_epoch_begin(void);
