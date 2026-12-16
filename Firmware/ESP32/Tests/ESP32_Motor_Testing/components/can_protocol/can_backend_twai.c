@@ -19,6 +19,16 @@
 #define TX_TIMEOUT_MS 100
 #define TX_QUEUE_DEPTH 4
 #define TRACE_LENGTH 32
+/* Studio-only diagnostic driver policy; all other builds remain strict. */
+#ifndef STUDIO_TWAI_RETRY_COUNT
+#define STUDIO_TWAI_RETRY_COUNT 0
+#endif
+#if STUDIO_TWAI_RETRY_COUNT < -1 || STUDIO_TWAI_RETRY_COUNT > 10
+#error Invalid Studio retry count
+#endif
+#if STUDIO_TWAI_RETRY_COUNT != 0 && !defined(STUDIO_TIMED_TRANSPORT)
+#error Experimental retries are Studio-only
+#endif
 #ifndef TWAI_DIAG_SAMPLE_PERMILL
 #define TWAI_DIAG_SAMPLE_PERMILL 0
 #endif
@@ -291,6 +301,12 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(f) last_tx.frame=*f;
     if(!f || f->id>CAN_STANDARD_ID_MAX || f->dlc>CAN_CLASSIC_MAX_DATA_BYTES)
         return fail("TX_INVALID_FRAME");
+    /* Native retries are node-wide. Never submit writes, NMT, PDO or
+     * timed traffic in an experimental image. Only expedited SDO uploads. */
+#if STUDIO_TWAI_RETRY_COUNT != 0
+    if(timed || f->id<0x601 || f->id>0x67f || f->dlc!=8 || f->data[0]!=0x40)
+        return fail("TX_RETRY_READ_ONLY");
+#endif
     if(!done_us || deadline<=start || (timed && deadline-start>2000))
         return fail("TX_DEADLINE_BEFORE_SUBMIT");
     if(controller_disabled || health().quarantine) return fail("TX_QUARANTINED");
@@ -359,6 +375,10 @@ static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *don
     if(last_tx.done.us>=deadline || last_tx.wait_return>=deadline ||
        esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_SUBMIT");
     if(health().callbacks!=baseline_callbacks) return fail("TX_CALLBACK_LOSS");
+#if STUDIO_TWAI_RETRY_COUNT != 0
+    if(health().quarantine || health().errors!=last_tx.errors_before)
+        return fail("TX_RETRY_RECOVERED_RX_UNQUALIFIED");
+#endif
     if((timed || epoch_valid) && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
     if(esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_FENCE");
     *done_us=last_tx.done.us;
@@ -402,7 +422,7 @@ void can_twai_init(CanBackend *backend)
         .flags.enable_loopback=1,
 #endif
 #endif
-        .fail_retry_cnt=0,.tx_queue_depth=TX_QUEUE_DEPTH
+        .fail_retry_cnt=STUDIO_TWAI_RETRY_COUNT,.tx_queue_depth=TX_QUEUE_DEPTH
     };
     ESP_ERROR_CHECK(twai_new_node_onchip(&cfg,&node));
     twai_event_callbacks_t cb={.on_rx_done=rx_callback,.on_tx_done=tx_callback,
@@ -420,8 +440,8 @@ void can_twai_init(CanBackend *backend)
     puts("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0");
 #endif
 #endif
-    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=0,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d,strict_epoch=1,sdk_race_candidate=%d\n",
-        (unsigned)TWAI_DIAG_SAMPLE_PERMILL,RX_QUEUE_LENGTH,
+    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=%d,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d,strict_epoch=1,sdk_race_candidate=%d\n",
+        (unsigned)TWAI_DIAG_SAMPLE_PERMILL,STUDIO_TWAI_RETRY_COUNT,RX_QUEUE_LENGTH,
         ESP_IDF_VERSION_MAJOR,ESP_IDF_VERSION_MINOR,ESP_IDF_VERSION_PATCH,(int)xPortGetCoreID(),
 #ifdef TWAI_SDK_RACE_CANDIDATE
         1
