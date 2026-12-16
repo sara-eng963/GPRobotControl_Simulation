@@ -36,6 +36,7 @@ static struct {
     int32_t reference, target;
     unsigned stage, samples;
     bool heartbeat, armed, end_after_stop;
+    bool finalizing, final_stopped;
 } test;
 static atomic_bool stop_requested;
 static void mode_tick(void);
@@ -584,6 +585,7 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     test.status = (MotorModeStatus){.state=MODE_READY,.position=result->position,
         .velocity=result->velocity,.statusword=result->sw,.reason="NONE"};
     test.armed = false;
+    test.finalizing = false;
     test.end_after_stop = false;
     test.heartbeat = true;
     test.heartbeat_due = now();
@@ -673,6 +675,7 @@ static void mode_fault(const char *reason)
     }
     test.heartbeat=false;
     test.armed=false;
+    test.finalizing=false;
     test.status.state=MODE_FAULT;
     test.status.reason=lock(reason);
 }
@@ -743,6 +746,7 @@ const char *motor_service_mode_start(void)
         return "PREPARE_FIRST";
     /* START response precedes enable. */
     test.status.state=MODE_RUNNING;
+    test.finalizing=false;
     test.stage=0;
     test.samples=0;
     test.steady=0;
@@ -758,6 +762,12 @@ void motor_service_signal_stop(void)
 const char *motor_service_mode_stop(void)
 {
     atomic_store(&stop_requested,false);
+    if (test.finalizing) {
+        // Disable has already been issued. Continue the same settling window.
+        test.final_stopped=true;
+        test.status.state=MODE_STOPPING;
+        return NULL;
+    }
     if (test.status.state==MODE_RUNNING) {
         test.status.state=MODE_STOPPING;
         test.stage=0;
@@ -835,14 +845,57 @@ static const char *mode_issue(void)
     test.stage=3;
     return NULL;
 }
+static void mode_finish_verified(bool stopped)
+{
+    test.armed=false;
+    test.finalizing=false;
+    test.status.state=stopped?MODE_STOPPED:MODE_COMPLETE;
+    if (test.end_after_stop) { test.heartbeat=false; test.status.state=MODE_OFF; }
+}
+
 static const char *mode_finish(bool stopped)
 {
     const char *e=mode_wr(0x6040,2,0);
-    if (!e) e=mode_disabled();
     if (e) return e;
-    test.armed=false;
-    test.status.state=stopped?MODE_STOPPED:MODE_COMPLETE;
-    if (test.end_after_stop) { test.heartbeat=false; test.status.state=MODE_OFF; }
+    // Keep the successful Mode 1 completion path unchanged.
+    if (test.status.mode!=3) {
+        if ((e=mode_disabled())) return e;
+        mode_finish_verified(stopped);
+        return NULL;
+    }
+    // Mode 3: verify the disable before starting a bounded settling window.
+    if ((e=mode_eq(0x2613,0,2,0))) return e;
+    test.finalizing=true;
+    test.final_stopped=stopped;
+    test.samples=0;
+    test.deadline=now()+1200000; // Original DMODE3 nominal stationary window.
+    test.steady=now();
+    return NULL;
+}
+
+/* Each settling sample retains CAN ownership, heartbeat and normal dispatch.
+ * A transient velocity is not a stationary sample. No target is sent here. */
+static const char *mode3_finish_tick(void)
+{
+    if (now()>=test.deadline) return "FINAL_SETTLE_TIMEOUT";
+    if (now()<test.steady) return NULL;
+    const char *e;
+    if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
+        (e=mode_sample())) return e;
+    if (test.status.statusword!=0x0414 && test.status.statusword!=0x0434)
+        return "MODE_NOT_DISABLED";
+    // Retain the existing Mode 3 zero-demand travel and speed bounds.
+    if (distance(signed32(test.status.position),test.reference)>131072 ||
+        distance(signed16(test.status.velocity),0)>600)
+        return "VELOCITY_TRAVEL_OR_DIRECTION";
+    if (speed_idle()) ++test.samples;
+    else test.samples=0;
+    if (now()>=test.deadline) return "FINAL_SETTLE_TIMEOUT";
+    if (test.samples>=3) {
+        mode_finish_verified(test.final_stopped);
+    } else {
+        test.steady=now()+20000;
+    }
     return NULL;
 }
 
@@ -860,6 +913,10 @@ static void mode_tick(void)
         if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) {
             test.end_after_stop=true; motor_service_mode_stop();
         } else { test.heartbeat=false; test.status.state=MODE_OFF; return; }
+    }
+    if (test.finalizing) {
+        if ((e=mode3_finish_tick())) mode_fault(e);
+        return;
     }
     if (test.status.state==MODE_STOPPING) {
         if (!test.armed) { test.status.state=MODE_STOPPED;
