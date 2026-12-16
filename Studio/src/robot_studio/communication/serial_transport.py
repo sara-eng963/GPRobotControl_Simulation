@@ -1,7 +1,5 @@
 """Byte transport. No command semantics or GUI dependencies."""
 
-import time
-
 import serial
 from serial.tools import list_ports
 
@@ -13,7 +11,7 @@ def available_ports():
 class SerialTransport:
     def __init__(self, port):
         self._serial = serial.Serial(
-            port=None, baudrate=115200, timeout=0.05, write_timeout=1,
+            port=None, baudrate=115200, timeout=0, write_timeout=1,
             rtscts=False, dsrdtr=False,
         )
         self._serial.dtr = False
@@ -60,12 +58,3 @@ class SerialTransport:
         if waiting:
             self._buffer.extend(self._serial.read(min(256, waiting)))
         return self._take_line()
-
-    def read_line(self, deadline):
-        while time.monotonic() < deadline:
-            line = self._take_line()
-            if line is not None:
-                return line
-            self._buffer.extend(self._serial.read(
-                min(256, self._serial.in_waiting or 1)))
-        raise TimeoutError("Timed out waiting for ESP32")
