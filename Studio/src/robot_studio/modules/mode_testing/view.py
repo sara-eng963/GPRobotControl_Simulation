@@ -224,8 +224,12 @@ class ModeTestingView(QWidget):
         self.mode.setEnabled(self._available and not running)
         for box in self.inputs.values():
             box.setEnabled(self._available and not running)
+        profile=self.motion_profile()
+        timing_input_valid = (self.mode.currentData()!=7 or
+                              (profile.leg_ms%2==0 and profile.hold_ms%2==0))
         self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
-                                       and self.mode.currentData() in (1,3,7))
+                                       and self.mode.currentData() in (1,3,7)
+                                       and timing_input_valid)
         self.settling_group.setEnabled(ready)
         self.motion_group.setEnabled(ready)
         settling_matches = (self.mode.currentData()!=3 or

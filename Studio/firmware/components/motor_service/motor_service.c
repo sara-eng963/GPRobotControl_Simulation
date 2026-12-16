@@ -1083,6 +1083,8 @@ const char *motor_service_motion_preflight(const MotionProfile *profile)
     }
     // The drive was never enabled. A timing failure is not a motor fault.
     atomic_store(&stop_requested,false);
+    const char *verify=mode_disabled();
+    if(verify) { mode_fault(verify); return verify; }
     test.lease=now()+3000000;
     if(e) return e;
     test.status.reason="MOTION_PREFLIGHT_PASS";

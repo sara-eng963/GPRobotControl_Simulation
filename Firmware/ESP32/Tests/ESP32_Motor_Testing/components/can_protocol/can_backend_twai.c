@@ -527,8 +527,8 @@ CanBackendResult can_twai_send_deadline(const CanFrame *frame, int64_t deadline,
         ++fence_fail; tx_failure="RT_TX_PRE_FENCE"; tx_blocked=true;
         return CAN_BACKEND_ERROR;
     }
-    ++fence_before;
     if (esp_timer_get_time()>=deadline) return CAN_BACKEND_ERROR;
+    ++fence_before;
     ++tx_attempts;
     last_tx=*frame; last_done=(TxDone){0}; last_done_received=false;
     last_wait_return_us=0;

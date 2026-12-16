@@ -163,8 +163,12 @@ class MainWindow(QMainWindow):
     def _mode_status(self, result):
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
-        if result.state == 6:
+        if result.reason == "MOTION_PREFLIGHT_PASS":
+            self.status.setText("Mode 7 timing test passed; motor remains disabled")
+        elif result.state == 6:
             self.status.setText("Mode fault: " + result.reason)
+        elif result.state == 2:
+            self.status.setText("Mode prepared; drive disabled")
         elif result.state in (3,4,5,7):
             self.status.setText({3:"Mode running",4:"Stopping motor",5:"Test complete; drive disabled",7:"Stopped; drive disabled"}[result.state])
         self._controls()
@@ -184,6 +188,8 @@ class MainWindow(QMainWindow):
                              "apply_node": "Applying address...", "save_node": "Saving parameters...",
                              "initialize_motor": "Initializing motor...", "mode_prepare": "Preparing mode...",
                              "mode_start": "Starting mode...", "mode_stop": "Stopping mode..."}[action])
+        if action == "mode_prepare" and args and args[0] == 7:
+            self.status.setText("Measuring MCU trajectory timing; motor disabled...")
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
