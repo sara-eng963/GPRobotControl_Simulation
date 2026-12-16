@@ -1,7 +1,7 @@
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-    QPushButton, QMessageBox, QTabWidget, QSplitter, QGroupBox, QSpinBox, QApplication,
+    QPushButton, QMessageBox, QTabWidget, QSplitter,
 )
 
 from .communication.serial_transport import available_ports
@@ -42,38 +42,6 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
         self.status = QLabel("Disconnected")
         layout.addWidget(self.status)
-        # Build-time transport configuration helper. Never claim a live
-        # controller change: the flashed firmware remains authoritative.
-        transport = QGroupBox("CAN Transport Configuration")
-        transport_layout = QVBoxLayout(transport)
-        transport_row = QHBoxLayout()
-        self.transport_policy = QComboBox()
-        for label, value in (("Strict — original backend", "STRICT"),
-                             ("Native automatic retransmission", "NATIVE"),
-                             ("Bounded driver retry request", "BOUNDED")):
-            self.transport_policy.addItem(label, value)
-        self.transport_retries = QSpinBox()
-        self.transport_retries.setRange(1, 10)
-        self.transport_retries.setValue(5)
-        self.transport_copy = QPushButton("Copy build command")
-        transport_row.addWidget(self.transport_policy, 1)
-        transport_row.addWidget(QLabel("Requested retries"))
-        transport_row.addWidget(self.transport_retries)
-        transport_row.addWidget(self.transport_copy)
-        transport_layout.addLayout(transport_row)
-        self.transport_command = QLabel()
-        self.transport_command.setWordWrap(True)
-        self.transport_command.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        transport_layout.addWidget(self.transport_command)
-        notice = QLabel("Build-time selection only. Disconnect, independently isolate torque, "
-                        "build and flash before reconnecting. Active firmware policy is not changed here.")
-        notice.setWordWrap(True)
-        transport_layout.addWidget(notice)
-        self.transport_policy.currentIndexChanged.connect(self._transport_preview)
-        self.transport_retries.valueChanged.connect(self._transport_preview)
-        self.transport_copy.clicked.connect(self._copy_transport_command)
-        self._transport_preview()
-        layout.addWidget(transport)
         self.view = MotorTestingView()
         self.mode_view = ModeTestingView()
         self.tabs = QTabWidget()
@@ -117,18 +85,6 @@ class MainWindow(QMainWindow):
         self.mode_view.settings_changed.connect(self._settings_changed)
         self._refresh_ports()
 
-    def _transport_preview(self, *_):
-        policy = self.transport_policy.currentData()
-        bounded = policy == "BOUNDED"
-        self.transport_retries.setEnabled(bounded and not self._connected and not self._busy)
-        command = f"idf.py -C firmware -DSTUDIO_TWAI_POLICY={policy}"
-        if bounded:
-            command += f" -DSTUDIO_TWAI_MAX_RETRIES={self.transport_retries.value()}"
-        self.transport_command.setText(command + " build")
-
-    def _copy_transport_command(self):
-        QApplication.clipboard().setText(self.transport_command.text())
-
     def _refresh_ports(self):
         selected = self.ports.currentText()
         self.ports.clear()
@@ -142,9 +98,6 @@ class MainWindow(QMainWindow):
         self._controls()
 
     def _controls(self):
-        self.transport_policy.setEnabled(not self._connected and not self._busy)
-        self.transport_copy.setEnabled(not self._connected and not self._busy)
-        self._transport_preview()
         self.ports.setEnabled(not self._connected and not self._busy)
         self.refresh.setEnabled(not self._connected and not self._busy)
         moving = self._motion_state in (3,4)
