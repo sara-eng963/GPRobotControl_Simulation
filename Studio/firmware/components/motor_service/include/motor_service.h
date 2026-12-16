@@ -46,7 +46,10 @@ typedef struct {
     uint32_t position, velocity, statusword;
     const char *reason;
 } MotorModeStatus;
-const char *motor_service_mode_prepare(uint8_t mode);
+typedef struct {
+    uint32_t timeout_ms, samples, interval_ms;
+} MotorSettling;
+const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling);
 const char *motor_service_mode_start(void);
 const char *motor_service_mode_stop(void);
 const char *motor_service_mode_end(void);

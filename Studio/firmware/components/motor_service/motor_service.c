@@ -32,6 +32,7 @@ static struct {
     MotorModeStatus status;
     Observation obs;
     MotorInitSettings settings;
+    MotorSettling settling;
     int64_t heartbeat_due, lease, deadline, steady;
     int32_t reference, target;
     unsigned stage, samples;
@@ -707,8 +708,13 @@ static const char *mode_operational(void)
     return lock("MODE_NMT_TIMEOUT");
 }
 
-const char *motor_service_mode_prepare(uint8_t mode)
+const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling)
 {
+    // Mode 3 settings are supplied at Prepare and immutable during the test.
+    if (mode==3 && (!settling || settling->timeout_ms<1200 || settling->timeout_ms>2400 ||
+        settling->samples<3 || settling->samples>8 ||
+        settling->interval_ms<20 || settling->interval_ms>100))
+        return "SETTLING_SETTINGS_RANGE";
     if (!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
     if (mode!=1 && mode!=3) return "MODE7_TIMING_NOT_QUALIFIED";
     if (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
@@ -730,6 +736,7 @@ const char *motor_service_mode_prepare(uint8_t mode)
     if (distance(signed32(test.status.position),test.reference)>32) {
         mode_fault("PREPARE_POSITION"); return "PREPARE_POSITION";
     }
+    if (mode==3) test.settling=*settling;
     test.status.mode=mode;
     test.status.step=0;
     test.status.total=mode==1 ? 10 : 16;
@@ -868,7 +875,7 @@ static const char *mode_finish(bool stopped)
     test.finalizing=true;
     test.final_stopped=stopped;
     test.samples=0;
-    test.deadline=now()+1200000; // Original DMODE3 nominal stationary window.
+    test.deadline=now()+(int64_t)test.settling.timeout_ms*1000;
     test.steady=now();
     return NULL;
 }
@@ -891,10 +898,10 @@ static const char *mode3_finish_tick(void)
     if (speed_idle()) ++test.samples;
     else test.samples=0;
     if (now()>=test.deadline) return "FINAL_SETTLE_TIMEOUT";
-    if (test.samples>=3) {
+    if (test.samples>=test.settling.samples) {
         mode_finish_verified(test.final_stopped);
     } else {
-        test.steady=now()+20000;
+        test.steady=now()+(int64_t)test.settling.interval_ms*1000;
     }
     return NULL;
 }

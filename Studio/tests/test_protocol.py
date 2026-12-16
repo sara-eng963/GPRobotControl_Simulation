@@ -118,3 +118,15 @@ def test_mode_protocol():
         parse_mode_state("STUDIO,3,43,MODE_STATE,3,1,2,10,1975275,0,55,NONE", 42)
     with pytest.raises(ProtocolError):
         mode_command(42, "PREPARE", 7)
+
+
+def test_mode3_settling_settings():
+    from robot_studio.communication.protocol import SettlingSettings, mode_command
+    assert mode_command(42, "PREPARE", 3, SettlingSettings()) == "MODE_PREPARE,42,3,1200,3,20"
+    assert mode_command(42, "PREPARE", 3, SettlingSettings(2400, 5, 30)) == "MODE_PREPARE,42,3,2400,5,30"
+    for invalid in (SettlingSettings(1199,3,20), SettlingSettings(1200,2,20),
+                    SettlingSettings(1200,3,19), SettlingSettings(2401,3,20)):
+        with pytest.raises(ProtocolError):
+            mode_command(42, "PREPARE", 3, invalid)
+    with pytest.raises(ProtocolError):
+        mode_command(42, "PREPARE", 3)

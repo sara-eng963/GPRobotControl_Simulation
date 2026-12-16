@@ -213,13 +213,31 @@ class ModeState:
     reason: str
 
 
-def mode_command(request_id, operation, mode=None):
+@dataclass(frozen=True)
+class SettlingSettings:
+    timeout_ms: int = 1200
+    samples: int = 3
+    interval_ms: int = 20
+
+    def values(self):
+        values = (self.timeout_ms, self.samples, self.interval_ms)
+        if any(type(v) is not int or not lo <= v <= hi for v, (lo, hi) in
+               zip(values, ((1200, 2400), (3, 8), (20, 100)))):
+            raise ProtocolError("Unsupported settling setting")
+        return values
+
+
+def mode_command(request_id, operation, mode=None, settling=None):
     if operation not in ("PREPARE", "START", "STOP", "STATUS", "END"):
         raise ProtocolError("Invalid mode operation")
     command = _command("MODE_" + operation, request_id)
     if operation == "PREPARE":
         if mode not in (1, 3):
             raise ProtocolError("Mode executor unavailable")
+        if mode == 3:
+            if settling is None:
+                raise ProtocolError("Mode 3 settling settings required")
+            return ",".join((f"{command},{mode}", *(str(v) for v in settling.values())))
         return f"{command},{mode}"
     return command
 

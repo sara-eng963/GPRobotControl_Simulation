@@ -1,9 +1,9 @@
 """Mode Testing page: isolated initialization and regression profile preview."""
 from PySide6.QtCore import Signal
-from ...communication.protocol import MotorSettings
+from ...communication.protocol import MotorSettings, SettlingSettings
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
-    QPushButton, QComboBox, QScrollArea,
+    QPushButton, QComboBox, QScrollArea, QSpinBox,
 )
 
 
@@ -31,6 +31,7 @@ class ModeTestingView(QWidget):
         self._node = None
         self._state = 0
         self._prepared_mode = 0
+        self._prepared_settling = None
         self._dirty = True
         self._available = False
         layout = QVBoxLayout(self)
@@ -110,6 +111,23 @@ class ModeTestingView(QWidget):
         self.profile = QLabel()
         self.profile.setWordWrap(True)
         modes.addRow("Regression profile", self.profile)
+        self.settling_group = QGroupBox("Mode 3 final settling")
+        settling_form = QFormLayout(self.settling_group)
+        self.settling_inputs = {}
+        for key, label, low, high, initial, step in (
+            ("timeout_ms", "Timeout (ms)", 1200, 2400, 1200, 100),
+            ("samples", "Consecutive stationary samples", 3, 8, 3, 1),
+            ("interval_ms", "Sample interval (ms)", 20, 100, 20, 10),
+        ):
+            box = QSpinBox()
+            box.setRange(low, high)
+            box.setSingleStep(step)
+            box.setValue(initial)
+            box.valueChanged.connect(self._settling_changed)
+            self.settling_inputs[key] = box
+            settling_form.addRow(label, box)
+        settling_form.addRow(QLabel("Stationary velocity: ±1 raw (unchanged)"))
+        modes.addRow(self.settling_group)
         self.profile_note = QLabel("Select a mode, prepare it, then start the regression profile.")
         self.prepare_button = QPushButton("Prepare")
         self.start_button = QPushButton("Start")
@@ -139,8 +157,25 @@ class ModeTestingView(QWidget):
             self._buttons()
             self.settings_changed.emit()
 
+    def settling_settings(self):
+        return SettlingSettings(**{k: box.value() for k, box in self.settling_inputs.items()})
+
+    def prepare_args(self):
+        mode = self.mode.currentData()
+        return (mode, self.settling_settings()) if mode == 3 else (mode,)
+
+    def mark_prepared(self, result):
+        if result.state == 2:
+            self._prepared_settling = self.settling_settings() if result.mode == 3 else None
+        self._buttons()
+
+    def _settling_changed(self, *_):
+        if hasattr(self, "start_button"):
+            self._buttons()
+
     def _profile_changed(self, *_):
         self.profile.setText(PROFILES[self.mode.currentData()])
+        self.settling_group.setVisible(self.mode.currentData()==3)
         self.profile_note.setText("Mode 7 requires the 2 ms scheduler; unavailable in this build." if self.mode.currentData()==7 else "Prepare, then start the regression profile.")
         self._buttons()
 
@@ -159,8 +194,12 @@ class ModeTestingView(QWidget):
             box.setEnabled(self._available and not running)
         self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
                                        and self.mode.currentData() in (1,3))
+        self.settling_group.setEnabled(ready)
+        settling_matches = (self.mode.currentData()!=3 or
+                            self._prepared_settling==self.settling_settings())
         self.start_button.setEnabled(ready and not self._dirty and self._state==2
-                                     and self._prepared_mode==self.mode.currentData())
+                                     and self._prepared_mode==self.mode.currentData()
+                                     and settling_matches)
         self.stop_button.setEnabled(self._available and self._state in (2,3))
 
     def show_mode_state(self, r):
@@ -181,6 +220,7 @@ class ModeTestingView(QWidget):
             value.setText("—")
         self.status.setText("Not initialized")
         self._state=0
+        self._prepared_settling=None
         self._dirty=True
         self.heartbeat_label.setText("Inactive")
         self.test_status.setText("Idle")

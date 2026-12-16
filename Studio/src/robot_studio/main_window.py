@@ -71,7 +71,7 @@ class MainWindow(QMainWindow):
         self.view.save_requested.connect(self._save_node)
         self.view.new_node.valueChanged.connect(self._controls)
         self.mode_view.initialize_requested.connect(self._initialize_motor)
-        self.mode_view.prepare_requested.connect(lambda: self._start('mode_prepare',(self.mode_view.mode.currentData(),)))
+        self.mode_view.prepare_requested.connect(lambda: self._start('mode_prepare',self.mode_view.prepare_args()))
         self.mode_view.start_requested.connect(lambda: self._start('mode_start'))
         self.mode_view.stop_requested.connect(lambda: self._start('mode_stop'))
         self.mode_view.settings_changed.connect(self._settings_changed)
@@ -197,6 +197,8 @@ class MainWindow(QMainWindow):
         elif action == "recover_can":
             self.status.setText("CAN transport qualified; detect motor separately")
         elif action.startswith("mode_"):
+            if action == "mode_prepare":
+                self.mode_view.mark_prepared(result)
             self._mode_status(result)
         elif action == "initialize_motor":
             self._motion_state = 1

@@ -43,6 +43,16 @@ void studio_dispatch(const char *line)
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
+    MotorSettling settling = {0};
+    if (prepare && a==3) {
+        if (*p++ != ',' || !decimal(&p,&settling.timeout_ms) ||
+            *p++ != ',' || !decimal(&p,&settling.samples) ||
+            *p++ != ',' || !decimal(&p,&settling.interval_ms)) {
+            printf("STUDIO,3,%" PRIu32 ",ERR,SETTLING_SETTINGS_REQUIRED\n",id);
+            fflush(stdout);
+            return;
+        }
+    }
     MotorInitSettings settings = {0};
     if (init) {
         uint32_t *fields[] = {&settings.producer, &settings.consumer_timeout,
@@ -52,7 +62,7 @@ void studio_dispatch(const char *line)
     }
     if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end)) return;
     if (prepare || start || stop || status || end) {
-        const char *e=prepare?motor_service_mode_prepare((uint8_t)a):
+        const char *e=prepare?motor_service_mode_prepare((uint8_t)a,a==3?&settling:NULL):
             start?motor_service_mode_start():stop?motor_service_mode_stop():
             end?motor_service_mode_end():NULL;
         if (e) printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e);
