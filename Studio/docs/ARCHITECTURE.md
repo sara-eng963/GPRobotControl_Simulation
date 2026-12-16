@@ -2,7 +2,7 @@
 
 ## 1. Design principles
 
-Modular, simple and independently buildable. MCU portability is required from day one; motor-manufacturer portability is not. AVATAR-specific register definitions are acceptable. Avoid duplicating shared libraries and adding abstractions without a concrete purpose.
+Modular, simple and independently buildable. Motor functionality is validated using the physical AVATAR motor and real MCU/CAN connection only; no mock hardware backends. MCU portability is required from day one; motor-manufacturer portability is not. AVATAR-specific register definitions are acceptable. Avoid duplicating shared libraries and adding abstractions without a concrete purpose.
 
 ## 2. Project structure
 
@@ -111,4 +111,4 @@ The existing protocol dispatcher and AVATAR register definitions can remain comm
 
 ## 7. Verification status
 
-The motor-service source boundary is implemented; a standalone CMake host test is provided in tests/firmware/ using a fake CAN backend and clock with the real shared SDO codec. Run the tests using the README instructions. ESP-IDF build, desktop tests, STM32 integration and hardware behavior remain unverified here. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and decoding without emulating a device. ESP-IDF build, desktop tests, STM32 integration and hardware behavior remain unverified here. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
