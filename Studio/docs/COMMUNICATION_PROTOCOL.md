@@ -226,3 +226,7 @@ AVATAR manual v1.6 section VIII.11.2 (p.30) describes recovery when heartbeat re
 ### Mode 7 execution candidate
 
 `MODE_PREPARE,id,7` runs the internal timing preflight and disabled PDO preparation, then returns Prepared (state 2, mode 7, total 4500) on success. Existing START/STOP/STATUS commands are used. Status step is completed interpolation cycles; velocity during stream is the latest accepted TPDO3 sample. The GUI allows 35 seconds for preparation. A complete result requires 4500 correlated RPDO4/SYNC cycles, trajectory evidence, verified disable and temporary configuration restoration. Fault diagnostics retain staged-demand uncertainty. Stop during an incomplete pair results in fault lockout, not automatic rearm. Firmware and desktop must be updated together. Hardware validation pending.
+
+### Mode 7 timing diagnostics
+
+Boot prints STUDIO_RT_CORES. Prepare prints MOTION_PREFLIGHT_RELEASE; live terminal output includes MODE7_RELEASE_DETAIL. lead_us is the 350 us early wake window; entry_late_max_us measures arrival at the release helper after the absolute release; wake_late_max_us measures timer-wait return after the early-wake timestamp only when a timer wait was requested; missed_lead counts entries at or after the early-wake timestamp; cycle_max_us is maximum completed-cycle time from scheduled release; dispatch_max_us is maximum command dispatch wall time while streaming. These values are measured in RAM and printed outside the live loop. No serial protocol fields or acceptance limits change.

@@ -12,6 +12,12 @@
 #include "studio_protocol.h"
 
 #define COMMAND_QUEUE_DEPTH 4
+/* Same core/priority allocation as the original DMODE7 regression.
+ * Initialize TWAI and the timer from the actual CAN owner task. */
+#define STUDIO_CAN_CORE 1
+#define STUDIO_CAN_PRIORITY 18
+#define STUDIO_UART_CORE 0
+#define STUDIO_UART_PRIORITY 5
 typedef struct { char text[64]; } StudioCommand;
 static QueueHandle_t command_queue;
 static atomic_bool queue_fault;
@@ -75,23 +81,20 @@ static void serial_rx_task(void *unused)
     }
 }
 
-void app_main(void)
+static void can_owner_task(void *unused)
 {
+    (void)unused;
     MotorServicePlatform platform = esp32_platform_init();
     if (!motor_service_init(&platform)) {
         puts("STUDIO_INIT_ERROR");
-        return;
-    }
-    command_queue = xQueueCreate(COMMAND_QUEUE_DEPTH, sizeof(StudioCommand));
-    reply_queue=xQueueCreate(COMMAND_QUEUE_DEPTH,sizeof(StudioReply));
-    if (!command_queue || !reply_queue ||
-        xTaskCreate(serial_tx_task,"studio_uart_tx",3072,NULL,5,NULL)!=pdPASS ||
-        xTaskCreate(serial_rx_task, "studio_uart_rx", 3072, NULL, 5, NULL) != pdPASS) {
-        puts("STUDIO_INIT_ERROR");
         fflush(stdout);
+        vTaskSuspend(NULL);
         return;
     }
     studio_set_realtime_output(enqueue_reply);
+    printf("STUDIO_RT_CORES,can_core=%d,can_priority=%u,uart_core=%d,uart_priority=%u\n",
+        (int)xPortGetCoreID(),(unsigned)uxTaskPriorityGet(NULL),
+        STUDIO_UART_CORE,(unsigned)STUDIO_UART_PRIORITY);
     puts("STUDIO_BOOT,3");
     fflush(stdout);
     bool fault_reported = false;
@@ -115,10 +118,35 @@ void app_main(void)
         } else {
             StudioCommand command;
             if (xQueueReceive(command_queue, &command, 0) == pdTRUE &&
-                !atomic_load(&queue_fault))
+                !atomic_load(&queue_fault)) {
+                bool realtime=motor_service_realtime();
+                int64_t started=realtime?platform.now_us():0;
                 studio_dispatch(command.text);
+                if(realtime) motor_service_note_dispatch(platform.now_us()-started);
+            }
         }
         motor_service_idle();
         if(!motor_service_realtime()) platform.wait();
     }
+}
+
+void app_main(void)
+{
+#if CONFIG_FREERTOS_UNICORE
+    puts("STUDIO_INIT_ERROR,DUAL_CORE_REQUIRED");
+    fflush(stdout);
+#else
+    command_queue=xQueueCreate(COMMAND_QUEUE_DEPTH,sizeof(StudioCommand));
+    reply_queue=xQueueCreate(COMMAND_QUEUE_DEPTH,sizeof(StudioReply));
+    if(!command_queue || !reply_queue ||
+        xTaskCreatePinnedToCore(serial_tx_task,"studio_uart_tx",3072,NULL,
+            STUDIO_UART_PRIORITY,NULL,STUDIO_UART_CORE)!=pdPASS ||
+        xTaskCreatePinnedToCore(serial_rx_task,"studio_uart_rx",3072,NULL,
+            STUDIO_UART_PRIORITY,NULL,STUDIO_UART_CORE)!=pdPASS ||
+        xTaskCreatePinnedToCore(can_owner_task,"studio_can",8192,NULL,
+            STUDIO_CAN_PRIORITY,NULL,STUDIO_CAN_CORE)!=pdPASS) {
+        puts("STUDIO_INIT_ERROR,TASK_CREATE");
+        fflush(stdout);
+    }
+#endif
 }

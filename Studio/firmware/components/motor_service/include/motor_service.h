@@ -62,4 +62,6 @@ void motor_service_mode_status(MotorModeStatus *result);
 void motor_service_signal_stop(void);
 /* True only between live 2 ms interpolation cycles; single CAN owner. */
 bool motor_service_realtime(void);
+/* Single-owner diagnostic; called after dispatch, never from UART tasks. */
+void motor_service_note_dispatch(int64_t elapsed_us);
 

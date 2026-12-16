@@ -1,5 +1,5 @@
 #pragma once
-#include "motion_profile.h"
+#include "motion_scheduler.h"
 #include "can_backend.h"
 
 typedef struct {
@@ -19,6 +19,8 @@ typedef struct {
     uint16_t statusword;
     uint32_t cycles,rpdo_count,sync_count;
     int64_t release,last_sync,peak_error,max_release,max_slot_late,max_interval_error,max_reply;
+    MotionReleaseTiming release_timing;
+    int64_t max_cycle_us, max_dispatch_us;
     bool pending,seen;
     int64_t reply_us,rpdo_done;
 } MotionStream;

@@ -40,7 +40,8 @@ const char *motion_stream_cycle(MotionStream *s,const MotionStreamIo *io,const M
     if(!s || !io || !motion_profile_valid(p) || s->pending ||
         s->cycles>=motion_profile_total_cycles(p)) return "MOTION_STREAM_STATE";
     const int64_t release=s->release, slot=release+1400, end=release+MOTION_CYCLE_US;
-    if(!io->wait_until(release)) return "MOTION_TIMER";
+    if(!motion_wait_release(io->now_us,io->wait_until,release,&s->release_timing))
+        return "MOTION_TIMER";
     int64_t late=io->now_us()-release;
     maximum(&s->max_release,late);
     if(late>250) return "MOTION_RELEASE_DEADLINE";
@@ -88,7 +89,9 @@ const char *motion_stream_cycle(MotionStream *s,const MotionStreamIo *io,const M
     }
     s->last_sync=done; s->last_target=target;
     ++s->cycles; s->release+=MOTION_CYCLE_US;
-    if(io->now_us()>=end) return "MOTION_CYCLE_DEADLINE";
+    int64_t finished=io->now_us();
+    maximum(&s->max_cycle_us,finished-release);
+    if(finished>=end) return "MOTION_CYCLE_DEADLINE";
     if(s->cycles==motion_profile_total_cycles(p) &&
         (s->min_position>s->reference-(int32_t)p->amplitude+2048 ||
          s->max_position<s->reference+(int32_t)p->amplitude-2048))

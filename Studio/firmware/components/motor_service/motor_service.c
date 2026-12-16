@@ -1115,6 +1115,9 @@ static const char *mode7_preflight(void)
            e?e:"PASS",(unsigned)r.cycles,(long long)r.max_release_us,(long long)r.max_slot_late_us,
            (long long)r.max_interval_error_us,(unsigned)r.release_over,(unsigned)r.slot_over,
            (unsigned)r.service_over,(long)r.min_offset,(long)r.max_offset);
+    printf("MOTION_PREFLIGHT_RELEASE,lead_us=%d,entry_late_max_us=%lld,wake_late_max_us=%lld,missed_lead=%u\n",
+        MOTION_RELEASE_LEAD_US,(long long)r.release_timing.max_entry_late_us,
+        (long long)r.release_timing.max_wake_late_us,(unsigned)r.release_timing.missed_lead);
     fflush(stdout);
     if(lock_reason || !platform.transport_clean() || !fresh(&test.obs)) {
         mode_fault(e?e:"MODE_TRANSPORT"); return e?e:"MODE_TRANSPORT";
@@ -1297,6 +1300,10 @@ static void mode7_report(const char *reason)
         reason,(unsigned)test.m7.cycles,(unsigned)test.m7.rpdo_count,(unsigned)test.m7.sync_count,
         (unsigned)test.m7.pending,(long long)test.m7.peak_error,(long long)test.m7.max_release,
         (long long)test.m7.max_slot_late,(long long)test.m7.max_interval_error,(long long)test.m7.max_reply);
+    printf("MODE7_RELEASE_DETAIL,lead_us=%d,entry_late_max_us=%lld,wake_late_max_us=%lld,missed_lead=%u,cycle_max_us=%lld,dispatch_max_us=%lld\n",
+        MOTION_RELEASE_LEAD_US,(long long)test.m7.release_timing.max_entry_late_us,
+        (long long)test.m7.release_timing.max_wake_late_us,(unsigned)test.m7.release_timing.missed_lead,
+        (long long)test.m7.max_cycle_us,(long long)test.m7.max_dispatch_us);
     fflush(stdout);
 }
 static void mode7_abort(const char *e)
@@ -1337,6 +1344,11 @@ static const char *mode7_finish(bool stopped)
 bool motor_service_realtime(void)
 {
     return test.status.mode==7 && test.status.state==MODE_RUNNING && test.stage==2;
+}
+void motor_service_note_dispatch(int64_t elapsed_us)
+{
+    if(test.status.mode==7 && elapsed_us>test.m7.max_dispatch_us)
+        test.m7.max_dispatch_us=elapsed_us;
 }
 static void mode7_tick(void)
 {
