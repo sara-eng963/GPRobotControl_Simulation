@@ -150,8 +150,9 @@ class MainWindow(QMainWindow):
         if self._mode_node is None:
             return
         if self._confirm("Initialize motor",
-            "Confirm a single secured, unloaded motor with known cold or healthy disabled "
-            "entry, independently qualified pending-demand clearance, rated supply, sole "
+            "Confirm a single secured, unloaded motor with known cold, healthy disabled, "
+            "or verified clean SDO-only shutdown followed by heartbeat loss. Confirm "
+            "independently qualified pending-demand clearance, rated supply, sole "
             "controller and continuous independent physical torque isolation. "
             "Apply the selected temporary common configuration and verify disable?"):
             self._start("initialize_motor", (self._mode_node, self.mode_view.settings()))

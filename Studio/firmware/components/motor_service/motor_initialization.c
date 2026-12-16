@@ -1,13 +1,15 @@
 /* Shared initialization policy derived from DMODESW and drive_init.
  * No regression application code, ESP-IDF calls, mode change, heartbeat
- * restoration, parameter save, target download or enable.
+ * automatic restart, parameter save, target download or enable.
+ * Explicit Initialize may restore the controller heartbeat for a qualified
+ * disabled watchdog stop; it never proves retained demand clearance.
  * Common parameters are temporary and never selected by a test mode. */
 #include "motor_initialization.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { ENTRY_BLOCKED, ENTRY_DISABLED, ENTRY_COLD } Entry;
+typedef enum { ENTRY_BLOCKED, ENTRY_DISABLED, ENTRY_COLD, ENTRY_WATCHDOG } Entry;
 
 typedef struct { uint16_t index; uint8_t sub, width; size_t offset; } Field;
 #define FIELD(index, sub, width, member) {index, sub, width, offsetof(MotorInitReport, member)}
@@ -44,7 +46,18 @@ static Entry classify(const MotorInitReport *s, uint8_t expected)
         (s->current_limit == 7003 || s->current_limit == 3503) &&
         s->voltage * 10U >= 324U * 327U && s->voltage * 10U <= 396U * 327U &&
         s->current <= 100;
-    if (!idle || !profile || s->alarm || s->velocity_target) return ENTRY_BLOCKED;
+    if (!idle || !profile || s->velocity_target) return ENTRY_BLOCKED;
+    /* Derived from the clean SDO-only restart signature in drive_init.h.
+     * Accept Studio's existing 2 s consumer setting as well as 1 s.
+     * The existing operator confirmation establishes history/isolation;
+     * matching registers alone do not prove clearance of hidden demands. */
+    if (s->nmt == 4 && s->cw == 0 && s->pwm == 0 &&
+        (s->sw == 0x0414 || s->sw == 0x0434) && s->alarm == 0x0020 &&
+        (s->mode == 1 || s->mode == 3) && s->sync == 0 &&
+        s->producer == 1000 && s->current_limit == 3503 &&
+        (s->consumer == 0x007f03e8 || s->consumer == 0x007f07d0))
+        return ENTRY_WATCHDOG;
+    if (s->alarm) return ENTRY_BLOCKED;
     if ((s->nmt == 5 || s->nmt == 127) && s->cw == 0 && !s->pwm &&
         (s->sw == 0x0414 || s->sw == 0x0434) &&
         (s->mode == 1 || s->mode == 3 || s->mode == 7) && s->sync <= 1)
@@ -110,13 +123,14 @@ const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
                                      MotorInitReport *result)
 {
     if (!io || !result || !io->read || !io->disable || !io->configure ||
-        !io->preoperational || !io->pause || !io->nmt)
+        !io->preoperational || !io->restore_heartbeat || !io->pause || !io->nmt)
         return "INTERNAL";
     *result = (MotorInitReport){0};
     if (!settings_valid(settings)) return "INIT_SETTINGS_RANGE";
     MotorInitReport anchor = {0}, sample = {0};
     const char *e = snapshot(io, &anchor);
     if (e) return e;
+    *result = anchor; // Retain entry diagnostics on failure.
     Entry entry = classify(&anchor, expected);
     if (entry == ENTRY_BLOCKED) return "INIT_UNQUALIFIED_ENTRY";
     if (settings->current_limit > anchor.current_limit) return "INIT_CURRENT_INCREASE";
@@ -128,6 +142,21 @@ const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
             return "INIT_ENTRY_UNSTABLE";
     }
     unsigned writes = 0;
+    if (entry == ENTRY_WATCHDOG) {
+        // No SDO downloads or NMT commands while stopped. Restore only the
+        // existing controller heartbeat, then qualify a fresh disabled state.
+        if ((e = io->restore_heartbeat(io->context))) return e;
+        for (unsigned i = 0; i < 3; ++i) {
+            if ((i && (e = io->pause(io->context))) || (e = snapshot(io, &sample))) return e;
+            if (classify(&sample, expected) != ENTRY_DISABLED ||
+                !same_motion_state(&anchor, &sample) ||
+                sample.producer != anchor.producer || sample.consumer != anchor.consumer ||
+                sample.current_limit != anchor.current_limit ||
+                sample.profile_velocity != anchor.profile_velocity ||
+                sample.profile_acceleration != anchor.profile_acceleration)
+                return "INIT_WATCHDOG_READBACK";
+        }
+    }
     if (entry == ENTRY_COLD) {
         result->disable_writes = 1; // Attempt, even if ACK is uncertain.
         if ((e = io->disable(io->context))) return e;

@@ -21,7 +21,7 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
-    bool preop_pending, start_pending, initialization_changed;
+    bool preop_pending, start_pending, recovery_pending, initialization_changed;
     int64_t last_heartbeat;
 } Observation;
 
@@ -94,10 +94,12 @@ static const char *observe(Observation *o, const CanFrame *f)
                              f->data[0] != 127)) return "HEARTBEAT_STATE";
         if (o->heartbeats && o->nmt != f->data[0] &&
             !(o->preop_pending && o->nmt == 5 && f->data[0] == 127) &&
-            !(o->start_pending && o->nmt == 127 && f->data[0] == 5))
+            !(o->start_pending && o->nmt == 127 && f->data[0] == 5) &&
+            !(o->recovery_pending && o->nmt == 4 && (f->data[0] == 5 || f->data[0] == 127)))
             return "HEARTBEAT_CHANGED";
         if (o->preop_pending && f->data[0] == 127) o->preop_pending = false;
         if (o->start_pending && f->data[0] == 5) o->start_pending = false;
+        if (o->recovery_pending && (f->data[0] == 5 || f->data[0] == 127)) o->recovery_pending = false;
         o->nmt = f->data[0];
         o->heartbeats++;
         o->last_heartbeat = now();
@@ -536,6 +538,34 @@ static const char *init_preoperational(void *context)
     return lock("INIT_PREOP_TIMEOUT");
 }
 
+/* Explicit initialization only, with the already-qualified stopped
+ * signature. Same single CAN owner, no target/enable or NMT reset. */
+static const char *init_restore_heartbeat(void *context)
+{
+    Observation *o = context;
+    const char *e = drain(o, true);
+    if (e) return e;
+    if (!fresh(o) || o->nmt != 4 || test.heartbeat)
+        return "INIT_WATCHDOG_ENTRY";
+    o->initialization_changed = true;
+    o->recovery_pending = true;
+    test.heartbeat = true;
+    test.heartbeat_due = now();
+    if ((e = mode_heartbeat())) return e;
+    const int64_t end = now() + 2500000;
+    while (now() < end) {
+        if ((e = drain(o, true))) return e;
+        if (!fresh(o)) return lock("HEARTBEAT_STALE");
+        if (!o->recovery_pending && (o->nmt == 5 || o->nmt == 127)) {
+            printf("INIT_WATCHDOG_HEARTBEAT,nmt=%u,enable=0\n", (unsigned)o->nmt);
+            fflush(stdout);
+            return NULL;
+        }
+        platform.wait();
+    }
+    return lock("INIT_WATCHDOG_TIMEOUT");
+}
+
 static const char *init_pause(void *context)
 {
     Observation *o = context;
@@ -572,9 +602,17 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
     o->initialization_changed = false;
     MotorInitIo io = {.context=o, .read=init_read, .disable=init_disable,
                       .configure=init_configure, .preoperational=init_preoperational,
+                      .restore_heartbeat=init_restore_heartbeat,
                       .pause=init_pause, .nmt=init_nmt};
     e = motor_initialization_run(&io, expected, settings, result);
     if (e) {
+        if (result->node == expected) {
+            printf("INIT_ENTRY,nmt=%u,mode=%u,cw=%04x,sw=%04x,pwm=%04x,alarm=%04x,sync=%u,velocity=%04x,consumer=%08x,reason=%s\n",
+                (unsigned)result->nmt,(unsigned)result->mode,(unsigned)result->cw,
+                (unsigned)result->sw,(unsigned)result->pwm,(unsigned)result->alarm,
+                (unsigned)result->sync,(unsigned)result->velocity,(unsigned)result->consumer,e);
+            fflush(stdout);
+        }
         test.heartbeat = false;
         test.status.state = MODE_FAULT;
         test.status.reason = e;

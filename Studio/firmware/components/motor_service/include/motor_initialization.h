@@ -22,6 +22,7 @@ typedef struct {
     const char *(*disable)(void *);
     const char *(*configure)(void *, uint16_t, uint8_t, uint8_t, uint32_t);
     const char *(*preoperational)(void *);
+    const char *(*restore_heartbeat)(void *);
     const char *(*pause)(void *);
     uint8_t (*nmt)(void *);
 } MotorInitIo;
