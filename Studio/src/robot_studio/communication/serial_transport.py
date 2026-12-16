@@ -40,19 +40,32 @@ class SerialTransport:
         if self._serial.write(data) != len(data):
             raise OSError("Incomplete serial write")
 
+    def _take_line(self):
+        split = self._buffer.find(b"\n")
+        if split > 4096 or (split < 0 and len(self._buffer) > 4096):
+            raise OSError(f"Serial line overflow (buffer={len(self._buffer)} bytes; "
+                          f"prefix={bytes(self._buffer[:48])!r})")
+        if split < 0:
+            return None
+        raw = bytes(self._buffer[:split])
+        del self._buffer[:split + 1]
+        return raw.rstrip(b"\r").decode("utf-8", errors="strict")
+
+    def poll_line(self):
+        """Consume at most one bounded chunk; do not wait for new bytes."""
+        line = self._take_line()
+        if line is not None:
+            return line
+        waiting = self._serial.in_waiting
+        if waiting:
+            self._buffer.extend(self._serial.read(min(256, waiting)))
+        return self._take_line()
+
     def read_line(self, deadline):
         while time.monotonic() < deadline:
-            split = self._buffer.find(b"\n")
-            if split >= 0:
-                if split > 4096:
-                    raise OSError(f"Serial line overflow (buffer={len(self._buffer)} bytes; "
-                                  f"prefix={bytes(self._buffer[:48])!r})")
-                raw = bytes(self._buffer[:split])
-                del self._buffer[:split + 1]
-                return raw.rstrip(b"\r").decode("utf-8", errors="strict")
-            if len(self._buffer) > 4096:
-                raise OSError(f"Serial line overflow (buffer={len(self._buffer)} bytes; "
-                                  f"prefix={bytes(self._buffer[:48])!r})")
+            line = self._take_line()
+            if line is not None:
+                return line
             self._buffer.extend(self._serial.read(
                 min(256, self._serial.in_waiting or 1)))
         raise TimeoutError("Timed out waiting for ESP32")

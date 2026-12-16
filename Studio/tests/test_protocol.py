@@ -43,3 +43,16 @@ def test_handshake():
 def test_invalid_handshake(line):
     with pytest.raises(ProtocolError):
         parse_ready(line, 42)
+
+
+def test_stale_ready_id():
+    from robot_studio.communication.protocol import ready_request_id
+    assert ready_request_id("STUDIO,2,987385011,READY") == 987385011
+
+
+@pytest.mark.parametrize("line", ["STUDIO,2,0,READY", "STUDIO,2,42,OK",
+                                  "STUDIO,1,42,READY", "STUDIO,2,42,READY,0"])
+def test_invalid_stale_ready(line):
+    from robot_studio.communication.protocol import ready_request_id
+    with pytest.raises(ProtocolError):
+        ready_request_id(line)

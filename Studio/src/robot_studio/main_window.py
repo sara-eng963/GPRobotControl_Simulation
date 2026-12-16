@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from .communication.serial_transport import available_ports
-from .communication.worker import Worker
+from .worker import Worker
 from .modules.motor_testing.view import MotorTestingView
 
 
@@ -48,6 +48,7 @@ class MainWindow(QMainWindow):
         self.worker.completed.connect(self._completed)
         self.worker.failed.connect(self._failed)
         self.worker.log.connect(self.log.appendPlainText)
+        self.thread.started.connect(self.worker.start_monitor)
         self.thread.finished.connect(self.worker.shutdown)
         self.thread.finished.connect(self.worker.deleteLater)
         self.thread.start()

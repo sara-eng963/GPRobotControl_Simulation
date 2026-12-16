@@ -47,11 +47,18 @@ def detect_command(request_id):
     return _command("DETECT", request_id)
 
 
-def parse_ready(line, request_id):
+def ready_request_id(line):
     parts = line.split(",")
-    if len(parts) != 4 or parts[:2] != ["STUDIO", VERSION]:
+    if len(parts) != 4 or parts[:2] != ["STUDIO", VERSION] or parts[3] != "READY":
         raise ProtocolError("Invalid handshake response or unsupported version")
-    if _uint(parts[2], 0xFFFFFFFF) != request_id or parts[3] != "READY":
+    request_id = _uint(parts[2], 0xFFFFFFFF)
+    if not request_id:
+        raise ProtocolError("Invalid handshake request ID")
+    return request_id
+
+
+def parse_ready(line, request_id):
+    if ready_request_id(line) != request_id:
         raise ProtocolError("Handshake response mismatch")
 
 

@@ -17,10 +17,11 @@ Studio/
 ├── src/robot_studio/
 │   ├── __main__.py
 │   ├── main_window.py
+│   ├── worker.py
 │   ├── communication/
 │   │   ├── serial_transport.py
 │   │   ├── protocol.py
-│   │   └── worker.py
+│   │   └── connection.py
 │   └── modules/motor_testing/
 │       ├── view.py
 │       ├── service.py
@@ -45,14 +46,15 @@ uv generates the dependency lockfile and virtual environment.
 | __main__.py | Start Qt application |
 | main_window.py | Window, connection controls and operation state |
 | motor_testing/view.py | Motor Testing page |
-| motor_testing/service.py | Explicit request-response handshake and motor detection workflow |
+| motor_testing/service.py | Motor detection command and response interpretation |
 | motor_testing/decoder.py | Presentation-only interpretation of raw values |
 | motor_testing/avatar_object_dictionary.json | Current AVATAR register definitions and manual references |
 | communication/protocol.py | Encode commands and validate responses |
 | communication/serial_transport.py | Open serial port, send and receive lines |
-| communication/worker.py | Run serial operations on a background Qt thread |
+| communication/connection.py | Own serial session, handshake, request lifecycle and passive supervision |
+| worker.py | Application coordinator; execute operations on one background Qt thread |
 
-GUI actions delegate to the worker, which invokes the motor service. The service uses the protocol and transport. One operation is outstanding at a time. Protocol and transport are independent of Qt. The current worker knows MotorService; generalize dispatch only when a second module requires it.
+GUI actions delegate to the application worker. It owns one shared Connection and invokes MotorService for motor operations. MotorService uses Connection.request(); it does not open ports or perform handshakes. Connection uses protocol and serial transport. One operation is outstanding at a time; the same worker checks port presence and idle input every 500 ms. The communication layer has no Qt or motor-service dependency. Passive supervision detects reported port removal and observed serial faults, not every silent MCU failure.
 
 ## 4. Firmware
 
@@ -66,7 +68,7 @@ GUI actions delegate to the worker, which invokes the motor service. The service
 | CAN backend | CAN send, receive and transport health |
 
 ```text
-Desktop: GUI -> Worker -> Motor service -> Protocol / Serial transport
+Desktop: GUI -> Worker -> Motor service -> Connection -> Serial transport
                                                    |
                                               USB serial
                                                    |
@@ -115,4 +117,4 @@ The existing protocol dispatcher and AVATAR register definitions can remain comm
 
 ## 7. Verification status
 
-The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 detection on node 1 succeeded; an overflow was also observed. v2 build, desktop tests, STM32 integration and hardware retest remain pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 and v2 detection on node 1 succeeded. v2 reconnect attempts also produced stale READY replies and binary overflow; the connection refactor requires retesting. STM32 integration remains pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.

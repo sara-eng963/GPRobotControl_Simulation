@@ -1,6 +1,6 @@
 # GP Robot Studio — Communication Protocol
 
-**Version:** 2. **Scope:** Implemented read-only motor detection. **Status:** v1 detection observed successful on physical node 1; serial overflow also observed. v2 source implemented; hardware retest pending.
+**Version:** 2. **Scope:** Implemented read-only motor detection. **Status:** Physical node 1 detection succeeded with v1 and v2. Reconnection produced stale READY replies and binary overflow; the host connection refactor requires retesting.
 
 ## 1. PC ↔ MCU: serial communication
 
@@ -25,9 +25,9 @@ PC:  HELLO,42
 MCU: STUDIO,2,42,READY
 ```
 
-The nonzero request ID must match. Studio waits up to 5 seconds. Version mismatch, malformed response or timeout fails connection. No periodic READY messages. MCU emits STUDIO_BOOT,2 once at startup; a boot/reset/fault marker seen during detection fails the operation. HELLO does not access CAN or clear a motor-service lock. No automatic retry or reset. USB drivers may toggle modem-control lines.
+The nonzero request ID must match. Studio waits up to 5 seconds. During HELLO only, well-formed v2 READY responses with an older/different request ID are logged and ignored within the same deadline. Version mismatch, malformed response or timeout fails connection. Detection responses still require an exact request ID. No periodic READY messages. MCU emits STUDIO_BOOT,2 once at startup; a boot/reset/fault marker seen during detection fails the operation. HELLO does not access CAN or clear a motor-service lock. No automatic retry or reset. USB drivers may toggle modem-control lines.
 
-At port open, old receive bytes are cleared once. During operations the host reads bounded 256-byte chunks, accumulates complete lines and rejects lines over 4096 bytes with a diagnostic prefix and buffer size. No runtime flush or silent overflow recovery. The original overflow cause has not been established.
+At port open, old receive bytes are cleared once. During operations the host reads bounded 256-byte chunks, accumulates complete lines and rejects lines over 4096 bytes with a diagnostic prefix and buffer size. No runtime flush or silent overflow recovery. The original overflow cause has not been established. While connected and idle, the worker checks port presence and reads available input every 500 ms; removal, observed reset/fault or unsolicited protocol response closes the session and clears displayed results. A fresh HELLO is required to reconnect. No active polling of MCU health or automatic reconnect.
 
 ### Detect Motor
 
@@ -155,7 +155,8 @@ The [AVATAR object dictionary](../src/robot_studio/modules/motor_testing/avatar_
 | --- | --- |
 | [serial_transport.py](../src/robot_studio/communication/serial_transport.py) | Serial settings and framing |
 | [protocol.py](../src/robot_studio/communication/protocol.py) | Command encoding and response validation |
-| [service.py](../src/robot_studio/modules/motor_testing/service.py) | Host handshake and detection workflow |
+| [connection.py](../src/robot_studio/communication/connection.py) | Shared handshake, serial session and request lifecycle |
+| [service.py](../src/robot_studio/modules/motor_testing/service.py) | Motor detection workflow |
 | [main.c](../firmware/main/main.c) | Firmware readiness and serial reception |
 | [studio_protocol.c](../firmware/components/studio_protocol/studio_protocol.c) | Command dispatcher and response formatting |
 | [motor_service.c](../firmware/components/motor_service/motor_service.c) | CAN detection and SDO uploads |
