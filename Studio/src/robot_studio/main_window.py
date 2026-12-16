@@ -215,13 +215,13 @@ class MainWindow(QMainWindow):
                 detail += f" | settling {s.timeout_ms} ms, {s.samples} samples, {s.interval_ms} ms interval"
         elif action == "initialize_motor" and args:
             detail = f"Node {args[0]} initialization"
-        self.log.event("INFO", "Request", detail)
+        self.log.append_event("INFO", "Request", detail)
         self._controls()
         self.request.emit(action, self.ports.currentText(), args)
 
     def _completed(self, action, result):
         if action != self._active_action:
-            self.log.event("WARN", "Stale completion ignored", action)
+            self.log.append_event("WARN", "Stale completion ignored", action)
             return
         submitted_args = self._active_args
         self._active_action, self._active_args = None, ()
@@ -251,16 +251,16 @@ class MainWindow(QMainWindow):
                                  3: "New address verified"}.get(result.phase, "Detection complete"))
         if action == "initialize_motor":
             self.mode_view.show_initialization(result)
-            self.log.event("PASS", "Motor initialized",
+            self.log.append_event("PASS", "Motor initialized",
                 f"Node {result.node} | NMT {result.nmt} | heartbeat {result.producer} ms | "
                 f"consumer {result.consumer & 0xffff} ms | current limit {result.current_limit} raw | "
                 f"CW 0x{result.cw:04X} | SW 0x{result.sw:04X} | SYNC {result.sync}")
         elif action in ("detect", "apply_node", "save_node"):
-            self.log.event("PASS", self.status.text(),
+            self.log.append_event("PASS", self.status.text(),
                 f"Node {result.node} | configured {result.configured_node} | NMT {result.nmt} | "
                 f"mode {result.mode} | SW 0x{result.statusword:04X}")
         elif not action.startswith("mode_"):
-            self.log.event("INFO", self.status.text())
+            self.log.append_event("INFO", self.status.text())
         self._controls()
         if action == "save_node":
             QMessageBox.information(self, "Node address saved",
@@ -275,7 +275,7 @@ class MainWindow(QMainWindow):
         if connected and action in ("mode_prepare", "mode_start", "mode_stop"):
             self.mode_view.invalidate_preparation()
             self.status.setText("Error: " + message)
-            self.log.event("ERROR", action.replace("_", " ").capitalize(), message)
+            self.log.append_event("ERROR", action.replace("_", " ").capitalize(), message)
             self._controls()
             return
         self._motion_state = 0
@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
         self.view.clear()
         self.mode_view.clear()
         self.status.setText("Error: " + message)
-        self.log.event("ERROR", action.replace("_", " ").capitalize(), message)
+        self.log.append_event("ERROR", action.replace("_", " ").capitalize(), message)
         self._controls()
 
     def closeEvent(self, event):
