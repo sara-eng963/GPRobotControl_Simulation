@@ -135,5 +135,9 @@ def test_mode3_settling_settings():
 def test_mode7_prepare_command():
     from robot_studio.communication.protocol import mode_command, parse_mode_state
     assert mode_command(42, "PREPARE", 7) == "MODE_PREPARE,42,7"
-    r = parse_mode_state("STUDIO,3,42,MODE_STATE,1,0,0,0,2044699,0,1076,MOTION_PREFLIGHT_PASS", 42)
-    assert (r.state, r.mode, r.reason) == (1, 0, "MOTION_PREFLIGHT_PASS")
+    r = parse_mode_state("STUDIO,3,42,MODE_STATE,2,7,0,4500,2044699,0,1076,NONE", 42)
+    assert (r.state,r.mode,r.total) == (2,7,4500)
+    r = parse_mode_state("STUDIO,3,42,MODE_STATE,5,7,4500,4500,2044699,0,1076,NONE",42)
+    assert r.step == 4500
+    with pytest.raises(ProtocolError):
+        parse_mode_state("STUDIO,3,42,MODE_STATE,3,7,0,16,2044699,0,1076,NONE",42)

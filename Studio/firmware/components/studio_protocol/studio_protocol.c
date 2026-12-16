@@ -6,6 +6,12 @@
 #include <inttypes.h>
 #include <string.h>
 
+static bool (*realtime_output)(const char *);
+void studio_set_realtime_output(bool (*enqueue)(const char *))
+{
+    realtime_output=enqueue;
+}
+
 static bool decimal(const char **p, uint32_t *value)
 {
     uint32_t n = 0;
@@ -39,6 +45,23 @@ void studio_dispatch(const char *line)
     bool stop = len == 9 && !memcmp(line,"MODE_STOP",len);
     bool status = len == 11 && !memcmp(line,"MODE_STATUS",len);
     bool end = len == 8 && !memcmp(line,"MODE_END",len);
+    if (motor_service_realtime()) {
+        char reply[160];
+        const char *e=NULL;
+        if(*p || !(status || stop || end)) e="MODE_RUNNING";
+        else if(stop) e=motor_service_mode_stop();
+        else if(end) e=motor_service_mode_end();
+        if(e) snprintf(reply,sizeof reply,"STUDIO,3,%" PRIu32 ",ERR,%s",id,e);
+        else {
+            MotorModeStatus s={0};
+            motor_service_mode_status(&s);
+            snprintf(reply,sizeof reply,"STUDIO,3,%" PRIu32 ",MODE_STATE,%u,%u,%u,%u,%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%s",
+                id,(unsigned)s.state,(unsigned)s.mode,s.step,s.total,
+                s.position,s.velocity,s.statusword,s.reason);
+        }
+        if(!realtime_output || !realtime_output(reply)) motor_service_signal_stop();
+        return;
+    }
     if (apply || save || init || prepare) {
         if (*p++ != ',' || !decimal(&p, &a) || a < 1 || a > 126) return;
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;

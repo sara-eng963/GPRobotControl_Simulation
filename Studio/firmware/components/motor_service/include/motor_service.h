@@ -60,4 +60,6 @@ const char *motor_service_mode_end(void);
 void motor_service_mode_status(MotorModeStatus *result);
 /* Thread-safe notification only: UART ingress never touches CAN. */
 void motor_service_signal_stop(void);
+/* True only between live 2 ms interpolation cycles; single CAN owner. */
+bool motor_service_realtime(void);
 

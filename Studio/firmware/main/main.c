@@ -15,6 +15,29 @@
 typedef struct { char text[64]; } StudioCommand;
 static QueueHandle_t command_queue;
 static atomic_bool queue_fault;
+typedef struct { char text[160]; } StudioReply;
+static QueueHandle_t reply_queue;
+static bool enqueue_reply(const char *line)
+{
+    StudioReply r={0};
+    size_t n=strlen(line);
+    if(n>=sizeof r.text) return false;
+    memcpy(r.text,line,n+1);
+    if(xQueueSend(reply_queue,&r,0)==pdTRUE) return true;
+    atomic_store(&queue_fault,true);
+    return false;
+}
+static void serial_tx_task(void *unused)
+{
+    (void)unused;
+    StudioReply r;
+    for(;;) {
+        if(xQueueReceive(reply_queue,&r,portMAX_DELAY)==pdTRUE) {
+            puts(r.text);
+            fflush(stdout);
+        }
+    }
+}
 
 /* UART input has one owner. It never touches CAN, motor state or stdout.
  * Queue entries own their bytes; no cross-task pointers into a line buffer. */
@@ -60,12 +83,15 @@ void app_main(void)
         return;
     }
     command_queue = xQueueCreate(COMMAND_QUEUE_DEPTH, sizeof(StudioCommand));
-    if (!command_queue ||
+    reply_queue=xQueueCreate(COMMAND_QUEUE_DEPTH,sizeof(StudioReply));
+    if (!command_queue || !reply_queue ||
+        xTaskCreate(serial_tx_task,"studio_uart_tx",3072,NULL,5,NULL)!=pdPASS ||
         xTaskCreate(serial_rx_task, "studio_uart_rx", 3072, NULL, 5, NULL) != pdPASS) {
         puts("STUDIO_INIT_ERROR");
         fflush(stdout);
         return;
     }
+    studio_set_realtime_output(enqueue_reply);
     puts("STUDIO_BOOT,3");
     fflush(stdout);
     bool fault_reported = false;
@@ -89,6 +115,6 @@ void app_main(void)
                 studio_dispatch(command.text);
         }
         motor_service_idle();
-        platform.wait();
+        if(!motor_service_realtime()) platform.wait();
     }
 }

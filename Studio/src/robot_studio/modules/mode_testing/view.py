@@ -96,7 +96,7 @@ class ModeTestingView(QWidget):
         form.addRow(self.status)
         note = QLabel("Temporary common settings, independent of mode. "
                       "Voltage is measured, not commanded. Current increase is refused. "
-                      "Mode 1 and 3 regression profiles; Mode 7 timing qualification pending.")
+                      "Fixed regression profiles for Modes 1, 3 and 7.")
         note.setWordWrap(True)
         form.addRow(note)
         body.addWidget(config)
@@ -179,7 +179,7 @@ class ModeTestingView(QWidget):
         self.profile.setText(PROFILES[self.mode.currentData()])
         self.settling_group.setVisible(self.mode.currentData()==3)
         m7=self.mode.currentData()==7
-        self.profile_note.setText("Prepare includes the internal timing check. Live Mode 7 execution pending." if m7 else "Prepare, then start the regression profile.")
+        self.profile_note.setText("Prepare includes timing and PDO configuration; Start runs the regression." if m7 else "Prepare, then start the regression profile.")
         self._buttons()
 
     def set_context(self, node, enabled):
@@ -202,7 +202,7 @@ class ModeTestingView(QWidget):
                             self._prepared_settling==self.settling_settings())
         self.start_button.setEnabled(ready and not self._dirty and self._state==2
                                      and self._prepared_mode==self.mode.currentData()
-                                     and self.mode.currentData() in (1,3)
+                                     and self.mode.currentData() in (1,3,7)
                                      and settling_matches)
         self.stop_button.setEnabled(self._available and self._state in (2,3))
 
@@ -213,7 +213,8 @@ class ModeTestingView(QWidget):
         names = ("Inactive","Initialized","Prepared","Running","Stopping","Complete","Fault","Stopped")
         pos = r.position if r.position < 2**31 else r.position - 2**32
         vel = r.velocity if r.velocity < 32768 else r.velocity - 65536
-        self.test_status.setText(f"{names[r.state]} | {r.step}/{r.total} | Position {pos} | "
+        units = " cycles" if r.mode == 7 else ""
+        self.test_status.setText(f"{names[r.state]} | {r.step}/{r.total}{units} | Position {pos} | "
                                  f"Velocity {vel} raw | SW 0x{r.statusword:04X} | {r.reason}")
         if r.state in (0,6):
             self._dirty = True

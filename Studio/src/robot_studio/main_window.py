@@ -163,9 +163,7 @@ class MainWindow(QMainWindow):
     def _mode_status(self, result):
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
-        if result.reason == "MOTION_PREFLIGHT_PASS":
-            self.status.setText("Mode 7 preparation: timing passed; live execution pending")
-        elif result.state == 6:
+        if result.state == 6:
             self.status.setText("Mode fault: " + result.reason)
         elif result.state == 2:
             self.status.setText("Mode prepared; drive disabled")
