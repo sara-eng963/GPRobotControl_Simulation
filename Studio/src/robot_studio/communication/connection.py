@@ -29,7 +29,7 @@ class Connection:
         if line.startswith("STUDIO_INIT_ERROR"):
             raise ProtocolError("MCU initialization failed")
         if line.startswith("STUDIO_READY,"):
-            raise ProtocolError("Old Studio firmware; flash protocol v2")
+            raise ProtocolError("Old Studio firmware; flash protocol v3")
         if line.startswith(("Guru Meditation", "assert failed:", "abort()")):
             raise ProtocolError("MCU fault: " + line)
         if not connecting and line.startswith(("STUDIO_BOOT,", "rst:")):

@@ -41,8 +41,8 @@ class Worker(QObject):
         except Exception as exc:
             self.log.emit(str(exc))
 
-    @Slot(str, str)
-    def execute(self, action, port):
+    @Slot(str, str, object)
+    def execute(self, action, port, args):
         try:
             if action == "connect":
                 self._connection.connect(port)
@@ -52,6 +52,12 @@ class Worker(QObject):
                 result = None
             elif action == "recover_can":
                 result = self._connection.request(recover_command, parse_recovery, 5)
+            elif action == "apply_node":
+                result = self._motor.apply_node(*args)
+            elif action == "save_node":
+                result = self._motor.save_node(*args)
+            elif action == "verify_node":
+                result = self._motor.verify_node()
             elif action == "detect":
                 result = self._motor.detect()
             else:

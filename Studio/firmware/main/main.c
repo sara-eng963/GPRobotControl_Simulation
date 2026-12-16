@@ -17,7 +17,7 @@ void app_main(void)
     char line[64];
     size_t length = 0;
     bool overflow = false;
-    puts("STUDIO_BOOT,2");
+    puts("STUDIO_BOOT,3");
     fflush(stdout);
     for (;;) {
         motor_service_idle();

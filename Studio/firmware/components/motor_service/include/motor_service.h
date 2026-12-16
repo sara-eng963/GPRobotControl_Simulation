@@ -17,7 +17,7 @@ typedef struct {
 } MotorServicePlatform;
 
 typedef struct {
-    uint8_t node, nmt, mode;
+    uint8_t node, nmt, mode, save_flag, phase;
     uint16_t configured_node, controlword, statusword;
 } MotorDetection;
 
@@ -29,3 +29,8 @@ void motor_service_report_transport(void);
 const char *motor_service_recover_transport(void);
 // Returns NULL on success, otherwise an error token. Never writes motor state.
 const char *motor_service_detect(MotorDetection *result);
+
+/* Single isolated actuator; no drive-control or reset commands. */
+const char *motor_service_apply_node(uint8_t expected, uint8_t target, MotorDetection *result);
+const char *motor_service_save_node(uint8_t expected, MotorDetection *result);
+const char *motor_service_verify_node(MotorDetection *result);

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-VERSION = "2"
+VERSION = "3"
 
 
 class ProtocolError(ValueError):
@@ -31,6 +31,8 @@ class Detection:
     controlword: int
     statusword: int
     mode: int
+    save_flag: int = 0
+    phase: int = 0
 
 
 def _command(name, request_id):
@@ -49,6 +51,26 @@ def detect_command(request_id):
 
 def recover_command(request_id):
     return _command("CAN_RECOVER", request_id)
+
+
+def _node(value):
+    if not isinstance(value, int) or not 1 <= value <= 126:
+        raise ProtocolError("Invalid node ID")
+    return value
+
+
+def apply_node_command(request_id, expected, target):
+    if _node(expected) == _node(target):
+        raise ProtocolError("New address must differ")
+    return f"{_command('APPLY_NODE', request_id)},{expected},{target}"
+
+
+def save_node_command(request_id, target):
+    return f"{_command('SAVE_NODE', request_id)},{_node(target)}"
+
+
+def verify_node_command(request_id):
+    return _command("VERIFY_NODE", request_id)
 
 
 def ready_request_id(line):
@@ -86,12 +108,35 @@ def parse_recovery(line, request_id):
 
 def parse_detection(line, request_id):
     parts = _response_parts(line, request_id)
-    if parts[3] != "OK" or len(parts) != 10:
+    if parts[3] != "OK" or len(parts) != 12:
         raise ProtocolError("Invalid detection response")
-    node, nmt, configured, cw, sw, mode = (
+    node, nmt, configured, cw, sw, mode, flag, phase = (
         _uint(value, limit)
-        for value, limit in zip(parts[4:], (126, 127, 126, 65535, 65535, 255))
+        for value, limit in zip(parts[4:], (126, 127, 126, 65535, 65535, 255, 2, 3))
     )
-    if not node or configured != node or nmt not in (4, 5, 127):
+    if not node or not configured or nmt not in (4, 5, 127) or (
+        phase in (0, 3) and configured != node
+    ) or (phase == 2 and flag != 2):
         raise ProtocolError("Node mismatch or invalid NMT state")
-    return Detection(node, nmt, configured, cw, sw, mode)
+    return Detection(node, nmt, configured, cw, sw, mode, flag, phase)
+
+
+def parse_applied(line, request_id, target):
+    r = parse_detection(line, request_id)
+    if r.phase != 1 or r.configured_node != target:
+        raise ProtocolError("Address apply result mismatch")
+    return r
+
+
+def parse_saved(line, request_id, target):
+    r = parse_detection(line, request_id)
+    if r.phase != 2 or r.save_flag != 2 or r.configured_node != target:
+        raise ProtocolError("Address save result mismatch")
+    return r
+
+
+def parse_verified(line, request_id):
+    r = parse_detection(line, request_id)
+    if r.phase != 3:
+        raise ProtocolError("Address verification result mismatch")
+    return r

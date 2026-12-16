@@ -7,21 +7,21 @@ from robot_studio.communication.protocol import (
 
 
 def test_valid_detection():
-    result = parse_detection("STUDIO,2,42,OK,3,5,3,2,1044,1", 42)
+    result = parse_detection("STUDIO,3,42,OK,3,5,3,2,1044,1,2,0", 42)
     assert (result.node, result.configured_node, result.statusword) == (3, 3, 0x0414)
     assert detect_command(42) == "DETECT,42"
 
 
 @pytest.mark.parametrize("line", [
-    "STUDIO,9,42,OK,3,5,3,2,1044,1",
-    "STUDIO,2,43,OK,3,5,3,2,1044,1",
-    "STUDIO,2,42,OK,3,5,1,2,1044,1",
-    "STUDIO,2,42,OK,0,5,0,2,1044,1",
-    "STUDIO,2,42,OK,127,5,127,2,1044,1",
-    "STUDIO,2,42,OK,3,0,3,2,1044,1",
-    "STUDIO,2,42,OK,3,5,3,65536,1044,1",
-    "STUDIO,2,42,OK,3,5,3,2,1044",
-    "STUDIO,2,42,OK,3,5,3,2,1044,1,0",
+    "STUDIO,9,42,OK,3,5,3,2,1044,1,2,0",
+    "STUDIO,3,43,OK,3,5,3,2,1044,1,2,0",
+    "STUDIO,3,42,OK,3,5,1,2,1044,1,2,0",
+    "STUDIO,3,42,OK,0,5,0,2,1044,1,2,0",
+    "STUDIO,3,42,OK,127,5,127,2,1044,1,2,0",
+    "STUDIO,3,42,OK,3,0,3,2,1044,1,2,0",
+    "STUDIO,3,42,OK,3,5,3,65536,1044,1,2,0",
+    "STUDIO,3,42,OK,3,5,3,2,1044",
+    "STUDIO,3,42,OK,3,5,3,2,1044,1,0",
 ])
 def test_invalid_detection(line):
     with pytest.raises(ProtocolError):
@@ -30,16 +30,16 @@ def test_invalid_detection(line):
 
 def test_device_error():
     with pytest.raises(DeviceError, match="SDO_TIMEOUT"):
-        parse_detection("STUDIO,2,42,ERR,SDO_TIMEOUT", 42)
+        parse_detection("STUDIO,3,42,ERR,SDO_TIMEOUT", 42)
 
 
 def test_handshake():
     assert hello_command(42) == "HELLO,42"
-    parse_ready("STUDIO,2,42,READY", 42)
+    parse_ready("STUDIO,3,42,READY", 42)
 
 
-@pytest.mark.parametrize("line", ["STUDIO,1,42,READY", "STUDIO,2,43,READY",
-                                  "STUDIO,2,42,OK", "STUDIO,2,42,READY,0"])
+@pytest.mark.parametrize("line", ["STUDIO,1,42,READY", "STUDIO,3,43,READY",
+                                  "STUDIO,3,42,OK", "STUDIO,3,42,READY,0"])
 def test_invalid_handshake(line):
     with pytest.raises(ProtocolError):
         parse_ready(line, 42)
@@ -47,11 +47,11 @@ def test_invalid_handshake(line):
 
 def test_stale_ready_id():
     from robot_studio.communication.protocol import ready_request_id
-    assert ready_request_id("STUDIO,2,987385011,READY") == 987385011
+    assert ready_request_id("STUDIO,3,987385011,READY") == 987385011
 
 
-@pytest.mark.parametrize("line", ["STUDIO,2,0,READY", "STUDIO,2,42,OK",
-                                  "STUDIO,1,42,READY", "STUDIO,2,42,READY,0"])
+@pytest.mark.parametrize("line", ["STUDIO,3,0,READY", "STUDIO,3,42,OK",
+                                  "STUDIO,1,42,READY", "STUDIO,3,42,READY,0"])
 def test_invalid_stale_ready(line):
     from robot_studio.communication.protocol import ready_request_id
     with pytest.raises(ProtocolError):
@@ -61,10 +61,27 @@ def test_invalid_stale_ready(line):
 def test_recovery_protocol():
     from robot_studio.communication.protocol import recover_command, parse_recovery
     assert recover_command(42) == "CAN_RECOVER,42"
-    parse_recovery("STUDIO,2,42,RECOVERED", 42)
+    parse_recovery("STUDIO,3,42,RECOVERED", 42)
     with pytest.raises(DeviceError, match="CAN_RECOVERY_TIMEOUT"):
-        parse_recovery("STUDIO,2,42,ERR,CAN_RECOVERY_TIMEOUT", 42)
+        parse_recovery("STUDIO,3,42,ERR,CAN_RECOVERY_TIMEOUT", 42)
     with pytest.raises(ProtocolError):
-        parse_recovery("STUDIO,2,43,RECOVERED", 42)
+        parse_recovery("STUDIO,3,43,RECOVERED", 42)
     with pytest.raises(ProtocolError):
-        parse_recovery("STUDIO,2,42,READY", 42)
+        parse_recovery("STUDIO,3,42,READY", 42)
+
+
+def test_node_configuration_protocol():
+    from robot_studio.communication.protocol import (apply_node_command, save_node_command,
+        verify_node_command, parse_applied, parse_saved, parse_verified)
+    assert apply_node_command(42, 1, 3) == "APPLY_NODE,42,1,3"
+    assert save_node_command(42, 3) == "SAVE_NODE,42,3"
+    assert verify_node_command(42) == "VERIFY_NODE,42"
+    assert parse_applied("STUDIO,3,42,OK,1,5,3,2,1044,1,0,1", 42, 3).node == 1
+    assert parse_saved("STUDIO,3,42,OK,3,5,3,2,1044,1,2,2", 42, 3).phase == 2
+    assert parse_verified("STUDIO,3,42,OK,3,5,3,2,1044,1,2,3", 42).node == 3
+    with pytest.raises(ProtocolError):
+        apply_node_command(42, 1, 127)
+    with pytest.raises(ProtocolError):
+        parse_saved("STUDIO,3,42,OK,3,5,3,2,1044,1,0,2", 42, 3)
+    with pytest.raises(ProtocolError):
+        parse_applied("STUDIO,3,42,OK,1,5,3,2,1044,1,0,1", 42, 4)

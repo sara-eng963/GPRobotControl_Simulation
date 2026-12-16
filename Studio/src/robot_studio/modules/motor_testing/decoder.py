@@ -39,7 +39,8 @@ def detection_meanings(result):
         "node": f"CAN node {result.node}",
         "nmt": nmt,
         "configured_node": "Device address; matches detected node" if
-            result.node == result.configured_node else "Device address mismatch",
+            result.node == result.configured_node else "Configured address differs from observed heartbeat address",
+        "save_flag": {0: "Parameter not saved", 1: "Save in progress", 2: "Storage completed"}[result.save_flag],
         "controlword": _bits("0x6040", result.controlword, result.mode),
         "statusword": _bits("0x6041", result.statusword, result.mode),
         "mode": objects["0x6060"]["values"].get(str(result.mode), "Not defined in manual"),

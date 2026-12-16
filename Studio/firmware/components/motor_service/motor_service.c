@@ -1,6 +1,6 @@
-/* Read-only candidate derived from D05 discovery and DADDR correlation.
+/* Detection and explicit address commissioning based on D05/DADDR.
  * Single actuator/controller, independent torque isolation required.
- * No NMT, SDO writes, PDO/SYNC, heartbeat restoration, retries or reset.
+ * Only 2615 and 2614 downloads; no NMT, drive control, motion or reset.
  */
 #include "motor_service.h"
 #include "canopen_sdo.h"
@@ -14,10 +14,18 @@ static const char *lock_reason;
 static char locked_response[64];
 
 typedef struct {
-    uint8_t node, nmt;
+    uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
     int64_t last_heartbeat;
 } Observation;
+
+/* One commissioning operation at a time, held in MCU RAM, never auto-saved.
+ * A live heartbeat can change before the stored address is activated. */
+static struct {
+    uint8_t phase, target, active, request_node, response_node;
+    int64_t last_heartbeat;
+    bool continuity_lost;
+} configuration;
 
 static int64_t now(void) { return platform.now_us(); }
 
@@ -76,7 +84,15 @@ void motor_service_idle(void)
         if (rc == CAN_BACKEND_WOULD_BLOCK) break;
         if (rc != CAN_BACKEND_OK) { lock("RX_BACKEND"); break; }
         if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
+        if (configuration.phase == 1 && f.id >= 0x701U && f.id <= 0x77EU) {
+            if (f.id != 0x700U + configuration.active || f.dlc != 1 ||
+                f.data[0] != 5 || now() - configuration.last_heartbeat > 1500000)
+                configuration.continuity_lost = true;
+            else configuration.last_heartbeat = now();
+        }
     }
+    if (configuration.phase == 1 && now() - configuration.last_heartbeat > 1500000)
+        configuration.continuity_lost = true;
 }
 
 void motor_service_report_transport(void)
@@ -120,15 +136,23 @@ static bool fresh(const Observation *o)
     return o->heartbeats && now() - o->last_heartbeat <= 1500000;
 }
 
-static const char *read_object(Observation *o, uint16_t index,
-                               uint8_t width, uint32_t *value)
+/* Exact node/index/subindex/type correlation; only the route-learning read
+ * may accept a reply from either of the two explicitly known addresses. */
+static const char *exchange(Observation *o, uint16_t index, uint8_t width,
+                            bool write, uint32_t *value, bool route_probe)
 {
     const char *e = drain(o, true);
     if (e) return e;
     if (!fresh(o)) return lock("HEARTBEAT_STALE");
     CanFrame request = {0};
-    if (!canopen_sdo_build_read(o->node, index, 0, &request))
-        return lock("SDO_BUILD");
+    if (write && (width != 2 || (index != 0x2615 && index != 0x2614) ||
+                  (index == 0x2614 && *value != 1) ||
+                  (index == 0x2615 && (*value < 1 || *value > 126))))
+        return lock("WRITE_ALLOWLIST");
+    bool built = write ? canopen_sdo_build_write_u16(o->request_node, index, 0,
+                                                   (uint16_t)*value, &request)
+                       : canopen_sdo_build_read(o->request_node, index, 0, &request);
+    if (!built) return lock("SDO_BUILD");
     if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
         return lock("SDO_TX");
     const int64_t deadline = now() + 250000;
@@ -137,16 +161,21 @@ static const char *read_object(Observation *o, uint16_t index,
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK) { platform.wait(); continue; }
         if (rc != CAN_BACKEND_OK) return lock("SDO_RX");
-        if (f.id == 0x580U + o->node) {
+        uint8_t reply_node = (uint8_t)(f.id & 0x7FU);
+        if ((f.id & 0x780U) == 0x580U &&
+            (reply_node == o->response_node ||
+             (route_probe && reply_node == o->alternate_response))) {
             CanopenSdoResponse reply = {0};
-            if (!canopen_sdo_parse_response(o->node, &f, &reply) ||
+            if (!canopen_sdo_parse_response(reply_node, &f, &reply) ||
                 reply.index != index || reply.subindex != 0)
                 return lock("SDO_CORRELATION");
             if (reply.type == CANOPEN_SDO_RESPONSE_ABORT)
                 return lock("SDO_ABORT");
-            if (reply.type != CANOPEN_SDO_RESPONSE_READ || reply.data_size != width)
+            if (write ? reply.type != CANOPEN_SDO_RESPONSE_WRITE_OK :
+                (reply.type != CANOPEN_SDO_RESPONSE_READ || reply.data_size != width))
                 return lock("SDO_WIDTH_OR_TYPE");
-            *value = reply.value;
+            if (!write) *value = reply.value;
+            o->response_node = reply_node;
             e = drain(o, true);
             if (e) return e;
             return fresh(o) ? NULL : lock("HEARTBEAT_STALE");
@@ -154,39 +183,228 @@ static const char *read_object(Observation *o, uint16_t index,
         e = observe(o, &f);
         if (e) return lock(e);
     }
-    // Never retry an uncertain exchange or accept a delayed response later.
+    // A clean, read-only route probe may time out. No download is retried.
+    if (route_probe && platform.transport_clean() && fresh(o))
+        return "ROUTE_NO_REPLY";
     return lock("SDO_TIMEOUT");
+}
+
+static const char *read_object(Observation *o, uint16_t index, uint8_t width,
+                               uint32_t *value)
+{
+    return exchange(o, index, width, false, value, false);
+}
+
+static const char *discover(Observation *o)
+{
+    if (!initialized) return "NOT_INITIALIZED";
+    motor_service_idle();
+    if (lock_reason) return locked_response;
+    const char *e = platform.prepare_detection();
+    if (e) return e;
+    const int64_t deadline = now() + 3500000;
+    while (now() < deadline) {
+        e = drain(o, false);
+        if (e) return e;
+        platform.wait();
+    }
+    if (o->heartbeats < 3) return "HEARTBEAT_MISSING";
+    if (!fresh(o)) return "HEARTBEAT_STALE";
+    o->request_node = o->response_node = o->node;
+    return NULL;
+}
+
+static const char *snapshot(Observation *o, MotorDetection *result)
+{
+    uint32_t id = 0, cw = 0, sw = 0, mode = 0, flag = 0;
+    const char *e;
+    if ((e = read_object(o, 0x2615, 2, &id)) ||
+        (e = read_object(o, 0x6040, 2, &cw)) ||
+        (e = read_object(o, 0x6041, 2, &sw)) ||
+        (e = read_object(o, 0x6060, 1, &mode)) ||
+        (e = read_object(o, 0x2614, 2, &flag))) return e;
+    if (id < 1 || id > 126 || flag > 2) return lock("CONFIG_READBACK");
+    *result = (MotorDetection){.node=o->node, .nmt=o->nmt,
+        .configured_node=(uint16_t)id, .controlword=(uint16_t)cw,
+        .statusword=(uint16_t)sw, .mode=(uint8_t)mode,
+        .save_flag=(uint8_t)flag, .phase=configuration.phase};
+    return NULL;
+}
+
+static const char *pending_route(Observation *o)
+{
+    if (configuration.continuity_lost || o->node != configuration.active ||
+        o->nmt != 5) return "APPLIED_ADDRESS_CONTINUITY_LOST";
+    o->request_node = configuration.request_node;
+    o->response_node = configuration.response_node;
+    return NULL;
 }
 
 const char *motor_service_detect(MotorDetection *result)
 {
-    if (!initialized) return "NOT_INITIALIZED";
     if (!result) return "INTERNAL";
-    // Drain stale input before a new passive observation, with no CAN TX.
-    motor_service_idle();
-    if (lock_reason) return locked_response;
-    const char *qualification = platform.prepare_detection();
-    if (qualification) return qualification;
+    if (configuration.phase == 2) return "REPOWER_REQUIRED";
     Observation o = {0};
-    const int64_t deadline = now() + 3500000;
-    while (now() < deadline) {
-        const char *e = drain(&o, false);
-        if (e) return e;
-        platform.wait();
-    }
-    if (o.heartbeats < 3) return "HEARTBEAT_MISSING";
-    if (!fresh(&o)) return "HEARTBEAT_STALE";
-
-    uint32_t id = 0, cw = 0, sw = 0, mode = 0;
-    const char *e = read_object(&o, 0x2615, 2, &id);
+    const char *e = discover(&o);
     if (e) return e;
-    if (id != o.node) return lock("NODE_MISMATCH");
-    if ((e = read_object(&o, 0x6040, 2, &cw)) ||
-        (e = read_object(&o, 0x6041, 2, &sw)) ||
-        (e = read_object(&o, 0x6060, 1, &mode))) return e;
+    if (configuration.phase == 1 && (e = pending_route(&o))) return e;
+    if ((e = snapshot(&o, result))) return e;
+    if (configuration.phase == 1) {
+        if (result->configured_node != configuration.target)
+            return lock("ADDRESS_READBACK");
+        configuration.last_heartbeat = o.last_heartbeat;
+    } else if (result->configured_node != o.node) return "NODE_MISMATCH";
+    return NULL;
+}
 
-    *result = (MotorDetection){.node=o.node, .nmt=o.nmt,
-        .configured_node=(uint16_t)id, .controlword=(uint16_t)cw,
-        .statusword=(uint16_t)sw, .mode=(uint8_t)mode};
+/* Accept only the old/new identifiers during the single address download
+ * transition. No retry of the download, even if its ACK is lost. */
+static const char *change_address(Observation *o, uint8_t target)
+{
+    const char *e = drain(o, true);
+    if (e) return e;
+    if (!fresh(o)) return "HEARTBEAT_STALE";
+    const uint8_t old = o->node;
+    CanFrame request = {0};
+    if (!canopen_sdo_build_write_u16(old, 0x2615, 0, target, &request))
+        return lock("SDO_BUILD");
+    if (can_backend_send(&platform.can, &request) != CAN_BACKEND_OK)
+        return lock("ADDRESS_TX");
+    Observation old_obs = {0}, new_obs = {0};
+    bool ack = false;
+    const int64_t deadline = now() + 2500000;
+    while (now() < deadline) {
+        if (!platform.transport_clean()) return lock("ADDRESS_TRANSPORT");
+        CanFrame f = {0};
+        CanBackendResult rc = can_backend_receive(&platform.can, &f);
+        if (rc == CAN_BACKEND_WOULD_BLOCK) { platform.wait(); continue; }
+        if (rc != CAN_BACKEND_OK) return lock("ADDRESS_RX");
+        uint8_t n = (uint8_t)(f.id & 0x7FU);
+        if (n != old && n != target) return lock("ADDRESS_UNEXPECTED_NODE");
+        if ((f.id & 0x780U) == 0x580U) {
+            CanopenSdoResponse reply = {0};
+            if (ack || !canopen_sdo_parse_response(n, &f, &reply) ||
+                reply.index != 0x2615 || reply.subindex != 0 ||
+                reply.type != CANOPEN_SDO_RESPONSE_WRITE_OK)
+                return lock("ADDRESS_REPLY");
+            ack = true;
+        } else {
+            Observation *seen = n == old ? &old_obs : &new_obs;
+            if ((e = observe(seen, &f))) return lock(e);
+            if (seen->heartbeats && seen->nmt != 5) return lock("ADDRESS_NMT");
+        }
+    }
+    // Require one currently fresh heartbeat stream, not merely the ACK.
+    bool old_live = fresh(&old_obs), new_live = fresh(&new_obs);
+    if (old_live == new_live) return lock("ADDRESS_TRANSITION");
+    *o = new_live ? new_obs : old_obs;
+    o->request_node = old;
+    o->response_node = old;
+    o->alternate_response = target;
+    uint32_t value = 0;
+    // Distinct probe indexes avoid treating a delayed old-route reply as the
+    // new-route reply. Only the clean read-only timeout permits fallback.
+    e = exchange(o, 0x6079, 2, false, &value, true);
+    if (e) {
+        if (lock_reason || o->node != target) return lock(e);
+        o->request_node = target;
+        o->response_node = target;
+        o->alternate_response = old;
+        if ((e = exchange(o, 0x2615, 2, false, &value, true))) return lock(e);
+        if (value != target) return lock("ADDRESS_READBACK");
+    } else {
+        if ((e = read_object(o, 0x2615, 2, &value))) return e;
+        if (value != target) return lock("ADDRESS_READBACK");
+    }
+    printf("NODE_TRANSITION,old=%u,live=%u,configured=%u,request=%u,response=%u,ack=%u\n",
+           (unsigned)old, (unsigned)o->node, (unsigned)target,
+           (unsigned)o->request_node, (unsigned)o->response_node, (unsigned)ack);
+    return NULL;
+}
+
+static bool commissioning_entry(const MotorDetection *s)
+{
+    // No drive state writes. Only the previously observed cold/disabled
+    // controlword signatures; operator must independently inhibit torque.
+    return s->nmt == 5 && (s->controlword == 0 || s->controlword == 2) &&
+           !(s->statusword & 8) && (s->save_flag == 0 || s->save_flag == 2);
+}
+
+const char *motor_service_apply_node(uint8_t expected, uint8_t target,
+                                     MotorDetection *result)
+{
+    if (!result || expected < 1 || expected > 126 ||
+        target < 1 || target > 126 || expected == target) return "INVALID_NODE";
+    if (configuration.phase == 1 || configuration.phase == 2) return "CONFIGURATION_PENDING";
+    Observation o = {0};
+    const char *e = discover(&o);
+    if (e) return e;
+    if (o.node != expected) return "NODE_CHANGED";
+    MotorDetection before = {0};
+    if ((e = snapshot(&o, &before))) return e;
+    if (before.configured_node != expected) return "NODE_MISMATCH";
+    if (!commissioning_entry(&before)) return "CONFIGURATION_ENTRY";
+    if ((e = change_address(&o, target))) return e;
+    configuration.phase = 1;
+    configuration.target = target;
+    configuration.active = o.node;
+    configuration.request_node = o.request_node;
+    configuration.response_node = o.response_node;
+    configuration.last_heartbeat = o.last_heartbeat;
+    configuration.continuity_lost = false;
+    if ((e = snapshot(&o, result))) return lock(e);
+    if (result->configured_node != target) return lock("ADDRESS_READBACK");
+    configuration.last_heartbeat = o.last_heartbeat;
+    return NULL;
+}
+
+const char *motor_service_save_node(uint8_t expected, MotorDetection *result)
+{
+    if (!result || configuration.phase != 1 ||
+        expected != configuration.target) return "NO_APPLIED_ADDRESS";
+    Observation o = {0};
+    const char *e = discover(&o);
+    if (e) return e;
+    if ((e = pending_route(&o))) return e;
+    MotorDetection before = {0};
+    if ((e = snapshot(&o, &before))) return e;
+    if (before.configured_node != expected) return lock("ADDRESS_READBACK");
+    if (!commissioning_entry(&before)) return "CONFIGURATION_ENTRY";
+    uint32_t one = 1, flag = 0;
+    if ((e = exchange(&o, 0x2614, 2, true, &one, false))) return e;
+    const int64_t deadline = now() + 5000000;
+    do {
+        if ((e = read_object(&o, 0x2614, 2, &flag))) return e;
+        if (flag == 2) {
+            configuration.phase = 2;
+            if ((e = snapshot(&o, result))) return lock(e);
+            if (result->configured_node != expected || result->save_flag != 2)
+                return lock("SAVE_READBACK");
+            return NULL;
+        }
+        if (flag > 2) return lock("SAVE_FLAG");
+        int64_t wake = now() + 100000;
+        while (now() < wake) {
+            if ((e = drain(&o, true))) return e;
+            platform.wait();
+        }
+    } while (now() < deadline);
+    return lock("SAVE_TIMEOUT");
+}
+
+/* Called only after operator confirms the documented motor repower.
+ * This proves current address/route and readback, not electrical power history. */
+const char *motor_service_verify_node(MotorDetection *result)
+{
+    if (!result || configuration.phase != 2) return "NO_SAVED_ADDRESS";
+    Observation o = {0};
+    const char *e = discover(&o);
+    if (e) return e;
+    if (o.node != configuration.target) return "NEW_NODE_NOT_ACTIVE";
+    if ((e = snapshot(&o, result))) return e;
+    if (result->configured_node != configuration.target)
+        return lock("ADDRESS_READBACK");
+    configuration.phase = 0;
+    result->phase = 3; // Verified event, not a permanent saved-state claim.
     return NULL;
 }

@@ -10,7 +10,7 @@ from .modules.motor_testing.view import MotorTestingView
 
 
 class MainWindow(QMainWindow):
-    request = Signal(str, str)
+    request = Signal(str, str, object)
 
     def __init__(self):
         super().__init__()
@@ -18,6 +18,8 @@ class MainWindow(QMainWindow):
         self.resize(900, 620)
         self._connected = False
         self._busy = False
+        self._result = None
+        self._repower_pending = False
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(QLabel("Motor Testing"))
@@ -58,7 +60,10 @@ class MainWindow(QMainWindow):
         self.refresh.clicked.connect(self._refresh_ports)
         self.connect_button.clicked.connect(self._toggle_connection)
         self.recover_button.clicked.connect(self._recover_can)
-        self.view.detect_requested.connect(lambda: self._start("detect"))
+        self.view.detect_requested.connect(self._detect)
+        self.view.apply_requested.connect(self._apply_node)
+        self.view.save_requested.connect(self._save_node)
+        self.view.new_node.valueChanged.connect(self._controls)
         self._refresh_ports()
 
     def _refresh_ports(self):
@@ -81,6 +86,11 @@ class MainWindow(QMainWindow):
         self.connect_button.setText("Disconnect" if self._connected else "Connect")
         self.view.detect_button.setEnabled(self._connected and not self._busy)
         self.recover_button.setEnabled(self._connected and not self._busy)
+        ready = self._connected and not self._busy and self._result is not None
+        edit = ready and self._result.phase in (0, 3) and not self._repower_pending
+        self.view.new_node.setEnabled(bool(edit))
+        self.view.apply_button.setEnabled(bool(edit and self.view.new_node.value() != self._result.configured_node))
+        self.view.save_button.setEnabled(bool(ready and self._result.phase == 1))
 
     def _toggle_connection(self):
         self._start("disconnect" if self._connected else "connect")
@@ -97,34 +107,85 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self._start("recover_can")
 
-    def _start(self, action):
+    def _confirm(self, title, message):
+        return QMessageBox.question(
+            self, title, message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
+    def _detect(self):
+        if self._repower_pending:
+            if self._confirm("Verify new node ID",
+                "Confirm that you have safely repowered the same motor, "
+                "with independent torque isolation maintained. Verify its new node ID?"):
+                self._start("verify_node")
+        else:
+            self._start("detect")
+
+    def _apply_node(self):
+        if self._result is None or self._result.phase not in (0, 3):
+            return
+        target = self.view.new_node.value()
+        if self._confirm("Apply node ID",
+            "Confirm one secured, unloaded motor, independent physical torque "
+            "isolation and a sole CAN controller. Apply the new address without saving?"):
+            self._start("apply_node", (self._result.node, target))
+
+    def _save_node(self):
+        if self._result is None or self._result.phase != 1:
+            return
+        if self._confirm("Save motor parameters",
+            "The save flag can persist ALL current motor parameters, not just the address. "
+            "Confirm the same motor remains connected, torque isolation is maintained, "
+            "and its current configuration is reviewed. Save now?"):
+            self._start("save_node", (self._result.configured_node,))
+
+    def _start(self, action, args=()):
         if self._busy:
             return
         self._busy = True
+        self._result = None
         self.view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
-                             "detect": "Detecting motor...", "recover_can": "Recovering CAN..."}[action])
+                             "detect": "Detecting motor...", "recover_can": "Recovering CAN...",
+                             "apply_node": "Applying address...", "save_node": "Saving parameters...",
+                             "verify_node": "Verifying new address..."}[action])
         self._controls()
-        self.request.emit(action, self.ports.currentText())
+        self.request.emit(action, self.ports.currentText(), args)
 
     def _completed(self, action, result):
         self._busy = False
         if action == "connect":
             self._connected = True
-            self.status.setText("Connected to Studio firmware v2")
+            self.status.setText("Connected to Studio firmware v3")
         elif action == "disconnect":
             self._connected = False
             self.status.setText("Disconnected")
         elif action == "recover_can":
             self.status.setText("CAN transport qualified; detect motor separately")
         else:
+            self._result = result
+            self._repower_pending = result.phase == 2
             self.view.show_detection(result)
-            self.status.setText("Detection complete")
+            self.status.setText({1: "Address applied; Save separately",
+                                 2: "Saved; repower required",
+                                 3: "New address verified"}.get(result.phase, "Detection complete"))
         self._controls()
+        if action == "save_node":
+            QMessageBox.information(self, "Node address saved",
+                "Safely repower the motor to activate the saved node ID. "
+                "Keep the ESP32 running and maintain independent physical torque isolation. "
+                "Then press Detect Motor to verify the change.")
 
     def _failed(self, action, message, connected):
         self._busy = False
         self._connected = connected
+        self._result = None
+        if message == 'REPOWER_REQUIRED':
+            self._repower_pending = True
+        elif message == 'NO_SAVED_ADDRESS':
+            self._repower_pending = False
         self.view.clear()
         self.status.setText("Error: " + message)
         self.log.appendPlainText("ERROR: " + message)

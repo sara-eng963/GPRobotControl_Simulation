@@ -35,6 +35,6 @@ One simple Motor Testing page with Motor Detection and Node Configuration sectio
 | Detect CAN node and display NMT state | Implemented in source |
 | Read configured node ID, controlword, statusword and requested operating mode | Implemented in source |
 | Display manual-backed meaning beside raw detection values | Implemented in source; retest pending |
-| Change and save node ID | Planned; disabled in current UI |
+| Change and save node ID | Implemented in source; separate Apply, Save and repower verification; hardware retest pending |
 
-The initial milestone is read-only. Initial v1 physical detection succeeded on node 1; v2 handshake and display changes require retesting. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
+Physical detection on nodes 1 and 3, missing-heartbeat detection and CAN requalification have been observed. Node configuration is implemented in source and awaits physical validation. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).

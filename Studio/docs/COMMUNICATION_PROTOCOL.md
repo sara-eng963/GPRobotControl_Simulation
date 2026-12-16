@@ -1,6 +1,6 @@
 # GP Robot Studio — Communication Protocol
 
-**Version:** 2. **Scope:** Implemented read-only motor detection. **Status:** Physical node 1 detection succeeded with v1 and v2. Reconnection produced stale READY replies and binary overflow; the host connection refactor requires retesting.
+**Version:** 3. **Scope:** Motor detection, explicit transport recovery and node configuration. **Status:** Physical node 1 detection succeeded with v1 and v2. Reconnection produced stale READY replies and binary overflow; the host connection refactor requires retesting.
 
 ## 1. PC ↔ MCU: serial communication
 
@@ -22,10 +22,10 @@ The PC sends an explicit, read-only handshake after opening the port:
 
 ```text
 PC:  HELLO,42
-MCU: STUDIO,2,42,READY
+MCU: STUDIO,3,42,READY
 ```
 
-The nonzero request ID must match. Studio waits up to 5 seconds. During HELLO only, well-formed v2 READY responses with an older/different request ID are logged and ignored within the same deadline. Version mismatch, malformed response or timeout fails connection. Detection responses still require an exact request ID. No periodic READY messages. MCU emits STUDIO_BOOT,2 once at startup; a boot/reset/fault marker seen during detection fails the operation. HELLO does not access CAN or clear a motor-service lock. No automatic retry or reset. USB drivers may toggle modem-control lines.
+The nonzero request ID must match. Studio waits up to 5 seconds. During HELLO only, well-formed v3 READY responses with an older/different request ID are logged and ignored within the same deadline. Version mismatch, malformed response or timeout fails connection. Detection responses still require an exact request ID. No periodic READY messages. MCU emits STUDIO_BOOT,3 once at startup; a boot/reset/fault marker seen during detection fails the operation. HELLO does not access CAN or clear a motor-service lock. No automatic retry or reset. USB drivers may toggle modem-control lines.
 
 At port open, old receive bytes are cleared once. During operations the host reads bounded 256-byte chunks, accumulates complete lines and rejects lines over 4096 bytes with a diagnostic prefix and buffer size. No runtime flush or silent overflow recovery. The original overflow cause has not been established. While connected and idle, the worker checks port presence and reads available input every 500 ms; removal, observed reset/fault or unsolicited protocol response closes the session and clears displayed results. A fresh HELLO is required to reconnect. No active polling of MCU health or automatic reconnect.
 
@@ -40,34 +40,36 @@ DETECT,<request_id>
 Success (MCU → PC):
 
 ```text
-STUDIO,2,<request_id>,OK,<node>,<nmt>,<configured_node>,<cw>,<sw>,<mode>
+STUDIO,3,<request_id>,OK,<node>,<nmt>,<configured_node>,<cw>,<sw>,<mode>,<save_flag>,<phase>
 ```
 
 Error (MCU → PC):
 
 ```text
-STUDIO,2,<request_id>,ERR,<reason>
+STUDIO,3,<request_id>,ERR,<reason>
 ```
 
 Illustrative exchange:
 
 ```text
 PC:  HELLO,41
-MCU: STUDIO,2,41,READY
+MCU: STUDIO,3,41,READY
 PC:  DETECT,42
-MCU: STUDIO,2,42,OK,3,5,3,2,1044,1
+MCU: STUDIO,3,42,OK,3,5,3,2,1044,1,2,0
 ```
 
 | Field | Meaning |
 | --- | --- |
-| 2 | Protocol version |
+| 3 | Protocol version |
 | request_id | Nonzero unsigned 32-bit identifier, echoed by MCU |
 | node | Observed CAN node, 1–126 |
 | nmt | Observed state: 4 stopped, 5 operational, 127 pre-operational |
-| configured_node | Value read from 0x2615:00; must match node |
+| configured_node | Value read from 0x2615:00; can differ during commissioning |
 | cw | Raw unsigned 16-bit controlword |
 | sw | Raw unsigned 16-bit statusword |
 | mode | Raw 8-bit requested operating mode; GUI interprets as signed |
+| save_flag | 0 unsaved, 1 save requested/in progress, 2 storage complete |
+| phase | 0 ordinary detection, 1 applied, 2 saved/repower pending, 3 verified event |
 
 Example values: node 3, operational, controlword 0x0002, statusword 0x0414 and mode 1. These are illustrative, not a new bench measurement.
 
@@ -81,10 +83,10 @@ After wiring is restored and independent torque isolation is maintained, the ope
 PC:  CAN_RECOVER,43
 MCU: CAN_STATUS,state=BUS_OFF,tec=...,rec=...,...
 MCU: CAN_STATUS,state=ERROR_ACTIVE,tec=0,rec=0,...
-MCU: STUDIO,2,43,RECOVERED
+MCU: STUDIO,3,43,RECOVERED
 ```
 
-The status lines are illustrative diagnostic output, not measured values. Firmware reports current state, TEC/REC, cumulative bus errors, RX drops and TX history before/after recovery; failed DETECT also reports status. The ESP32 backend invokes [twai_node_recover()](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html#error-handling) only for BUS_OFF. For warning/passive states it waits for natural improvement. The controller must qualify within 2 seconds; the host waits up to 5 seconds. Recovery is refused if SDO lock, RX loss, uncertain TX, failed ownership fence or pending TX is present. No counters are cleared, no driver disable/enable, no CAN command frames or automatic retries. RECOVERED means transport qualified, not motor detected or safe to move. Run DETECT separately. Protocol v2 is extended with CAN_RECOVER; update both desktop and firmware.
+The status lines are illustrative diagnostic output, not measured values. Firmware reports current state, TEC/REC, cumulative bus errors, RX drops and TX history before/after recovery; failed DETECT also reports status. The ESP32 backend invokes [twai_node_recover()](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html#error-handling) only for BUS_OFF. For warning/passive states it waits for natural improvement. The controller must qualify within 2 seconds; the host waits up to 5 seconds. Recovery is refused if SDO lock, RX loss, uncertain TX, failed ownership fence or pending TX is present. No counters are cleared, no driver disable/enable, no CAN command frames or automatic retries. RECOVERED means transport qualified, not motor detected or safe to move. Run DETECT separately. Protocol v3 adds node commissioning and extends detection results; update both desktop and firmware.
 
 ### Error codes
 
@@ -123,7 +125,7 @@ AVATAR M series Robot Joint Module CANOPEN Manual v1.6, supplied file `AVATAR M 
 | SDO upload response | 0x580 + node | VIII §8.1, p. 20; §7, p. 18 |
 | Unsolicited TPDO observation | 0x180 / 0x280 / 0x380 / 0x480 + node | VIII §8.1, pp. 19–20; §8.3, pp. 22–24 |
 
-After manual motor replacement with independent torque isolation and a safely disconnected bus, the next DETECT can qualify a different node without an MCU restart, if transport checks pass. The current firmware observes CAN traffic for 3.5 seconds and requires at least three consistent heartbeats from one node. It checks a maximum observed heartbeat age of 1.5 seconds. It then sends four sequential SDO uploads (no retries), validates replies and requires the read-back node ID to match the observed address.
+After manual motor replacement with independent torque isolation and a safely disconnected bus, the next DETECT can qualify a different node without an MCU restart, if transport checks pass. The current firmware observes CAN traffic for 3.5 seconds and requires at least three consistent heartbeats from one node. It checks a maximum observed heartbeat age of 1.5 seconds. It then sends five sequential SDO uploads (no retries), validates replies and requires the read-back node ID to match the observed address.
 
 The manual describes a default heartbeat period of 1000 ms (0x1017:00, §11.1, p. 29). The 3.5 s observation window, 1.5 s freshness limit and restriction to nodes 1–126 are Studio implementation choices, not vendor specifications. CANopen permits node IDs 1–127 (§8.1, p. 19); Studio reserves 127 for the controller convention used in regression.
 
@@ -135,6 +137,7 @@ The manual describes a default heartbeat period of 1000 ms (0x1017:00, §11.1, p
 | 2 | 0x6040 | 00 | 2 bytes | Controlword | VIII §4, p. 15 |
 | 3 | 0x6041 | 00 | 2 bytes | Statusword | VIII §4, p. 15 |
 | 4 | 0x6060 | 00 | 1 byte | Requested work mode | VIII §4, p. 15 |
+| 5 | 0x2614 | 00 | 2 bytes | Data save flag | VIII §4, p. 14 |
 
 The object-address notation and width suffixes are explained in VIII §4, pp. 11–12. Modes listed on p. 15: 1 position, 3 velocity, 6 homing, 7 interpolation. Studio reads the mode request, not independent confirmation of actual operating mode.
 
@@ -158,11 +161,17 @@ Interpretation: read 0x2615:00, receive two-byte value 3. Reply must match the r
 - Page 31 (§12) says SDO is unavailable in the stopped state; p. 29 (§11.1) associates heartbeat 04 with an alarm. Studio can observe state 04 but returns an error if its SDO requests fail. It does not recover automatically.
 - TPDO3 permits 6 or 8 bytes in current receive policy; this is an implementation compatibility choice based on regression, not a claim that both are specified by the manual.
 
-### Node configuration scope
+### Node configuration
 
-Page 14 (§VIII.4) describes the AVATAR device address and persistent parameter storage. Current Studio only reads the address and compares it with the observed CAN node. Address editing and saving remain disabled pending separate review. Existing reference tests: [D05.c](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/main/D05.c) and [DADDR.c](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/main/DADDR.c).
+AVATAR manual v1.6 page 14 specifies 0x2615:00 u16 device address, 0x2614:00 u16 save flag (write 1, read 2 for storage complete), and motor repowering after saving. Page 9 corroborates the storage-complete value. The address range used by Studio remains 1–126.
 
-No NMT, controller heartbeat, SYNC, RPDO commands, SDO downloads, drive enable or save commands are implemented. Use a single actuator/controller, secured unloaded fixture, rated supply and independent physical torque isolation with logic powered. Heartbeat observation alone cannot prove unique physical actuator identity or a safe drive state.
+- APPLY_NODE,<request_id>,<expected_active_node>,<target>: fresh single-node discovery and readback, one address download, bounded old/new identifier transition observation and correlated readback. No save. The existing DADDR regression code allows live heartbeat/PDO changes and legacy SDO routing; Studio learns the route with read-only probes (distinct indexes on fallback) and never retries a download.
+- SAVE_NODE,<request_id>,<target>: requires the same pending applied configuration and continuous observed heartbeat, fresh readback, explicit operator confirmation of all parameters, one save download and polling for flag 2 (5 s deadline).
+- VERIFY_NODE,<request_id>: after operator-confirmed motor repower, fresh standard-route detection of the target, matching configured address and full register readback. Verification does not prove electrical power history independently.
+
+Apply/Save require NMT 05, controlword 0 or 2, no reported servo alarm, save flag 0 or 2, independently maintained physical torque isolation, a single secured unloaded motor, a rated supply and sole controller. These checks do not prove safe torque state or unique physical motor identity. Do not swap motors between Apply and Save. A heartbeat gap, observed boot or unexpected node invalidates pending Save. On uncertain exchange do not retry a write; inspect the actual motor state. Pending commissioning state is MCU RAM, not motor persistence. A lost serial result requires inspection, not an assumption of failure.
+
+No NMT, SYNC, RPDO, controlword writes, enable, automatic repower or motor reset. A live address observed before repower is not a verified persistent address. Only after storage-complete and operator-confirmed repower does the GUI report new-address verification. See DADDR regression source for the transition rationale. Hardware validation of this generalized Studio commissioning path is pending.
 
 ### Display interpretation
 
