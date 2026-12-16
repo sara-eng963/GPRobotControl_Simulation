@@ -19,6 +19,7 @@
 static MotorServicePlatform platform;
 static bool initialized;
 static const char *lock_reason;
+static bool idle_transport_lock;
 static char locked_response[64];
 
 typedef struct {
@@ -147,7 +148,13 @@ void motor_service_idle(void)
         CanFrame f = {0};
         CanBackendResult rc = can_backend_receive(&platform.can, &f);
         if (rc == CAN_BACKEND_WOULD_BLOCK) break;
-        if (rc != CAN_BACKEND_OK) { lock("RX_BACKEND"); break; }
+        if (rc != CAN_BACKEND_OK) {
+            if(!lock_reason && !configuration.phase && !test.armed &&
+               !test.m7_configured && !test.m7.pending &&
+               (test.status.state==MODE_OFF || test.status.state==MODE_COMPLETE ||
+                test.status.state==MODE_STOPPED)) idle_transport_lock=true;
+            lock("RX_BACKEND"); break;
+        }
         if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
         track_configuration(&f);
     }
@@ -162,16 +169,26 @@ void motor_service_report_transport(void)
 const char *motor_service_recover_transport(void)
 {
     if (!initialized) return "NOT_INITIALIZED";
+    if(test.armed || test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING)
+        return "MODE_RUNNING";
+    if(test.heartbeat && !lock_reason) {
+        const char *e=motor_service_mode_end();
+        if(e) return e;
+    }
+    test.heartbeat=false;
+    platform.report_transport();
+    const char *reason=platform.recover_transport();
+    if(reason) {platform.report_transport();return reason;}
+    if(lock_reason && idle_transport_lock && !configuration.phase &&
+       !test.m7_configured && !test.m7.pending) {
+        lock_reason=NULL;idle_transport_lock=false;
+        test.status=(MotorModeStatus){.state=MODE_OFF,.reason="NONE"};
+    }
+    // Motor/protocol uncertainty is preserved even after transport recovery.
     motor_service_idle();
     platform.report_transport();
-    if (lock_reason) return locked_response;
-    const char *reason = platform.recover_transport();
-    // Preserve unsolicited SDO detection even across controller recovery.
-    motor_service_idle();
-    platform.report_transport();
-    if (lock_reason) return locked_response;
-    if (reason) return reason;
-    return platform.transport_clean() ? NULL : "TRANSPORT";
+    if(lock_reason) return locked_response;
+    return platform.transport_clean()?NULL:"TRANSPORT";
 }
 
 static const char *drain(Observation *o, bool exchange_started)
@@ -773,6 +790,8 @@ static void mode_fault(const char *reason)
     test.finalizing=false;
     test.status.state=MODE_FAULT;
     test.status.reason=lock(reason);
+    // Report only after containment/stop path; first TX fault retained by backend.
+    platform.report_transport();
     if(cleanup_error) {
         printf("MOTOR_LIFECYCLE,FAULT_CLEANUP_FAILED,%s\n",cleanup_error);
         fflush(stdout);
@@ -1020,7 +1039,13 @@ static void mode_tick(void)
     if(test.status.mode==7 && (test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING)) {
         mode7_tick(); return;
     }
+    bool idle_boundary=!lock_reason && !test.armed && !test.finalizing &&
+        !configuration.phase && !test.m7_configured && !test.m7.pending &&
+        (test.status.state==MODE_COMPLETE || test.status.state==MODE_STOPPED);
     const char *e=drain(&test.obs,true);
+    if(idle_boundary && e && lock_reason &&
+       (!strcmp(e,"CONTROLLER_HEARTBEAT_TX") || !strcmp(e,"MODE_TRANSPORT") ||
+        !strcmp(e,"RX_BACKEND") || !strcmp(e,"TRANSPORT"))) idle_transport_lock=true;
     if (e || lock_reason || !fresh(&test.obs) ||
         (test.obs.nmt!=5 && test.obs.nmt!=127)) {
         mode_fault(e?e:"MODE_HEARTBEAT"); return;

@@ -1,573 +1,547 @@
-
+/* Shared ESP32 TWAI adapter: one owner, one immutable in-flight descriptor.
+ * No ISR printing, automatic retries or SDK register access. */
 #include <stdio.h>
 #include <string.h>
-
+#include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
 #include "esp_err.h"
 #include "esp_timer.h"
-#include <inttypes.h>
-
+#include "esp_idf_version.h"
 #include "can_backend_twai.h"
+#include "twai_tx_policy.h"
 
 #define CAN_BITRATE 1000000
-#define RX_QUEUE_LENGTH 32
+#define RX_QUEUE_LENGTH 128
 #define TX_TIMEOUT_MS 100
 #define TX_QUEUE_DEPTH 4
-
-/* Standalone D02 controlled transport comparison. Defaults preserve baseline. */
+#define TRACE_LENGTH 32
 #ifndef TWAI_DIAG_SAMPLE_PERMILL
 #define TWAI_DIAG_SAMPLE_PERMILL 0
 #endif
-#ifndef TWAI_DIAG_TX_FENCE
-#define TWAI_DIAG_TX_FENCE 0
-#endif
-#if TWAI_DIAG_TX_FENCE
-static unsigned fence_before, fence_after, fence_fail;
-#endif
+
+typedef struct { CanFrame frame; int64_t us; } TimedRx;
+typedef struct { bool success, match; uint32_t sequence; int64_t us; } TxDone;
+typedef struct { int64_t us; uint32_t flags,sequence; } BusError;
+typedef struct {
+    uint32_t rx_driver,rx_overflow,rx_format,rx_discard,rx_high_water,rx_stale_sdo;
+    uint32_t error_events,ack,bit,form,stuff,arbitration,unknown,callback_drops;
+    uint32_t state_changes,trace_evicted;
+    int64_t first_rx_loss_us;
+    BusError first, recent[TRACE_LENGTH];
+} Diagnostics;
+typedef struct {
+    CanFrame frame;
+    uint32_t seq,epoch,errors_before,errors_after;
+    int64_t requested,deadline,submit,submit_return,wait_return;
+    esp_err_t submit_rc,fence_rc;
+    TxDone done;
+    bool submitted,callback_received,confirmed,owner_released;
+    const char *reason;
+} TxReport;
 
 static twai_node_handle_t node;
-
-static QueueHandle_t rx_queue;
-#ifdef STUDIO_TIMED_TRANSPORT
-typedef struct { CanFrame frame; int64_t us; } TimedRx;
-#endif
-static QueueHandle_t tx_queue;
-
-static volatile uint32_t rx_drops = 0;
-static bool tx_blocked = false;
-
-static uint8_t tx_data[8];
+static TaskHandle_t owner;
+static QueueHandle_t rx_queue,tx_queue;
+static portMUX_TYPE diag_mux=portMUX_INITIALIZER_UNLOCKED;
+static Diagnostics diag;
+static bool rx_quarantined;
+static uint32_t active_sequence;
 static twai_frame_t tx_frame;
+static uint8_t tx_data[8];
+static TwaiTxOwnership ownership=TWAI_TX_NOT_SUBMITTED;
+static bool tx_blocked, controller_disabled;
+static uint32_t epoch,requests,tx_attempts,tx_successes,fence_before,fence_after,fence_fail;
+static uint32_t baseline_errors,baseline_rx_loss,baseline_callbacks,baseline_state,baseline_driver_errors;
+static bool epoch_valid;
+static TxReport last_tx,first_fault;
+static bool first_fault_valid;
+static const char *tx_failure="NONE";
 
-/* Bounded diagnostics only; no ISR printing or retry policy changes. */
-typedef struct { bool success, frame_matches; int64_t time_us; } TxDone;
-typedef struct { int64_t time_us; twai_error_flags_t flags; } BusError;
-static QueueHandle_t error_queue;
-static volatile uint32_t error_events, error_trace_drops, tx_callback_drops;
-static unsigned tx_attempts, tx_successes;
-static CanFrame last_tx;
-static esp_err_t last_submit_rc;
-static int64_t last_submit_us, last_submit_return_us, last_wait_return_us;
-static TxDone last_done;
-static bool last_done_received;
-static const char *tx_failure = "NONE";
-
-static bool error_callback(twai_node_handle_t handle,
-    const twai_error_event_data_t *event, void *context)
+static bool is_owner(void) { return owner && xTaskGetCurrentTaskHandle()==owner; }
+static uint32_t loss(const Diagnostics *d) { return d->rx_driver+d->rx_overflow; }
+typedef struct { uint32_t loss,errors,callbacks,states,stale_sdo; bool quarantine; } Health;
+static Health health(void)
 {
-    (void)handle; (void)context;
-    BusError entry = {.time_us = esp_timer_get_time(), .flags = event->err_flags};
-    BaseType_t wake = pdFALSE;
-    ++error_events;
-    if (xQueueSendFromISR(error_queue, &entry, &wake) != pdTRUE)
-        ++error_trace_drops;
-    return wake == pdTRUE;
+    portENTER_CRITICAL(&diag_mux);
+    Health h={loss(&diag),diag.error_events,diag.callback_drops,diag.state_changes,
+              diag.rx_stale_sdo,rx_quarantined};
+    portEXIT_CRITICAL(&diag_mux);
+    return h;
 }
-
-/* ============== RX CALLBACK ============== */
-
-static bool rx_callback(
-    twai_node_handle_t handle,
-    const twai_rx_done_event_data_t *event,
-    void *context)
+static Diagnostics snapshot(void)
 {
-    CanFrame received = {0};
-
-    twai_frame_t frame = {
-        .buffer = received.data,
-        .buffer_len = sizeof(received.data)
-    };
-
-    BaseType_t wake = pdFALSE;
-
-    if (twai_node_receive_from_isr(handle, &frame)
-            != ESP_OK) {
-        rx_drops++;
-        return false;
-    }
-
-    /* The repository supports standard Classical CAN. */
-
-    if (frame.header.ide ||
-        frame.header.rtr ||
-        frame.header.fdf ||
-        frame.header.dlc > 8 ||
-        frame.header.id > CAN_STANDARD_ID_MAX) {
-        return false;
-    }
-
-    received.id = (uint16_t)frame.header.id;
-    received.dlc = frame.header.dlc;
-
-#ifdef STUDIO_TIMED_TRANSPORT
-    TimedRx timed = {.frame=received, .us=esp_timer_get_time()};
-    if (xQueueSendFromISR(rx_queue, &timed, &wake) != pdTRUE) {
-#else
-    if (xQueueSendFromISR(rx_queue, &received, &wake) != pdTRUE) {
-#endif
-        rx_drops++;
-    }
-
-    return wake == pdTRUE;
+    portENTER_CRITICAL(&diag_mux);
+    Diagnostics d=diag;
+    portEXIT_CRITICAL(&diag_mux);
+    return d;
 }
-
-/* ============== TX CALLBACK ============== */
-
-static bool tx_callback(
-    twai_node_handle_t handle,
-    const twai_tx_done_event_data_t *event,
-    void *context)
+static void quarantine(void)
 {
-    (void)handle; (void)context;
-    TxDone done = {.success = event->is_tx_success,
-        .frame_matches = event->done_tx_frame == &tx_frame,
-        .time_us = esp_timer_get_time()};
-    BaseType_t wake = pdFALSE;
-    if (xQueueSendFromISR(tx_queue, &done, &wake) != pdTRUE)
-        ++tx_callback_drops;
-
-    return wake == pdTRUE;
+    epoch_valid=false;
+    portENTER_CRITICAL(&diag_mux);
+    rx_quarantined=true;
+    portEXIT_CRITICAL(&diag_mux);
 }
-
-/* ============== BACKEND SEND ============== */
-
-static CanBackendResult backend_send(
-    void *context,
-    const CanFrame *frame)
+static void discard_rx(void)
 {
-    if (frame == NULL ||
-        frame->id > CAN_STANDARD_ID_MAX ||
-        frame->dlc > CAN_CLASSIC_MAX_DATA_BYTES ||
-        tx_blocked) {
-        return CAN_BACKEND_ERROR;
-    }
-
-    #if TWAI_DIAG_TX_FENCE
-    /* Do not reuse the static descriptor while the driver owns a frame. */
-    if (uxQueueMessagesWaiting(tx_queue) != 0 ||
-        twai_node_transmit_wait_all_done(node, 0) != ESP_OK) {
-        ++fence_fail;
-        tx_failure = "TX_PRE_FENCE";
-        tx_blocked = true;
-        return CAN_BACKEND_ERROR;
-    }
-    ++fence_before;
-    #endif
-    ++tx_attempts;
-    last_tx = *frame;
-    last_done = (TxDone){0};
-    last_done_received = false;
-    last_wait_return_us = 0;
-    memcpy(tx_data, frame->data, frame->dlc);
-
-    memset(&tx_frame, 0, sizeof(tx_frame));
-
-    tx_frame.header.id = frame->id;
-    tx_frame.header.dlc = frame->dlc;
-    tx_frame.buffer = tx_data;
-    tx_frame.buffer_len = frame->dlc;
-
-    last_submit_us = esp_timer_get_time();
-    last_submit_rc = twai_node_transmit(node, &tx_frame, 0);
-    last_submit_return_us = esp_timer_get_time();
-    if (last_submit_rc != ESP_OK) {
-        tx_failure = "SUBMIT_REJECTED";
-        tx_blocked = true;
-        return CAN_BACKEND_ERROR;
-    }
-    last_done_received = xQueueReceive(tx_queue, &last_done,
-        pdMS_TO_TICKS(TX_TIMEOUT_MS)) == pdTRUE;
-    last_wait_return_us = esp_timer_get_time();
-    if (!last_done_received || !last_done.success) {
-        tx_failure = !last_done_received ? "TX_CALLBACK_TIMEOUT" : "TX_CALLBACK_FAILED";
-        tx_blocked = true;
-        return CAN_BACKEND_ERROR;
-    }
-    #if TWAI_DIAG_TX_FENCE
-    /* Callback success alone is not evidence of completed driver ownership. */
-    if (!last_done.frame_matches ||
-        twai_node_transmit_wait_all_done(node, 0) != ESP_OK) {
-        ++fence_fail;
-        tx_failure = !last_done.frame_matches ? "TX_FRAME_MISMATCH" : "TX_POST_FENCE";
-        tx_blocked = true;
-        return CAN_BACKEND_ERROR;
-    }
-    ++fence_after;
-    #endif
-    ++tx_successes;
-    return CAN_BACKEND_OK;
-}
-
-/* ============== BACKEND RECEIVE ============== */
-
-static CanBackendResult backend_receive(
-    void *context,
-    CanFrame *frame)
-{
-    if (frame == NULL || rx_drops != 0) {
-        return CAN_BACKEND_ERROR;
-    }
-
-#ifdef STUDIO_TIMED_TRANSPORT
     TimedRx r;
-    if (xQueueReceive(rx_queue, &r, 0) != pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
-    *frame=r.frame;
-#else
-    if (xQueueReceive(rx_queue, frame, 0) != pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
-#endif
-    return CAN_BACKEND_OK;
+    uint32_t n=0,sdo=0;
+    for(unsigned i=0;i<RX_QUEUE_LENGTH && xQueueReceive(rx_queue,&r,0)==pdTRUE;++i) {
+        ++n;
+        if(r.frame.id>=0x580 && r.frame.id<=0x67f) ++sdo;
+    }
+    portENTER_CRITICAL(&diag_mux);
+    diag.rx_discard+=n;
+    diag.rx_stale_sdo+=sdo;
+    portEXIT_CRITICAL(&diag_mux);
 }
 
-/* ============== INITIALIZATION ============== */
+static bool error_callback(twai_node_handle_t h,const twai_error_event_data_t *e,void *ctx)
+{
+    (void)h;(void)ctx;
+    const int64_t t=esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&diag_mux);
+    BusError r={t,e->err_flags.val,active_sequence};
+    uint32_t i=diag.error_events++;
+    if(!i) diag.first=r;
+    if(i>=TRACE_LENGTH) ++diag.trace_evicted;
+    diag.recent[i%TRACE_LENGTH]=r;
+    diag.ack+=e->err_flags.ack_err;
+    diag.bit+=e->err_flags.bit_err;
+    diag.form+=e->err_flags.form_err;
+    diag.stuff+=e->err_flags.stuff_err;
+    diag.arbitration+=e->err_flags.arb_lost;
+    diag.unknown+=!e->err_flags.val;
+    portEXIT_CRITICAL_ISR(&diag_mux);
+    return false;
+}
+static bool state_callback(twai_node_handle_t h,const twai_state_change_event_data_t *e,void *ctx)
+{
+    (void)h;(void)e;(void)ctx;
+    portENTER_CRITICAL_ISR(&diag_mux);
+    ++diag.state_changes;
+    portEXIT_CRITICAL_ISR(&diag_mux);
+    return false;
+}
+static bool rx_callback(twai_node_handle_t h,const twai_rx_done_event_data_t *e,void *ctx)
+{
+    (void)e;(void)ctx;
+    TimedRx r={.us=esp_timer_get_time()};
+    twai_frame_t f={.buffer=r.frame.data,.buffer_len=sizeof r.frame.data};
+    esp_err_t rc=twai_node_receive_from_isr(h,&f);
+    if(rc!=ESP_OK) {
+        portENTER_CRITICAL_ISR(&diag_mux);
+        if(!loss(&diag)) diag.first_rx_loss_us=r.us;
+        ++diag.rx_driver;rx_quarantined=true;
+        portEXIT_CRITICAL_ISR(&diag_mux);
+        return false;
+    }
+    if(f.header.ide || f.header.rtr || f.header.fdf ||
+       f.header.dlc>8 || f.header.id>CAN_STANDARD_ID_MAX) {
+        portENTER_CRITICAL_ISR(&diag_mux);
+        ++diag.rx_format;
+        portEXIT_CRITICAL_ISR(&diag_mux);
+        return false;
+    }
+    r.frame.id=f.header.id;r.frame.dlc=f.header.dlc;
+    portENTER_CRITICAL_ISR(&diag_mux);
+    bool sink=rx_quarantined;
+    if(sink) {
+        ++diag.rx_discard;
+        if(r.frame.id>=0x580 && r.frame.id<=0x67f) ++diag.rx_stale_sdo;
+    }
+    portEXIT_CRITICAL_ISR(&diag_mux);
+    if(sink) return false;
+    BaseType_t wake=pdFALSE;
+    if(xQueueSendFromISR(rx_queue,&r,&wake)!=pdTRUE) {
+        portENTER_CRITICAL_ISR(&diag_mux);
+        if(!loss(&diag)) diag.first_rx_loss_us=r.us;
+        ++diag.rx_overflow;rx_quarantined=true;
+        portEXIT_CRITICAL_ISR(&diag_mux);
+    } else {
+        UBaseType_t depth=uxQueueMessagesWaitingFromISR(rx_queue);
+        portENTER_CRITICAL_ISR(&diag_mux);
+        if(depth>diag.rx_high_water) diag.rx_high_water=depth;
+        portEXIT_CRITICAL_ISR(&diag_mux);
+    }
+    return wake==pdTRUE;
+}
+static bool tx_callback(twai_node_handle_t h,const twai_tx_done_event_data_t *e,void *ctx)
+{
+    (void)h;(void)ctx;
+    TxDone d={.success=e->is_tx_success,.match=e->done_tx_frame==&tx_frame,
+              .us=esp_timer_get_time()};
+    portENTER_CRITICAL_ISR(&diag_mux);
+    d.sequence=active_sequence;
+    portEXIT_CRITICAL_ISR(&diag_mux);
+    BaseType_t wake=pdFALSE;
+    if(xQueueSendFromISR(tx_queue,&d,&wake)!=pdTRUE) {
+        portENTER_CRITICAL_ISR(&diag_mux);
+        ++diag.callback_drops;
+        portEXIT_CRITICAL_ISR(&diag_mux);
+    }
+    return wake==pdTRUE;
+}
+
+static const char *classify_callback_error(const TxReport *r)
+{
+    Diagnostics d=snapshot();
+    uint32_t n=r->errors_after-r->errors_before;
+    if(!n || n>TRACE_LENGTH || r->errors_after>d.error_events ||
+       d.error_events-r->errors_before>TRACE_LENGTH) return "TX_CALLBACK_FAILED";
+    uint32_t flags=0;
+    for(uint32_t i=r->errors_before;i<r->errors_after;++i) {
+        BusError e=d.recent[i%TRACE_LENGTH];
+        if(e.sequence!=r->seq || e.us<r->submit || e.us>r->done.us)
+            return "TX_CALLBACK_FAILED";
+        flags|=e.flags;
+    }
+    twai_error_flags_t f={.val=flags};
+    unsigned kinds=f.ack_err+f.bit_err+f.form_err+f.stuff_err+f.arb_lost;
+    if(kinds!=1) return "TX_CALLBACK_FAILED";
+    if(f.ack_err) return "TX_ACK_ERROR";
+    if(f.bit_err) return "TX_BIT_ERROR";
+    if(f.form_err) return "TX_FORM_ERROR";
+    if(f.stuff_err) return "TX_STUFF_ERROR";
+    return "TX_ARBITRATION_LOST";
+}
+static CanBackendResult fail(const char *reason)
+{
+    last_tx.reason=reason;
+    last_tx.errors_after=health().errors;
+    last_tx.owner_released=ownership!=TWAI_TX_OWNED;
+    if(!first_fault_valid) { first_fault=last_tx;first_fault_valid=true; }
+    tx_failure=reason;tx_blocked=true;
+    quarantine();
+    return CAN_BACKEND_ERROR;
+}
+static const char *transport_status(twai_node_status_t *s,twai_node_record_t *r)
+{
+    if(!is_owner() || !node || controller_disabled ||
+       twai_node_get_info(node,s,r)!=ESP_OK) return "CAN_INFO";
+    if(s->state!=TWAI_ERROR_ACTIVE) return "CAN_STATE";
+    if(s->tx_error_count || s->rx_error_count) return "CAN_ERROR_COUNTERS";
+    Health h=health();
+    if(h.quarantine || h.loss!=baseline_rx_loss) return "CAN_RX_QUARANTINE";
+    if(tx_blocked || ownership==TWAI_TX_OWNED ||
+       h.callbacks!=baseline_callbacks ||
+       uxQueueMessagesWaiting(tx_queue) || s->tx_queue_remaining!=TX_QUEUE_DEPTH ||
+       twai_node_transmit_wait_all_done(node,0)!=ESP_OK) return "CAN_TX_UNCERTAIN";
+    return NULL;
+}
+bool can_twai_readonly_epoch_clean(void)
+{
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    if(!epoch_valid || transport_status(&s,&r)) return false;
+    Health h=health();
+    return h.errors==baseline_errors && h.states==baseline_state &&
+        r.bus_err_num==baseline_driver_errors;
+}
+const char *can_twai_readonly_epoch_begin(void)
+{
+    epoch_valid=false;
+    Health a=health();
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    const char *e=transport_status(&s,&r);
+    if(e) return e;
+    Health b=health();
+    if(a.errors!=b.errors || a.loss!=b.loss || a.callbacks!=b.callbacks ||
+       a.states!=b.states || b.quarantine) return "CAN_ERRORS_DURING_QUALIFICATION";
+    baseline_errors=b.errors;baseline_state=b.states;baseline_driver_errors=r.bus_err_num;
+    ++epoch;epoch_valid=true;
+    return NULL;
+}
+
+/* Shared completion engine. Ordinary calls may block on the callback
+ * queue; real-time calls poll only within the absolute microsecond slot. */
+static CanBackendResult transmit(const CanFrame *f,int64_t deadline,int64_t *done_us,bool timed)
+{
+    if(!is_owner()) return CAN_BACKEND_ERROR;
+    if(tx_blocked || ownership==TWAI_TX_OWNED) return CAN_BACKEND_ERROR; // preserve fault
+    int64_t start=esp_timer_get_time();
+    last_tx=(TxReport){.seq=++requests,.epoch=epoch,.requested=start,.deadline=deadline,
+        .submit_rc=ESP_ERR_INVALID_STATE,.fence_rc=ESP_ERR_INVALID_STATE,.reason="NONE"};
+    if(f) last_tx.frame=*f;
+    if(!f || f->id>CAN_STANDARD_ID_MAX || f->dlc>CAN_CLASSIC_MAX_DATA_BYTES)
+        return fail("TX_INVALID_FRAME");
+    if(!done_us || deadline<=start || (timed && deadline-start>2000))
+        return fail("TX_DEADLINE_BEFORE_SUBMIT");
+    if(controller_disabled || health().quarantine) return fail("TX_QUARANTINED");
+    if(timed && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_REJECTED");
+    twai_node_status_t s={0};
+    if(twai_node_get_info(node,&s,NULL)!=ESP_OK || s.state==TWAI_ERROR_BUS_OFF)
+        return fail("TX_CONTROLLER_STATE");
+    last_tx.fence_rc=twai_node_transmit_wait_all_done(node,0);
+    if(uxQueueMessagesWaiting(tx_queue) || s.tx_queue_remaining!=TX_QUEUE_DEPTH ||
+        last_tx.fence_rc!=ESP_OK) {
+        ++fence_fail;ownership=TWAI_TX_OWNED;return fail("TX_PRE_FENCE");
+    }
+    if(esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_BEFORE_SUBMIT");
+    ++fence_before;
+    memcpy(tx_data,f->data,f->dlc);
+    memset(&tx_frame,0,sizeof tx_frame);
+    tx_frame.header.id=f->id;tx_frame.header.dlc=f->dlc;
+    tx_frame.buffer=tx_data;tx_frame.buffer_len=f->dlc;
+    portENTER_CRITICAL(&diag_mux);
+    active_sequence=last_tx.seq;
+    last_tx.errors_before=diag.error_events;
+    portEXIT_CRITICAL(&diag_mux);
+    last_tx.submit=esp_timer_get_time();
+    if(last_tx.submit>=deadline) {
+        portENTER_CRITICAL(&diag_mux);active_sequence=0;portEXIT_CRITICAL(&diag_mux);
+        return fail("TX_DEADLINE_BEFORE_SUBMIT");
+    }
+    ownership=TWAI_TX_OWNED;
+    ++tx_attempts;
+    last_tx.submit_rc=twai_node_transmit(node,&tx_frame,0);
+    last_tx.submit_return=esp_timer_get_time();
+    if(last_tx.submit_rc!=ESP_OK) return fail("TX_SUBMIT_REJECTED");
+    last_tx.submitted=true;
+    if(timed) {
+        do {
+            if(xQueueReceive(tx_queue,&last_tx.done,0)==pdTRUE) {
+                last_tx.callback_received=true;break;
+            }
+        } while(esp_timer_get_time()<deadline);
+    } else {
+        int64_t remaining=deadline-esp_timer_get_time();
+        if(remaining>0)
+            last_tx.callback_received=xQueueReceive(tx_queue,&last_tx.done,
+                pdMS_TO_TICKS((uint32_t)((remaining+999)/1000)))==pdTRUE;
+    }
+    last_tx.wait_return=esp_timer_get_time();
+    last_tx.errors_after=health().errors;
+    if(!last_tx.callback_received) return fail("TX_CALLBACK_TIMEOUT");
+    if(!last_tx.done.match || last_tx.done.sequence!=last_tx.seq) {
+        ++fence_fail;return fail("TX_FRAME_MISMATCH");
+    }
+    /* The callback is not itself a descriptor-release fence. Verify the
+     * driver after it completes the ISR handoff; never overwrite while owned. */
+    last_tx.fence_rc=twai_node_transmit_wait_all_done(node,0);
+    if(last_tx.fence_rc!=ESP_OK || uxQueueMessagesWaiting(tx_queue) ||
+        twai_node_get_info(node,&s,NULL)!=ESP_OK || s.tx_queue_remaining!=TX_QUEUE_DEPTH) {
+        ++fence_fail;return fail("TX_POST_FENCE");
+    }
+    ownership=TWAI_TX_RELEASED;
+    last_tx.owner_released=true;
+    ++fence_after;
+    portENTER_CRITICAL(&diag_mux);active_sequence=0;portEXIT_CRITICAL(&diag_mux);
+    if(!last_tx.done.success) return fail(classify_callback_error(&last_tx));
+    ++tx_successes;
+    last_tx.confirmed=true;
+    if(last_tx.done.us>=deadline || last_tx.wait_return>=deadline ||
+       esp_timer_get_time()>=deadline) return fail("TX_DEADLINE_AFTER_SUBMIT");
+    if(health().callbacks!=baseline_callbacks) return fail("TX_CALLBACK_LOSS");
+    if(timed && !can_twai_readonly_epoch_clean()) return fail("TX_EPOCH_CHANGED");
+    *done_us=last_tx.done.us;
+    return CAN_BACKEND_OK;
+}
+static CanBackendResult backend_send(void *ctx,const CanFrame *f)
+{
+    (void)ctx;int64_t done=0;
+    return transmit(f,esp_timer_get_time()+TX_TIMEOUT_MS*1000LL,&done,false);
+}
+static CanBackendResult receive(CanFrame *f,int64_t *us)
+{
+    if(!is_owner() || !f || !us) return CAN_BACKEND_ERROR;
+    if(health().quarantine) { discard_rx();return CAN_BACKEND_ERROR; }
+    TimedRx r;
+    if(xQueueReceive(rx_queue,&r,0)!=pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
+    if(health().quarantine) { discard_rx();return CAN_BACKEND_ERROR; }
+    *f=r.frame;*us=r.us;return CAN_BACKEND_OK;
+}
+static CanBackendResult backend_receive(void *ctx,CanFrame *f)
+{
+    (void)ctx;int64_t us;return receive(f,&us);
+}
+CanBackendResult can_twai_receive_timed(CanFrame *f,int64_t *us) {return receive(f,us);}
+CanBackendResult can_twai_send_deadline(const CanFrame *f,int64_t deadline,int64_t *us)
+{return transmit(f,deadline,us,true);}
 
 void can_twai_init(CanBackend *backend)
 {
-    configASSERT(backend != NULL);
-    configASSERT(node == NULL);
-
-#ifdef STUDIO_TIMED_TRANSPORT
-    rx_queue = xQueueCreate(RX_QUEUE_LENGTH, sizeof(TimedRx));
-#else
-    rx_queue = xQueueCreate(RX_QUEUE_LENGTH, sizeof(CanFrame));
-#endif
-
-    tx_queue = xQueueCreate(
-        1, sizeof(TxDone));
-    error_queue = xQueueCreate(32, sizeof(BusError));
-
-    ESP_ERROR_CHECK(
-        rx_queue && tx_queue && error_queue ? ESP_OK : ESP_ERR_NO_MEM
-    );
-
-    twai_onchip_node_config_t config = {
-        .io_cfg.tx = 21,
-        .io_cfg.rx = 22,
-        .io_cfg.quanta_clk_out = -1,
-        .io_cfg.bus_off_indicator = -1,
-        .bit_timing.bitrate = CAN_BITRATE,
-        .bit_timing.sp_permill = TWAI_DIAG_SAMPLE_PERMILL,
+    configASSERT(backend && !node);
+    owner=xTaskGetCurrentTaskHandle();
+    rx_queue=xQueueCreate(RX_QUEUE_LENGTH,sizeof(TimedRx));
+    tx_queue=xQueueCreate(1,sizeof(TxDone));
+    ESP_ERROR_CHECK(rx_queue && tx_queue?ESP_OK:ESP_ERR_NO_MEM);
+    twai_onchip_node_config_t cfg={
+        .io_cfg.tx=21,.io_cfg.rx=22,.io_cfg.quanta_clk_out=-1,.io_cfg.bus_off_indicator=-1,
+        .bit_timing.bitrate=CAN_BITRATE,.bit_timing.sp_permill=TWAI_DIAG_SAMPLE_PERMILL,
 #ifdef TWAI_DIAG_ACK_PROBE
-        .flags.enable_self_test = 1, /* ACK not checked; standalone probes only. */
+        .flags.enable_self_test=1,
 #ifdef TWAI_DIAG_SELF_ECHO
-        .flags.enable_loopback = 1,
+        .flags.enable_loopback=1,
 #endif
 #endif
-        .fail_retry_cnt = 0,
-        .tx_queue_depth = TX_QUEUE_DEPTH
+        .fail_retry_cnt=0,.tx_queue_depth=TX_QUEUE_DEPTH
     };
-
-    ESP_ERROR_CHECK(
-        twai_new_node_onchip(&config, &node)
-    );
-
-    twai_event_callbacks_t callbacks = {
-        .on_rx_done = rx_callback,
-        .on_tx_done = tx_callback,
-        .on_error = error_callback
-    };
-
-    ESP_ERROR_CHECK(
-        twai_node_register_event_callbacks(
-            node, &callbacks, NULL)
-    );
-
+    ESP_ERROR_CHECK(twai_new_node_onchip(&cfg,&node));
+    twai_event_callbacks_t cb={.on_rx_done=rx_callback,.on_tx_done=tx_callback,
+        .on_error=error_callback,.on_state_change=state_callback};
+    ESP_ERROR_CHECK(twai_node_register_event_callbacks(node,&cb,NULL));
     ESP_ERROR_CHECK(twai_node_enable(node));
-
-    *backend = (CanBackend) {
-        .context = NULL,
-        .send = backend_send,
-        .receive = backend_receive,
-        .close = NULL,
-        .confirmed_cycle_required = true,
-        .confirmed_cycle = NULL
-    };
-
-    printf("\nTWAI BACKEND READY\n");
-    printf("Bitrate: %d bit/s\n", CAN_BITRATE);
-    printf("TX=21 RX=22\n");
+    *backend=(CanBackend){.send=backend_send,.receive=backend_receive,
+        .confirmed_cycle_required=true,.confirmed_cycle=NULL};
+    puts("\nTWAI BACKEND READY");
+    printf("Bitrate: %d bit/s\nTX=21 RX=22\n",CAN_BITRATE);
 #ifdef TWAI_DIAG_ACK_PROBE
 #ifdef TWAI_DIAG_SELF_ECHO
-    printf("TWAI_ACK_PROBE,self_test=1,loopback=1,normal_ack_qualification=0\n");
+    puts("TWAI_ACK_PROBE,self_test=1,loopback=1,normal_ack_qualification=0");
 #else
-    printf("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0\n");
+    puts("TWAI_ACK_PROBE,self_test=1,loopback=0,normal_ack_qualification=0");
 #endif
 #endif
-    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=%u,retry=0\n",
-           (unsigned)TWAI_DIAG_SAMPLE_PERMILL, (unsigned)TWAI_DIAG_TX_FENCE);
+    printf("TWAI_DIAG_CONFIG,sample_requested_permill=%u,tx_fence=1,retry=0,rx_capacity=%u,idf=%d.%d.%d,owner_core=%d\n",
+        (unsigned)TWAI_DIAG_SAMPLE_PERMILL,RX_QUEUE_LENGTH,
+        ESP_IDF_VERSION_MAJOR,ESP_IDF_VERSION_MINOR,ESP_IDF_VERSION_PATCH,(int)xPortGetCoreID());
 }
-
-/* ============== DIAGNOSTICS ============== */
-
 bool can_twai_diag_clean(void)
 {
-    twai_node_status_t status = {0};
-    twai_node_record_t record = {0};
-    if (!node || twai_node_get_info(node, &status, &record) != ESP_OK) return false;
-    return (int)status.state == 0 && !status.tx_error_count && !status.rx_error_count &&
-           !record.bus_err_num && !rx_drops && !tx_blocked &&
-           tx_attempts == tx_successes && !strcmp(tx_failure, "NONE") &&
-           !tx_callback_drops && !error_events && !error_trace_drops
-#if TWAI_DIAG_TX_FENCE
-           && !fence_fail
-#endif
-           ;
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    Diagnostics d=snapshot();
+    return !transport_status(&s,&r) && !r.bus_err_num && !d.error_events &&
+        !loss(&d) && !d.callback_drops && !fence_fail && tx_attempts==tx_successes;
 }
 
-/* Studio read-only qualification. Historical idle bus-error counters may
- * be baselined, never reset. Any uncertain TX or lost RX remains a hard fault.
- * Caller must have no outstanding or uncertain SDO exchange. */
-static bool readonly_epoch_valid;
-static uint32_t readonly_bus_errors, readonly_error_events, readonly_trace_drops;
-
-/* No outstanding transmission is allowed across a controller recovery.
- * In bus-off, wait_all_done returns INVALID_STATE, so require the historical
- * successful descriptor fences and an empty driver/callback queue instead.
- * The Studio build enables the fence; non-fenced builds refuse this operation. */
-static const char *readonly_tx_quiescent(const twai_node_status_t *status)
+static const char *state_name(twai_error_state_t s)
 {
-    if (tx_blocked || tx_attempts != tx_successes ||
-        strcmp(tx_failure, "NONE") || tx_callback_drops ||
-        uxQueueMessagesWaiting(tx_queue) != 0 ||
-        status->tx_queue_remaining != TX_QUEUE_DEPTH)
-        return "CAN_TX_UNCERTAIN";
-#if TWAI_DIAG_TX_FENCE
-    if (fence_fail || fence_before != tx_attempts ||
-        fence_after != tx_successes) return "CAN_TX_FENCE";
-#else
-    return "CAN_TX_FENCE_REQUIRED";
-#endif
-    if (status->state != TWAI_ERROR_BUS_OFF &&
-        twai_node_transmit_wait_all_done(node, 0) != ESP_OK)
-        return "CAN_TX_UNCERTAIN";
-    return NULL;
+    switch(s) {
+    case TWAI_ERROR_ACTIVE:return "ERROR_ACTIVE";
+    case TWAI_ERROR_WARNING:return "ERROR_WARNING";
+    case TWAI_ERROR_PASSIVE:return "ERROR_PASSIVE";
+    case TWAI_ERROR_BUS_OFF:return "BUS_OFF";
+    default:return "UNKNOWN";
+    }
 }
-
-static const char *readonly_transport_status(twai_node_status_t *status,
-                                              twai_node_record_t *record)
+static void report_tx(const char *tag,const TxReport *r)
 {
-    if (!node || twai_node_get_info(node, status, record) != ESP_OK)
-        return "CAN_INFO";
-    if (status->state != TWAI_ERROR_ACTIVE) return "CAN_STATE";
-    if (status->tx_error_count || status->rx_error_count)
-        return "CAN_ERROR_COUNTERS";
-    if (rx_drops) return "CAN_RX_DROPS";
-    return readonly_tx_quiescent(status);
+    printf("%s,id=%03X,dlc=%u,data=",tag,(unsigned)r->frame.id,(unsigned)r->frame.dlc);
+    for(unsigned i=0;i<r->frame.dlc && i<8;++i) printf("%02X",r->frame.data[i]);
+    printf(",seq=%" PRIu32 ",epoch=%" PRIu32 ",reason=%s,submitted=%u,confirmed=%u,owner_released=%u,"
+        "submit_rc=%s(0x%X),fence_rc=%s,request_us=%" PRId64 ",deadline_us=%" PRId64
+        ",submit_us=%" PRId64 ",submit_return_us=%" PRId64 ",callback_received=%u,"
+        "callback_success=%u,frame_matches=%u,callback_us=%" PRId64 ",wait_return_us=%" PRId64
+        ",events_before=%" PRIu32 ",events_after=%" PRIu32 "\n",
+        r->seq,r->epoch,r->reason?r->reason:"NONE",(unsigned)r->submitted,(unsigned)r->confirmed,
+        (unsigned)r->owner_released,esp_err_to_name(r->submit_rc),(unsigned)r->submit_rc,
+        esp_err_to_name(r->fence_rc),r->requested,r->deadline,r->submit,r->submit_return,
+        (unsigned)r->callback_received,(unsigned)r->done.success,(unsigned)r->done.match,
+        r->done.us,r->wait_return,r->errors_before,r->errors_after);
 }
-
-const char *can_twai_readonly_epoch_begin(void)
+static void report_error(const char *tag,BusError e)
 {
-    readonly_epoch_valid = false;
-    const uint32_t events_before = error_events;
-    const uint32_t drops_before = error_trace_drops;
-    twai_node_status_t status = {0};
-    twai_node_record_t record = {0};
-    const char *reason = readonly_transport_status(&status, &record);
-    if (reason) return reason;
-    if (events_before != error_events || drops_before != error_trace_drops)
-        return "CAN_ERRORS_DURING_QUALIFICATION";
-    readonly_bus_errors = record.bus_err_num;
-    readonly_error_events = events_before;
-    readonly_trace_drops = drops_before;
-    readonly_epoch_valid = true;
-    return NULL;
+    twai_error_flags_t f={.val=e.flags};
+    printf("%s,t_us=%" PRId64 ",flags=0x%08" PRIX32 ",arb_lost=%u,bit_err=%u,form_err=%u,stuff_err=%u,ack_err=%u,seq=%" PRIu32 "\n",
+        tag,e.us,e.flags,(unsigned)f.arb_lost,(unsigned)f.bit_err,(unsigned)f.form_err,
+        (unsigned)f.stuff_err,(unsigned)f.ack_err,e.sequence);
 }
-
-bool can_twai_readonly_epoch_clean(void)
-{
-    twai_node_status_t status = {0};
-    twai_node_record_t record = {0};
-    return readonly_epoch_valid &&
-           !readonly_transport_status(&status, &record) &&
-           record.bus_err_num == readonly_bus_errors &&
-           error_events == readonly_error_events &&
-           error_trace_drops == readonly_trace_drops;
-}
-
-/* Compact observation only: counters and diagnostic history are not cleared. */
 void can_twai_readonly_report(void)
 {
-    twai_node_status_t status = {0};
-    twai_node_record_t record = {0};
-    if (!node || twai_node_get_info(node, &status, &record) != ESP_OK) {
-        puts("CAN_STATUS,UNAVAILABLE");
-        return;
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    if(!node || twai_node_get_info(node,&s,&r)!=ESP_OK) {puts("CAN_STATUS,UNAVAILABLE");return;}
+    Diagnostics d=snapshot();
+    printf("CAN_STATUS,state=%s,tec=%u,rec=%u,bus_errors=%lu,rx_drops=%lu,tx_attempts=%u,tx_successes=%u,tx_failure=%s,tx_queue_free=%lu,error_events=%lu,error_trace_drops=%lu\n",
+        state_name(s.state),(unsigned)s.tx_error_count,(unsigned)s.rx_error_count,
+        (unsigned long)r.bus_err_num,(unsigned long)loss(&d),(unsigned)tx_attempts,(unsigned)tx_successes,
+        tx_failure,(unsigned long)s.tx_queue_remaining,(unsigned long)d.error_events,(unsigned long)d.trace_evicted);
+    printf("TWAI_RX_DETAIL,driver_loss=%u,queue_overflow=%u,format_rejected=%u,quarantine_discard=%u,stale_sdo=%u,high_water=%u,capacity=%u,first_loss_us=%" PRId64 "\n",
+        (unsigned)d.rx_driver,(unsigned)d.rx_overflow,(unsigned)d.rx_format,(unsigned)d.rx_discard,
+        (unsigned)d.rx_stale_sdo,(unsigned)d.rx_high_water,RX_QUEUE_LENGTH,d.first_rx_loss_us);
+    printf("TWAI_ERROR_SUMMARY,ack=%u,bit=%u,form=%u,stuff=%u,arbitration=%u,unknown=%u,state_changes=%u,callback_drops=%u,epoch=%u,ownership=%u,quarantine=%u,trace_evicted=%u\n",
+        (unsigned)d.ack,(unsigned)d.bit,(unsigned)d.form,(unsigned)d.stuff,(unsigned)d.arbitration,
+        (unsigned)d.unknown,(unsigned)d.state_changes,(unsigned)d.callback_drops,(unsigned)epoch,
+        (unsigned)ownership,(unsigned)health().quarantine,(unsigned)d.trace_evicted);
+    if(requests) report_tx("TWAI_LAST_TX",&last_tx);
+    if(first_fault_valid) report_tx("TWAI_FIRST_TX_FAULT",&first_fault);
+    if(d.error_events) {
+        report_error("TWAI_FIRST_BUS_ERROR",d.first);
+        uint32_t n=d.error_events<TRACE_LENGTH?d.error_events:TRACE_LENGTH;
+        for(uint32_t i=d.error_events-n;i<d.error_events;++i) report_error("TWAI_BUS_ERROR",d.recent[i%TRACE_LENGTH]);
     }
-    const char *state = "UNKNOWN";
-    switch (status.state) {
-        case TWAI_ERROR_ACTIVE: state = "ERROR_ACTIVE"; break;
-        case TWAI_ERROR_WARNING: state = "ERROR_WARNING"; break;
-        case TWAI_ERROR_PASSIVE: state = "ERROR_PASSIVE"; break;
-        case TWAI_ERROR_BUS_OFF: state = "BUS_OFF"; break;
-        default: break;
-    }
-    printf("CAN_STATUS,state=%s,tec=%u,rec=%u,bus_errors=%lu,"
-           "rx_drops=%lu,tx_attempts=%u,tx_successes=%u,tx_failure=%s,"
-           "tx_queue_free=%lu,error_events=%lu,error_trace_drops=%lu\n",
-           state, (unsigned)status.tx_error_count, (unsigned)status.rx_error_count,
-           (unsigned long)record.bus_err_num, (unsigned long)rx_drops,
-           tx_attempts, tx_successes, tx_failure,
-           (unsigned long)status.tx_queue_remaining, (unsigned long)error_events,
-           (unsigned long)error_trace_drops);
+    fflush(stdout);
 }
-
-/* Explicit operator request, never from the idle loop or DETECT.
- * No motor command, no new CAN frame, no clearing of software fault history. */
-const char *can_twai_readonly_recover(void)
-{
-    readonly_epoch_valid = false;
-    twai_node_status_t status = {0};
-    if (!node || twai_node_get_info(node, &status, NULL) != ESP_OK)
-        return "CAN_INFO";
-    if (rx_drops) return "CAN_RX_DROPS";
-    const char *reason = readonly_tx_quiescent(&status);
-    if (reason) return reason;
-
-    if (status.state == TWAI_ERROR_BUS_OFF) {
-        if (twai_node_recover(node) != ESP_OK) return "CAN_RECOVERY_REJECTED";
-    } else if (status.state != TWAI_ERROR_ACTIVE &&
-               status.state != TWAI_ERROR_WARNING &&
-               status.state != TWAI_ERROR_PASSIVE) {
-        return "CAN_STATE";
-    }
-
-    // Only bus-off invokes the driver recovery API. Other states may
-    // improve with normal bus traffic; no disable/enable or synthetic TX.
-    const int64_t deadline = esp_timer_get_time() + 2000000;
-    do {
-        if (twai_node_get_info(node, &status, NULL) != ESP_OK)
-            return "CAN_INFO";
-        if (rx_drops) return "CAN_RX_DROPS";
-        reason = readonly_tx_quiescent(&status);
-        if (reason) return reason;
-        if (status.state == TWAI_ERROR_ACTIVE &&
-            !status.tx_error_count && !status.rx_error_count)
-            return can_twai_readonly_epoch_begin();
-        vTaskDelay(1);
-    } while (esp_timer_get_time() < deadline);
-    return status.state == TWAI_ERROR_BUS_OFF ? "CAN_RECOVERY_TIMEOUT" :
-        status.state != TWAI_ERROR_ACTIVE ? "CAN_STATE" : "CAN_ERROR_COUNTERS";
-}
-
 void can_twai_print_status(void)
 {
-    twai_node_status_t status = {0};
-    twai_node_record_t record = {0};
-
-    ESP_ERROR_CHECK(
-        twai_node_get_info(node, &status, &record)
-    );
-
-    printf("\n--- CAN STATUS ---\n");
-    printf("State: %d\n", (int)status.state);
-    printf("TEC: %u\n",
-           (unsigned)status.tx_error_count);
-    printf("REC: %u\n",
-           (unsigned)status.rx_error_count);
-    printf("Bus errors: %lu\n",
-           (unsigned long)record.bus_err_num);
-    printf("RX drops: %lu\n",
-           (unsigned long)rx_drops);
-    printf("TX blocked: %s\n",
-           tx_blocked ? "YES" : "NO");
+    twai_node_status_t s={0};twai_node_record_t r={0};
+    if(!node || twai_node_get_info(node,&s,&r)!=ESP_OK) {puts("CAN_STATUS,UNAVAILABLE");return;}
+    Diagnostics d=snapshot();
+    printf("\n--- CAN STATUS ---\nState: %d\nTEC: %u\nREC: %u\nBus errors: %lu\nRX drops: %lu\nTX blocked: %s\n",
+        (int)s.state,(unsigned)s.tx_error_count,(unsigned)s.rx_error_count,(unsigned long)r.bus_err_num,
+        (unsigned long)loss(&d),tx_blocked?"YES":"NO");
     printf("TWAI_DIAG,attempts=%u,successes=%u,failure=%s,callback_drops=%lu,error_events=%lu,error_trace_drops=%lu,tx_queue_free=%lu\n",
-        tx_attempts, tx_successes, tx_failure, (unsigned long)tx_callback_drops,
-        (unsigned long)error_events, (unsigned long)error_trace_drops,
-        (unsigned long)status.tx_queue_remaining);
-    if (tx_attempts) {
-        printf("TWAI_LAST_TX,id=%03X,dlc=%u,data=", (unsigned)last_tx.id, (unsigned)last_tx.dlc);
-        for (unsigned i=0; i<last_tx.dlc; ++i) printf("%02X",(unsigned)last_tx.data[i]);
-        printf(",submit_rc=%s(0x%X),submit_us=%" PRId64 ",submit_return_us=%" PRId64
-               ",callback_received=%u,callback_success=%u,frame_matches=%u,callback_us=%" PRId64
-               ",wait_return_us=%" PRId64 "\n", esp_err_to_name(last_submit_rc),
-               (unsigned)last_submit_rc,last_submit_us,last_submit_return_us,
-               (unsigned)last_done_received,(unsigned)last_done.success,
-               (unsigned)last_done.frame_matches,last_done.time_us,last_wait_return_us);
-    }
-    #if TWAI_DIAG_TX_FENCE
-    printf("TWAI_TX_FENCE,before=%u,after=%u,fail=%u\n", fence_before, fence_after, fence_fail);
-    #endif
-    BusError entry;
-    UBaseType_t pending = uxQueueMessagesWaiting(error_queue);
-    while (pending-- && xQueueReceive(error_queue,&entry,0)==pdTRUE) {
-        printf("TWAI_BUS_ERROR,t_us=%" PRId64 ",flags=0x%08" PRIX32
-               ",arb_lost=%u,bit_err=%u,form_err=%u,stuff_err=%u,ack_err=%u\n",
-               entry.time_us,(uint32_t)entry.flags.val,(unsigned)entry.flags.arb_lost,
-               (unsigned)entry.flags.bit_err,(unsigned)entry.flags.form_err,
-               (unsigned)entry.flags.stuff_err,(unsigned)entry.flags.ack_err);
-    }
+        (unsigned)tx_attempts,(unsigned)tx_successes,tx_failure,(unsigned long)d.callback_drops,
+        (unsigned long)d.error_events,(unsigned long)d.trace_evicted,(unsigned long)s.tx_queue_remaining);
+    printf("TWAI_TX_FENCE,before=%u,after=%u,fail=%u\n",(unsigned)fence_before,(unsigned)fence_after,(unsigned)fence_fail);
+    can_twai_readonly_report();
 }
 
-#ifdef STUDIO_TIMED_TRANSPORT
-/* Software callback timestamps, not hardware wire timestamps. Only the
- * existing owner may call these. A timeout latches TX ownership; no retry,
- * descriptor reuse or further demand is permitted. */
-CanBackendResult can_twai_receive_timed(CanFrame *frame, int64_t *rx_us)
+/* Explicit controller-only recovery. No automatic calls, frame replay,
+ * delete/recreate, or claim about motor pending-target clearance. */
+const char *can_twai_readonly_recover(void)
 {
-    if (!frame || !rx_us || rx_drops) return CAN_BACKEND_ERROR;
-    TimedRx r;
-    if(xQueueReceive(rx_queue,&r,0)!=pdTRUE) return CAN_BACKEND_WOULD_BLOCK;
-    *frame=r.frame; *rx_us=r.us;
-    return CAN_BACKEND_OK;
-}
-
-CanBackendResult can_twai_send_deadline(const CanFrame *frame, int64_t deadline, int64_t *done_us)
-{
-    int64_t start=esp_timer_get_time();
-    if (!frame || !done_us || frame->id>CAN_STANDARD_ID_MAX ||
-        frame->dlc>CAN_CLASSIC_MAX_DATA_BYTES || tx_blocked ||
-        deadline<=start || deadline-start>2000 || !can_twai_readonly_epoch_clean())
-        return CAN_BACKEND_ERROR;
-    if (uxQueueMessagesWaiting(tx_queue) ||
-        twai_node_transmit_wait_all_done(node,0)!=ESP_OK) {
-        ++fence_fail; tx_failure="RT_TX_PRE_FENCE"; tx_blocked=true;
-        return CAN_BACKEND_ERROR;
+    if(!is_owner() || !node || controller_disabled) return "CAN_CONTROLLER_RESET_REQUIRED";
+    quarantine();discard_rx();
+    twai_node_status_t s={0};
+    if(twai_node_get_info(node,&s,NULL)!=ESP_OK) return "CAN_INFO";
+    Health old=health();
+    bool off=s.state==TWAI_ERROR_BUS_OFF;
+    bool idle=!off && twai_node_transmit_wait_all_done(node,0)==ESP_OK;
+    if(!twai_recovery_allowed(ownership,!uxQueueMessagesWaiting(tx_queue),
+        s.tx_queue_remaining==TX_QUEUE_DEPTH,idle,off,old.callbacks!=baseline_callbacks))
+        return "CAN_TX_OWNERSHIP_UNCERTAIN";
+    if(off) {
+        if(twai_node_recover(node)!=ESP_OK) return "CAN_RECOVERY_REJECTED";
+    } else {
+        /* HAL start resets error counters; the driver may retain TX, hence
+         * the ownership/queue gate above. No delete or queued replay. */
+        if(twai_node_disable(node)!=ESP_OK) return "CAN_DISABLE_REJECTED";
+        controller_disabled=true;
+        discard_rx();
+        if(twai_node_enable(node)!=ESP_OK) return "CAN_ENABLE_REJECTED";
+        controller_disabled=false;
     }
-    if (esp_timer_get_time()>=deadline) return CAN_BACKEND_ERROR;
-    ++fence_before;
-    ++tx_attempts;
-    last_tx=*frame; last_done=(TxDone){0}; last_done_received=false;
-    last_wait_return_us=0;
-    memcpy(tx_data,frame->data,frame->dlc);
-    memset(&tx_frame,0,sizeof tx_frame);
-    tx_frame.header.id=frame->id; tx_frame.header.dlc=frame->dlc;
-    tx_frame.buffer=tx_data; tx_frame.buffer_len=frame->dlc;
-    last_submit_us=esp_timer_get_time();
-    if(last_submit_us>=deadline) {
-        tx_failure="RT_TX_LATE_BEFORE_SUBMIT"; tx_blocked=true;
-        return CAN_BACKEND_ERROR;
-    }
-    last_submit_rc=twai_node_transmit(node,&tx_frame,0);
-    last_submit_return_us=esp_timer_get_time();
-    if(last_submit_rc!=ESP_OK) {
-        tx_failure="RT_TX_SUBMIT"; tx_blocked=true; return CAN_BACKEND_ERROR;
-    }
-    /* Nonblocking queue polling is limited to the current 2 ms slot.
-     * Interrupts remain enabled. The high-resolution scheduler sleeps
-     * between slots; no FreeRTOS tick-sized TX wait is used here. */
+    int64_t end=esp_timer_get_time()+2000000;
     do {
-        if(xQueueReceive(tx_queue,&last_done,0)==pdTRUE) {
-            last_done_received=true; last_wait_return_us=esp_timer_get_time();
-            if(!last_done.success || !last_done.frame_matches ||
-                twai_node_transmit_wait_all_done(node,0)!=ESP_OK ||
-                last_done.time_us>=deadline || last_wait_return_us>=deadline) {
-                ++fence_fail; tx_failure="RT_TX_COMPLETION"; tx_blocked=true;
-                return CAN_BACKEND_ERROR;
-            }
-            ++fence_after; ++tx_successes;
-            *done_us=last_done.time_us;
-            if(!can_twai_readonly_epoch_clean() || esp_timer_get_time()>=deadline) {
-                tx_failure="RT_TX_TRANSPORT"; tx_blocked=true; return CAN_BACKEND_ERROR;
-            }
-            return CAN_BACKEND_OK;
-        }
-    } while(esp_timer_get_time()<deadline);
-    last_wait_return_us=esp_timer_get_time();
-    tx_failure="RT_TX_TIMEOUT"; tx_blocked=true;
-    return CAN_BACKEND_ERROR;
+        if(twai_node_get_info(node,&s,NULL)!=ESP_OK) return "CAN_INFO";
+        if(s.state==TWAI_ERROR_ACTIVE && !s.tx_error_count && !s.rx_error_count) break;
+        vTaskDelay(1);
+    } while(esp_timer_get_time()<end);
+    if(s.state!=TWAI_ERROR_ACTIVE || s.tx_error_count || s.rx_error_count)
+        return "CAN_RECOVERY_TIMEOUT";
+    /* Observe 200 ms in quarantine. No application TX. The motor service
+     * subsequently requires its own full discovery and state qualification. */
+    Health a=health();
+    int64_t quiet_until=esp_timer_get_time()+200000;
+    while(esp_timer_get_time()<quiet_until) {
+        vTaskDelay(1);
+        discard_rx();
+        Health b=health();
+        if(b.errors!=a.errors || b.loss!=a.loss || b.callbacks!=a.callbacks ||
+            b.states!=a.states || b.stale_sdo!=old.stale_sdo)
+            return "CAN_RECOVERY_TRAFFIC_FAULT";
+    }
+    if(twai_node_get_info(node,&s,NULL)!=ESP_OK || s.state!=TWAI_ERROR_ACTIVE ||
+        s.tx_error_count || s.rx_error_count || s.tx_queue_remaining!=TX_QUEUE_DEPTH ||
+        uxQueueMessagesWaiting(tx_queue) || twai_node_transmit_wait_all_done(node,0)!=ESP_OK)
+        return "CAN_RECOVERY_READBACK";
+    portENTER_CRITICAL(&diag_mux);
+    bool unchanged=diag.error_events==a.errors && loss(&diag)==a.loss &&
+        diag.callback_drops==a.callbacks && diag.state_changes==a.states &&
+        diag.rx_stale_sdo==old.stale_sdo;
+    if(unchanged) {
+        baseline_rx_loss=loss(&diag);baseline_callbacks=diag.callback_drops;
+        rx_quarantined=false;
+    }
+    portEXIT_CRITICAL(&diag_mux);
+    if(!unchanged) return "CAN_RECOVERY_TRAFFIC_FAULT";
+    tx_blocked=false;tx_failure="NONE";
+    const char *e=can_twai_readonly_epoch_begin();
+    if(e) { tx_blocked=true;quarantine();return e; }
+    printf("TWAI_RECOVERY,TRANSPORT_REQUALIFIED,epoch=%u,no_replay=1,motor_authorization=0\n",(unsigned)epoch);
+    return NULL;
 }
-#endif
