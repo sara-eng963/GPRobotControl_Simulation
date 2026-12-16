@@ -14,6 +14,8 @@ MotorServicePlatform esp32_platform_init(void)
     MotorServicePlatform platform = {
         .prepare_detection = can_twai_readonly_epoch_begin,
         .transport_clean = can_twai_readonly_epoch_clean,
+        .report_transport = can_twai_readonly_report,
+        .recover_transport = can_twai_readonly_recover,
         .now_us = esp_timer_get_time,
         .wait = wait_one_tick,
     };

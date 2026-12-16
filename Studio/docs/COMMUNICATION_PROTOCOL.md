@@ -73,6 +73,19 @@ Example values: node 3, operational, controlword 0x0002, statusword 0x0414 and m
 
 Host validates the response version, request ID, field count, ranges and node match. Detection response deadline is 8 seconds. Malformed or unsupported commands are ignored. One operation at a time; failed results clear the GUI values.
 
+### Explicit CAN recovery
+
+After wiring is restored and independent torque isolation is maintained, the operator may press Recover CAN.
+
+```text
+PC:  CAN_RECOVER,43
+MCU: CAN_STATUS,state=BUS_OFF,tec=...,rec=...,...
+MCU: CAN_STATUS,state=ERROR_ACTIVE,tec=0,rec=0,...
+MCU: STUDIO,2,43,RECOVERED
+```
+
+The status lines are illustrative diagnostic output, not measured values. Firmware reports current state, TEC/REC, cumulative bus errors, RX drops and TX history before/after recovery; failed DETECT also reports status. The ESP32 backend invokes [twai_node_recover()](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html#error-handling) only for BUS_OFF. For warning/passive states it waits for natural improvement. The controller must qualify within 2 seconds; the host waits up to 5 seconds. Recovery is refused if SDO lock, RX loss, uncertain TX, failed ownership fence or pending TX is present. No counters are cleared, no driver disable/enable, no CAN command frames or automatic retries. RECOVERED means transport qualified, not motor detected or safe to move. Run DETECT separately. Protocol v2 is extended with CAN_RECOVER; update both desktop and firmware.
+
 ### Error codes
 
 | Reason | Meaning |
@@ -88,6 +101,8 @@ Host validates the response version, request ID, field count, ranges and node ma
 | CAN_TX_UNCERTAIN / CAN_TX_FENCE / CAN_RX_DROPS | Unsafe transport history; no new SDO request |
 | CAN_ERRORS_DURING_QUALIFICATION | Bus errors changed during qualification |
 | UNSOLICITED_SDO / LOCKED_<reason> | Unsolicited SDO or prior latched failure; original reason retained |
+| CAN_RECOVERY_REJECTED / CAN_RECOVERY_TIMEOUT | Driver refused recovery or bus-off persisted |
+| CAN_TX_FENCE_REQUIRED | Recovery requires the TX ownership fence |
 | NOT_INITIALIZED | Motor service unavailable |
 | INTERNAL | Invalid internal result destination |
 

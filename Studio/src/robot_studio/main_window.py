@@ -1,7 +1,7 @@
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-    QPushButton, QPlainTextEdit,
+    QPushButton, QPlainTextEdit, QMessageBox,
 )
 
 from .communication.serial_transport import available_ports
@@ -29,6 +29,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self.ports, 1)
         row.addWidget(self.refresh)
         row.addWidget(self.connect_button)
+        self.recover_button = QPushButton("Recover CAN")
+        row.addWidget(self.recover_button)
         layout.addLayout(row)
         self.status = QLabel("Disconnected")
         layout.addWidget(self.status)
@@ -55,6 +57,7 @@ class MainWindow(QMainWindow):
 
         self.refresh.clicked.connect(self._refresh_ports)
         self.connect_button.clicked.connect(self._toggle_connection)
+        self.recover_button.clicked.connect(self._recover_can)
         self.view.detect_requested.connect(lambda: self._start("detect"))
         self._refresh_ports()
 
@@ -77,9 +80,22 @@ class MainWindow(QMainWindow):
             self._connected or self.ports.count() > 0))
         self.connect_button.setText("Disconnect" if self._connected else "Connect")
         self.view.detect_button.setEnabled(self._connected and not self._busy)
+        self.recover_button.setEnabled(self._connected and not self._busy)
 
     def _toggle_connection(self):
         self._start("disconnect" if self._connected else "connect")
+
+    def _recover_can(self):
+        answer = QMessageBox.question(
+            self, "Recover CAN transport",
+            "Confirm that CAN wiring is restored, the actuator is secured "
+            "and independent physical torque isolation is maintained. "
+            "Recover the CAN controller only?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start("recover_can")
 
     def _start(self, action):
         if self._busy:
@@ -87,7 +103,7 @@ class MainWindow(QMainWindow):
         self._busy = True
         self.view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
-                             "detect": "Detecting motor..."}[action])
+                             "detect": "Detecting motor...", "recover_can": "Recovering CAN..."}[action])
         self._controls()
         self.request.emit(action, self.ports.currentText())
 
@@ -99,6 +115,8 @@ class MainWindow(QMainWindow):
         elif action == "disconnect":
             self._connected = False
             self.status.setText("Disconnected")
+        elif action == "recover_can":
+            self.status.setText("CAN transport qualified; detect motor separately")
         else:
             self.view.show_detection(result)
             self.status.setText("Detection complete")

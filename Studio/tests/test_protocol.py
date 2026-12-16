@@ -56,3 +56,15 @@ def test_invalid_stale_ready(line):
     from robot_studio.communication.protocol import ready_request_id
     with pytest.raises(ProtocolError):
         ready_request_id(line)
+
+
+def test_recovery_protocol():
+    from robot_studio.communication.protocol import recover_command, parse_recovery
+    assert recover_command(42) == "CAN_RECOVER,42"
+    parse_recovery("STUDIO,2,42,RECOVERED", 42)
+    with pytest.raises(DeviceError, match="CAN_RECOVERY_TIMEOUT"):
+        parse_recovery("STUDIO,2,42,ERR,CAN_RECOVERY_TIMEOUT", 42)
+    with pytest.raises(ProtocolError):
+        parse_recovery("STUDIO,2,43,RECOVERED", 42)
+    with pytest.raises(ProtocolError):
+        parse_recovery("STUDIO,2,42,READY", 42)

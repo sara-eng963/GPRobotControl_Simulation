@@ -10,6 +10,8 @@ typedef struct {
     /* Begin a read-only detection epoch; NULL on qualified transport. */
     const char *(*prepare_detection)(void);
     bool (*transport_clean)(void);
+    void (*report_transport)(void);
+    const char *(*recover_transport)(void);
     int64_t (*now_us)(void);
     void (*wait)(void);
 } MotorServicePlatform;
@@ -22,5 +24,8 @@ typedef struct {
 /* Copies dependencies once; no reinitialization or lock reset. */
 bool motor_service_init(const MotorServicePlatform *dependencies);
 void motor_service_idle(void);
+/* Report backend state; recovery is explicit and does not clear SDO locks. */
+void motor_service_report_transport(void);
+const char *motor_service_recover_transport(void);
 // Returns NULL on success, otherwise an error token. Never writes motor state.
 const char *motor_service_detect(MotorDetection *result);

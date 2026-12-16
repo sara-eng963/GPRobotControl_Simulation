@@ -3,7 +3,7 @@
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from .communication.connection import Connection
-from .communication.protocol import DeviceError
+from .communication.protocol import DeviceError, recover_command, parse_recovery
 from .modules.motor_testing.service import MotorService
 
 
@@ -50,6 +50,8 @@ class Worker(QObject):
             elif action == "disconnect":
                 self._connection.close()
                 result = None
+            elif action == "recover_can":
+                result = self._connection.request(recover_command, parse_recovery, 5)
             elif action == "detect":
                 result = self._motor.detect()
             else:

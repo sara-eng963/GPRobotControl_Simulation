@@ -4,6 +4,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
@@ -16,6 +17,7 @@
 #define CAN_BITRATE 1000000
 #define RX_QUEUE_LENGTH 32
 #define TX_TIMEOUT_MS 100
+#define TX_QUEUE_DEPTH 4
 
 /* Standalone D02 controlled transport comparison. Defaults preserve baseline. */
 #ifndef TWAI_DIAG_SAMPLE_PERMILL
@@ -244,7 +246,7 @@ void can_twai_init(CanBackend *backend)
 #endif
 #endif
         .fail_retry_cnt = 0,
-        .tx_queue_depth = 4
+        .tx_queue_depth = TX_QUEUE_DEPTH
     };
 
     ESP_ERROR_CHECK(
@@ -310,24 +312,39 @@ bool can_twai_diag_clean(void)
 static bool readonly_epoch_valid;
 static uint32_t readonly_bus_errors, readonly_error_events, readonly_trace_drops;
 
+/* No outstanding transmission is allowed across a controller recovery.
+ * In bus-off, wait_all_done returns INVALID_STATE, so require the historical
+ * successful descriptor fences and an empty driver/callback queue instead.
+ * The Studio build enables the fence; non-fenced builds refuse this operation. */
+static const char *readonly_tx_quiescent(const twai_node_status_t *status)
+{
+    if (tx_blocked || tx_attempts != tx_successes ||
+        strcmp(tx_failure, "NONE") || tx_callback_drops ||
+        uxQueueMessagesWaiting(tx_queue) != 0 ||
+        status->tx_queue_remaining != TX_QUEUE_DEPTH)
+        return "CAN_TX_UNCERTAIN";
+#if TWAI_DIAG_TX_FENCE
+    if (fence_fail || fence_before != tx_attempts ||
+        fence_after != tx_successes) return "CAN_TX_FENCE";
+#else
+    return "CAN_TX_FENCE_REQUIRED";
+#endif
+    if (status->state != TWAI_ERROR_BUS_OFF &&
+        twai_node_transmit_wait_all_done(node, 0) != ESP_OK)
+        return "CAN_TX_UNCERTAIN";
+    return NULL;
+}
+
 static const char *readonly_transport_status(twai_node_status_t *status,
                                               twai_node_record_t *record)
 {
     if (!node || twai_node_get_info(node, status, record) != ESP_OK)
         return "CAN_INFO";
-    if (tx_blocked || tx_attempts != tx_successes ||
-        strcmp(tx_failure, "NONE") || tx_callback_drops ||
-        uxQueueMessagesWaiting(tx_queue) != 0 ||
-        twai_node_transmit_wait_all_done(node, 0) != ESP_OK)
-        return "CAN_TX_UNCERTAIN";
-#if TWAI_DIAG_TX_FENCE
-    if (fence_fail) return "CAN_TX_FENCE";
-#endif
-    if (rx_drops) return "CAN_RX_DROPS";
-    if ((int)status->state != 0) return "CAN_STATE";
+    if (status->state != TWAI_ERROR_ACTIVE) return "CAN_STATE";
     if (status->tx_error_count || status->rx_error_count)
         return "CAN_ERROR_COUNTERS";
-    return NULL;
+    if (rx_drops) return "CAN_RX_DROPS";
+    return readonly_tx_quiescent(status);
 }
 
 const char *can_twai_readonly_epoch_begin(void)
@@ -357,6 +374,71 @@ bool can_twai_readonly_epoch_clean(void)
            record.bus_err_num == readonly_bus_errors &&
            error_events == readonly_error_events &&
            error_trace_drops == readonly_trace_drops;
+}
+
+/* Compact observation only: counters and diagnostic history are not cleared. */
+void can_twai_readonly_report(void)
+{
+    twai_node_status_t status = {0};
+    twai_node_record_t record = {0};
+    if (!node || twai_node_get_info(node, &status, &record) != ESP_OK) {
+        puts("CAN_STATUS,UNAVAILABLE");
+        return;
+    }
+    const char *state = "UNKNOWN";
+    switch (status.state) {
+        case TWAI_ERROR_ACTIVE: state = "ERROR_ACTIVE"; break;
+        case TWAI_ERROR_WARNING: state = "ERROR_WARNING"; break;
+        case TWAI_ERROR_PASSIVE: state = "ERROR_PASSIVE"; break;
+        case TWAI_ERROR_BUS_OFF: state = "BUS_OFF"; break;
+        default: break;
+    }
+    printf("CAN_STATUS,state=%s,tec=%u,rec=%u,bus_errors=%lu,"
+           "rx_drops=%lu,tx_attempts=%u,tx_successes=%u,tx_failure=%s,"
+           "tx_queue_free=%lu,error_events=%lu,error_trace_drops=%lu\n",
+           state, (unsigned)status.tx_error_count, (unsigned)status.rx_error_count,
+           (unsigned long)record.bus_err_num, (unsigned long)rx_drops,
+           tx_attempts, tx_successes, tx_failure,
+           (unsigned long)status.tx_queue_remaining, (unsigned long)error_events,
+           (unsigned long)error_trace_drops);
+}
+
+/* Explicit operator request, never from the idle loop or DETECT.
+ * No motor command, no new CAN frame, no clearing of software fault history. */
+const char *can_twai_readonly_recover(void)
+{
+    readonly_epoch_valid = false;
+    twai_node_status_t status = {0};
+    if (!node || twai_node_get_info(node, &status, NULL) != ESP_OK)
+        return "CAN_INFO";
+    if (rx_drops) return "CAN_RX_DROPS";
+    const char *reason = readonly_tx_quiescent(&status);
+    if (reason) return reason;
+
+    if (status.state == TWAI_ERROR_BUS_OFF) {
+        if (twai_node_recover(node) != ESP_OK) return "CAN_RECOVERY_REJECTED";
+    } else if (status.state != TWAI_ERROR_ACTIVE &&
+               status.state != TWAI_ERROR_WARNING &&
+               status.state != TWAI_ERROR_PASSIVE) {
+        return "CAN_STATE";
+    }
+
+    // Only bus-off invokes the driver recovery API. Other states may
+    // improve with normal bus traffic; no disable/enable or synthetic TX.
+    const int64_t deadline = esp_timer_get_time() + 2000000;
+    do {
+        if (twai_node_get_info(node, &status, NULL) != ESP_OK)
+            return "CAN_INFO";
+        if (rx_drops) return "CAN_RX_DROPS";
+        reason = readonly_tx_quiescent(&status);
+        if (reason) return reason;
+        if (status.state == TWAI_ERROR_ACTIVE &&
+            !status.tx_error_count && !status.rx_error_count)
+            return can_twai_readonly_epoch_begin();
+        vTaskDelay(1);
+    } while (esp_timer_get_time() < deadline);
+    return status.state == TWAI_ERROR_BUS_OFF ? "CAN_RECOVERY_TIMEOUT" :
+        status.state != TWAI_ERROR_ACTIVE ? "CAN_STATE" : "CAN_ERROR_COUNTERS";
 }
 
 void can_twai_print_status(void)

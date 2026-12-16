@@ -58,7 +58,8 @@ bool motor_service_init(const MotorServicePlatform *dependencies)
     // One initialization per boot; reinitialization cannot clear a fault lock.
     if (initialized || !dependencies ||
         !can_backend_valid(&dependencies->can) ||
-        !dependencies->prepare_detection || !dependencies->transport_clean || !dependencies->now_us ||
+        !dependencies->prepare_detection || !dependencies->transport_clean ||
+        !dependencies->report_transport || !dependencies->recover_transport || !dependencies->now_us ||
         !dependencies->wait) return false;
     platform = *dependencies;
     initialized = true;
@@ -76,6 +77,26 @@ void motor_service_idle(void)
         if (rc != CAN_BACKEND_OK) { lock("RX_BACKEND"); break; }
         if (f.id >= 0x580U && f.id <= 0x67FU) lock("UNSOLICITED_SDO");
     }
+}
+
+void motor_service_report_transport(void)
+{
+    if (initialized) platform.report_transport();
+}
+
+const char *motor_service_recover_transport(void)
+{
+    if (!initialized) return "NOT_INITIALIZED";
+    motor_service_idle();
+    platform.report_transport();
+    if (lock_reason) return locked_response;
+    const char *reason = platform.recover_transport();
+    // Preserve unsolicited SDO detection even across controller recovery.
+    motor_service_idle();
+    platform.report_transport();
+    if (lock_reason) return locked_response;
+    if (reason) return reason;
+    return platform.transport_clean() ? NULL : "TRANSPORT";
 }
 
 static const char *drain(Observation *o, bool exchange_started)

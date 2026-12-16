@@ -11,5 +11,8 @@ bool can_twai_diag_clean(void);
  * Caller must independently exclude outstanding/uncertain SDO exchanges. */
 const char *can_twai_readonly_epoch_begin(void);
 bool can_twai_readonly_epoch_clean(void);
+/* Task context, single owner, no uncertain SDO exchange. */
+void can_twai_readonly_report(void);
+const char *can_twai_readonly_recover(void);
 
 #endif

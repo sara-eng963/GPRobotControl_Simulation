@@ -47,6 +47,10 @@ def detect_command(request_id):
     return _command("DETECT", request_id)
 
 
+def recover_command(request_id):
+    return _command("CAN_RECOVER", request_id)
+
+
 def ready_request_id(line):
     parts = line.split(",")
     if len(parts) != 4 or parts[:2] != ["STUDIO", VERSION] or parts[3] != "READY":
@@ -62,7 +66,7 @@ def parse_ready(line, request_id):
         raise ProtocolError("Handshake response mismatch")
 
 
-def parse_detection(line, request_id):
+def _response_parts(line, request_id):
     parts = line.split(",")
     if len(parts) < 4 or parts[:2] != ["STUDIO", VERSION]:
         raise ProtocolError("Invalid response header")
@@ -72,6 +76,16 @@ def parse_detection(line, request_id):
         if len(parts) != 5 or not re.fullmatch(r"[A-Z0-9_]{1,64}", parts[4]):
             raise ProtocolError("Invalid error response")
         raise DeviceError(parts[4])
+    return parts
+
+
+def parse_recovery(line, request_id):
+    if _response_parts(line, request_id)[3:] != ["RECOVERED"]:
+        raise ProtocolError("Invalid CAN recovery response")
+
+
+def parse_detection(line, request_id):
+    parts = _response_parts(line, request_id)
     if parts[3] != "OK" or len(parts) != 10:
         raise ProtocolError("Invalid detection response")
     node, nmt, configured, cw, sw, mode = (
