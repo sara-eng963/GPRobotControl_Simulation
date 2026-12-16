@@ -17,7 +17,7 @@ static char locked_response[64];
 typedef struct {
     uint8_t node, nmt, request_node, response_node, alternate_response;
     unsigned heartbeats;
-    bool preop_pending;
+    bool preop_pending, initialization_changed;
     int64_t last_heartbeat;
 } Observation;
 
@@ -453,6 +453,7 @@ static const char *init_read(void *context, uint16_t index, uint8_t sub,
 
 static const char *init_disable(void *context)
 {
+    ((Observation *)context)->initialization_changed = true;
     uint32_t zero = 0;
     return exchange_sub(context, 0x6040, 0, 2, true, &zero, false, true);
 }
@@ -460,6 +461,7 @@ static const char *init_disable(void *context)
 static const char *init_configure(void *context, uint16_t index, uint8_t sub,
                                   uint8_t width, uint32_t value)
 {
+    ((Observation *)context)->initialization_changed = true;
     const char *e = exchange_sub(context, index, sub, width, true, &value, false, true);
     return e;
 }
@@ -475,6 +477,7 @@ static const char *init_preoperational(void *context)
     CanFrame frame = {0};
     if (!canopen_nmt_build(CANOPEN_NMT_PRE_OPERATIONAL, o->node, &frame))
         return "INIT_PREOP_BUILD";
+    o->initialization_changed = true;
     o->preop_pending = true;
     if (can_backend_send(&platform.can, &frame) != CAN_BACKEND_OK)
         return lock("INIT_PREOP_TX");
@@ -519,6 +522,6 @@ const char *motor_service_initialize(uint8_t expected, const MotorInitSettings *
                       .configure=init_configure, .preoperational=init_preoperational,
                       .pause=init_pause, .nmt=init_nmt};
     e = motor_initialization_run(&io, expected, settings, result);
-    if (e && result->disable_writes) return lock(e);
+    if (e && o.initialization_changed) return lock(e);
     return e;
 }

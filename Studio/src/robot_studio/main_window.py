@@ -20,6 +20,7 @@ class MainWindow(QMainWindow):
         self._connected = False
         self._busy = False
         self._result = None
+        self._mode_node = None
         central = QWidget()
         layout = QVBoxLayout(central)
         row = QHBoxLayout()
@@ -95,7 +96,7 @@ class MainWindow(QMainWindow):
         self.view.new_node.setEnabled(bool(edit))
         self.view.apply_button.setEnabled(bool(edit and self.view.new_node.value() != self._result.configured_node))
         self.view.save_button.setEnabled(bool(ready and self._result.phase == 1))
-        self.mode_view.set_context(self._result.node if edit else None,
+        self.mode_view.set_context(self._mode_node,
                                    self._connected and not self._busy)
 
     def _toggle_connection(self):
@@ -139,20 +140,21 @@ class MainWindow(QMainWindow):
             self._start("save_node", (self._result.configured_node,))
 
     def _initialize_motor(self):
-        if self._result is None or self._result.phase not in (0, 3):
+        if self._mode_node is None:
             return
         if self._confirm("Initialize motor",
             "Confirm a single secured, unloaded motor with known cold or healthy disabled "
             "entry, independently qualified pending-demand clearance, rated supply, sole "
             "controller and continuous independent physical torque isolation. "
             "Apply the selected temporary common configuration and verify disable?"):
-            self._start("initialize_motor", (self._result.node, self.mode_view.settings()))
+            self._start("initialize_motor", (self._mode_node, self.mode_view.settings()))
 
     def _start(self, action, args=()):
         if self._busy:
             return
         self._busy = True
         self._result = None
+        self._mode_node = None
         self.view.clear()
         self.mode_view.clear()
         self.status.setText({"connect": "Connecting...", "disconnect": "Disconnecting...",
@@ -173,9 +175,11 @@ class MainWindow(QMainWindow):
         elif action == "recover_can":
             self.status.setText("CAN transport qualified; detect motor separately")
         elif action == "initialize_motor":
+            self._mode_node = result.node
             self.status.setText("Common configuration verified; drive not enabled")
         else:
             self._result = result
+            self._mode_node = result.node if result.phase in (0, 3) else None
             self.view.show_detection(result)
             self.status.setText({1: "Address applied; Save separately",
                                  2: "Saved; repower required",
@@ -193,6 +197,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._connected = connected
         self._result = None
+        self._mode_node = None
         self.view.clear()
         self.mode_view.clear()
         self.status.setText("Error: " + message)
