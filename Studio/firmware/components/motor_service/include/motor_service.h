@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "can_backend.h"
 #include "motor_initialization.h"
+#include "motor_settling.h"
 #include "motion_profile.h"
 
 /* Single-owner diagnostic platform. CAN operations must be bounded,
@@ -50,9 +51,6 @@ typedef struct {
     uint32_t position, velocity, statusword;
     const char *reason;
 } MotorModeStatus;
-typedef struct {
-    uint32_t timeout_ms, samples, interval_ms;
-} MotorSettling;
 const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settling);
 const char *motor_service_mode_start(void);
 const char *motor_service_mode_stop(void);

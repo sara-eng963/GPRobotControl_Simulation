@@ -237,9 +237,9 @@ def mode_command(request_id, operation, mode=None, settling=None):
     if operation == "PREPARE":
         if mode not in (1, 3, 7):
             raise ProtocolError("Mode executor unavailable")
-        if mode == 3:
+        if mode in (1, 3):
             if settling is None:
-                raise ProtocolError("Mode 3 settling settings required")
+                raise ProtocolError("Settling settings required")
             return ",".join((f"{command},{mode}", *(str(v) for v in settling.values())))
         return f"{command},{mode}"
     return command

@@ -36,6 +36,7 @@ static struct {
     Observation obs;
     MotorInitSettings settings;
     MotorSettling settling;
+    MotorSettleWindow settle_window;
     int64_t heartbeat_due, lease, deadline, steady;
     int32_t reference, target;
     unsigned stage, samples;
@@ -811,10 +812,8 @@ const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settli
 {
     if(test.status.state==MODE_FAULT) return "INITIALIZE_FIRST";
     if (mode==7) return mode7_prepare();
-    // Mode 3 settings are supplied at Prepare and immutable during the test.
-    if (mode==3 && (!settling || settling->timeout_ms<1200 || settling->timeout_ms>2400 ||
-        settling->samples<3 || settling->samples>8 ||
-        settling->interval_ms<20 || settling->interval_ms>100))
+    // Capture common settling settings once at Prepare.
+    if ((mode==1 || mode==3) && !motor_settling_valid(settling))
         return "SETTLING_SETTINGS_RANGE";
     if (!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
     if (mode!=1 && mode!=3) return "MODE_UNSUPPORTED";
@@ -838,7 +837,7 @@ const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settli
     if (distance(signed32(test.status.position),test.reference)>32) {
         mode_fault("PREPARE_POSITION"); return "PREPARE_POSITION";
     }
-    if (mode==3) test.settling=*settling;
+    test.settling=*settling;
     test.status.mode=mode;
     test.status.step=0;
     test.status.total=mode==1 ? 10 : 16;
@@ -859,6 +858,8 @@ const char *motor_service_mode_start(void)
     test.stage=0;
     test.samples=0;
     test.steady=0;
+    test.settle_window=(MotorSettleWindow){0};
+    test.target=test.reference;
     test.status.step=0;
     test.lease=now()+3000000;
     test.end_after_stop=false;
@@ -883,6 +884,7 @@ const char *motor_service_mode_stop(void)
         test.stage=0;
         test.steady=0;
         test.samples=0;
+        test.settle_window=(MotorSettleWindow){0};
     } else if (test.status.state==MODE_PREPARED) {
         test.status.state=MODE_STOPPED;
         if(test.status.mode==7 && test.m7_configured) {
@@ -962,6 +964,7 @@ static const char *mode_issue(void)
         test.deadline=now()+(test.target?2000000:4000000);
     }
     test.samples=0; test.steady=0;
+    test.settle_window=(MotorSettleWindow){0};
     test.stage=3;
     return NULL;
 }
@@ -977,45 +980,37 @@ static const char *mode_finish(bool stopped)
 {
     const char *e=mode_wr(0x6040,2,0);
     if (e) return e;
-    // Keep the successful Mode 1 completion path unchanged.
-    if (test.status.mode!=3) {
-        if ((e=mode_disabled())) return e;
-        mode_finish_verified(stopped);
-        return NULL;
-    }
-    // Mode 3: verify the disable before starting a bounded settling window.
+    // Both SDO regression modes verify disable and then settle.
     if ((e=mode_eq(0x2613,0,2,0))) return e;
     test.finalizing=true;
     test.final_stopped=stopped;
-    test.samples=0;
-    test.deadline=now()+(int64_t)test.settling.timeout_ms*1000;
-    test.steady=now();
+    motor_settling_begin(&test.settle_window,&test.settling,now());
     return NULL;
 }
 
 /* Each settling sample retains CAN ownership, heartbeat and normal dispatch.
  * A transient velocity is not a stationary sample. No target is sent here. */
-static const char *mode3_finish_tick(void)
+static const char *mode_finish_tick(void)
 {
-    if (now()>=test.deadline) return "FINAL_SETTLE_TIMEOUT";
-    if (now()<test.steady) return NULL;
+    if(now()>=test.settle_window.deadline) return "FINAL_SETTLE_TIMEOUT";
+    if(now()<test.settle_window.next_sample) return NULL;
     const char *e;
     if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
         (e=mode_sample())) return e;
     if (!motor_lifecycle_disabled_status(test.status.statusword))
         return "MODE_NOT_DISABLED";
-    // Retain the existing Mode 3 zero-demand travel and speed bounds.
-    if (distance(signed32(test.status.position),test.reference)>131072 ||
-        distance(signed16(test.status.velocity),0)>600)
+    int32_t actual=signed32(test.status.position);
+    if(test.status.mode==1) {
+        if(distance(actual,test.reference)>135168) return "POSITION_TRAVEL";
+        if(!test.final_stopped && distance(actual,test.reference)>64)
+            return "FINAL_POSITION";
+    } else if(distance(actual,test.reference)>131072 ||
+              distance(signed16(test.status.velocity),0)>600)
         return "VELOCITY_TRAVEL_OR_DIRECTION";
-    if (speed_idle()) ++test.samples;
-    else test.samples=0;
-    if (now()>=test.deadline) return "FINAL_SETTLE_TIMEOUT";
-    if (test.samples>=test.settling.samples) {
-        mode_finish_verified(test.final_stopped);
-    } else {
-        test.steady=now()+(int64_t)test.settling.interval_ms*1000;
-    }
+    MotorSettleResult r=motor_settling_observe(&test.settle_window,&test.settling,now(),speed_idle());
+    if(r==SETTLE_TIMEOUT) return "FINAL_SETTLE_TIMEOUT";
+    if(r==SETTLE_PASS) mode_finish_verified(test.final_stopped);
+    else test.settle_window.next_sample=now()+(int64_t)test.settling.interval_ms*1000;
     return NULL;
 }
 
@@ -1038,7 +1033,7 @@ static void mode_tick(void)
         } else { (void)motor_service_mode_end(); return; }
     }
     if (test.finalizing) {
-        if ((e=mode3_finish_tick())) mode_fault(e);
+        if ((e=mode_finish_tick())) mode_fault(e);
         return;
     }
     if (test.status.state==MODE_STOPPING) {
@@ -1050,12 +1045,27 @@ static void mode_tick(void)
             e=test.status.mode==3 ? mode_wr(0x60ff,4,0) : mode_wr(0x6040,2,0x10f);
             if (e) { mode_fault(e); return; }
             test.stage=1; test.deadline=now()+4000000; test.samples=0;
+            test.settle_window=(MotorSettleWindow){0};
             return;
         }
         if ((e=mode_sample())) { mode_fault(e); return; }
-        if (speed_idle()) ++test.samples; else test.samples=0;
-        if (test.samples>=3) { if ((e=mode_finish(true))) mode_fault(e); }
-        else if (now()>test.deadline) mode_fault("STOP_TIMEOUT");
+        if(test.status.mode==1) {
+            if(distance(signed32(test.status.position),test.reference)>135168) {
+                mode_fault("POSITION_TRAVEL"); return;
+            }
+            if(now()>=test.deadline) { mode_fault("STOP_TIMEOUT"); return; }
+            if(!test.settle_window.active && speed_idle())
+                motor_settling_begin(&test.settle_window,&test.settling,now());
+            if(test.settle_window.active) {
+                MotorSettleResult r=motor_settling_observe(&test.settle_window,&test.settling,now(),speed_idle());
+                if(r==SETTLE_TIMEOUT) mode_fault("STOP_SETTLE_TIMEOUT");
+                else if(r==SETTLE_PASS && (e=mode_finish(true))) mode_fault(e);
+            }
+        } else {
+            if (speed_idle()) ++test.samples; else test.samples=0;
+            if (test.samples>=3) { if ((e=mode_finish(true))) mode_fault(e); }
+            else if (now()>test.deadline) mode_fault("STOP_TIMEOUT");
+        }
         return;
     }
     if (test.status.state!=MODE_RUNNING) return;
@@ -1086,10 +1096,23 @@ static void mode_tick(void)
         if (test.samples>=3) {
             if (test.status.mode==1 && (e=mode_wr(0x6040,2,47))) { mode_fault(e); return; }
             test.stage=2;
+            if(test.status.mode==1)
+                motor_settling_begin(&test.settle_window,&test.settling,now());
         } else if (now()>test.deadline) mode_fault("ENABLE_TIMEOUT");
         return;
     }
     if (test.stage==2) {
+        if(test.status.mode==1) {
+            if(!enabled()) { mode_fault("DRIVE_NOT_ENABLED"); return; }
+            if(distance(actual,test.reference)>135168) { mode_fault("POSITION_TRAVEL"); return; }
+            bool qualified=speed_idle() && distance(actual,test.target)<=32 &&
+                (test.status.step==0 || (test.status.statusword&0x400U));
+            MotorSettleResult r=motor_settling_observe(&test.settle_window,&test.settling,now(),qualified);
+            if(r==SETTLE_TIMEOUT) { mode_fault("POSITION_SETTLE_TIMEOUT"); return; }
+            if(r!=SETTLE_PASS) return;
+            // Issue only from the same newly qualified sample, not a stale
+            // completion flag. A transient -3 is never accepted as idle.
+        }
         if ((e=mode_issue())) mode_fault(e);
         return;
     }
@@ -1097,8 +1120,25 @@ static void mode_tick(void)
     bool reached=false;
     if (test.status.mode==1) {
         if (distance(actual,test.reference)>135168) { mode_fault("POSITION_TRAVEL"); return; }
-        reached=speed_idle() && (test.status.statusword&0x400U) &&
+        bool position_ok=(test.status.statusword&0x400U) &&
             distance(actual,test.target)<=32;
+        if(now()>=test.deadline) { mode_fault("TARGET_TIMEOUT"); return; }
+        if(!test.settle_window.active && position_ok)
+            motor_settling_begin(&test.settle_window,&test.settling,now());
+        if(!test.settle_window.active) return;
+        MotorSettleResult r=motor_settling_observe(&test.settle_window,&test.settling,now(),position_ok && speed_idle());
+        if(r==SETTLE_TIMEOUT) { mode_fault("POSITION_SETTLE_TIMEOUT"); return; }
+        if(r!=SETTLE_PASS) return;
+        if(test.status.step>=8 && (e=mode_eq(0x6040,0,2,79))) { mode_fault(e); return; }
+        ++test.status.step;
+        if(test.status.step==test.status.total) {
+            if(distance(actual,test.reference)>64) { mode_fault("FINAL_POSITION"); return; }
+            if((e=mode_finish(false))) mode_fault(e);
+        } else {
+            test.stage=2;
+            motor_settling_begin(&test.settle_window,&test.settling,now());
+        }
+        return;
     } else {
         int32_t velocity=signed16(test.status.velocity);
         if (distance(velocity,0)>600 || distance(actual,test.reference)>(test.target?98304:131072) ||
@@ -1113,14 +1153,9 @@ static void mode_tick(void)
         if (!test.samples) test.steady=now();
         ++test.samples;
     } else test.samples=0;
-    if (test.samples>=3 && (test.status.mode==1 || now()-test.steady>=400000)) {
-        if (test.status.mode==1 && test.status.step>=8 &&
-            (e=mode_eq(0x6040,0,2,79))) { mode_fault(e); return; }
+    if (test.samples>=3 && now()-test.steady>=400000) {
         ++test.status.step;
         if (test.status.step==test.status.total) {
-            if (test.status.mode==1 && distance(actual,test.reference)>64) {
-                mode_fault("FINAL_POSITION"); return;
-            }
             if ((e=mode_finish(false))) mode_fault(e);
         } else test.stage=2;
     } else if (now()>test.deadline) mode_fault("TARGET_TIMEOUT");

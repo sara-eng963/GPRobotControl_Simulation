@@ -112,8 +112,11 @@ def test_initialization_response():
 
 
 def test_mode_protocol():
-    from robot_studio.communication.protocol import mode_command, parse_mode_state
-    assert mode_command(42, "PREPARE", 1) == "MODE_PREPARE,42,1"
+    from robot_studio.communication.protocol import mode_command, parse_mode_state, SettlingSettings
+    assert mode_command(42, "PREPARE", 1, SettlingSettings()) == "MODE_PREPARE,42,1,1200,3,20"
+    assert mode_command(42, "PREPARE", 1, SettlingSettings(2400,7,20)) == "MODE_PREPARE,42,1,2400,7,20"
+    with pytest.raises(ProtocolError):
+        mode_command(42, "PREPARE", 1)
     assert mode_command(42, "STOP") == "MODE_STOP,42"
     r = parse_mode_state("STUDIO,3,42,MODE_STATE,3,1,2,10,1975275,0,55,NONE", 42)
     assert (r.state, r.step, r.total) == (3,2,10)

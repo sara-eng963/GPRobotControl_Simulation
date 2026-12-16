@@ -238,3 +238,7 @@ MOTOR_INIT accepts an optional trailing 1 only for an explicit operator attestat
 ### Node-independent initialization qualification
 
 MOTOR_INIT wire format and requested settings remain unchanged. The existing producer, consumer and current-limit values need not match the requested values. The entry classifier checks observed register ranges separately from supported configuration writes. INIT_ENTRY now reports node, complete observed motion state, producer/consumer, current limit, current, voltage, cache and profile settings. Specific errors include INIT_NODE_MISMATCH, INIT_ENTRY_MOVING, INIT_NONZERO_VELOCITY_DEMAND, INIT_ELECTRICAL_GUARD, INIT_OBSERVED_CONFIG_RANGE, INIT_UNSUPPORTED_MODE, INIT_SYNC_STATE, INIT_MOTOR_ALARM, INIT_WATCHDOG_STATE and INIT_CURRENT_DURATION_INCREASE. A heartbeat-disabled producer is still outside the passive discovery contract. No automatic motion or arbitrary register writes.
+
+### Shared Mode 1/3 settling settings
+
+MODE_PREPARE,id,1,timeout_ms,samples,interval_ms now requires the same fields as Mode 3. Timeout 1200–2400 ms, samples 3–8, interval 20–100 ms; settings are captured per Prepare. Mode 1 uses these settings for position target settling, fresh inter-move qualification and final disabled-state settling; Mode 3 keeps its existing final-settling semantics. Stationary velocity remains ±1 raw; position, statusword and travel criteria unchanged. A legacy Mode 1 Prepare without fields returns SETTLING_SETTINGS_REQUIRED. Mode 7 request unchanged.

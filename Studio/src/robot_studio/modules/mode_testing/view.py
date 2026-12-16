@@ -111,7 +111,7 @@ class ModeTestingView(QWidget):
         self.profile = QLabel()
         self.profile.setWordWrap(True)
         modes.addRow("Regression profile", self.profile)
-        self.settling_group = QGroupBox("Mode 3 final settling")
+        self.settling_group = QGroupBox("Settling settings")
         settling_form = QFormLayout(self.settling_group)
         self.settling_inputs = {}
         for key, label, low, high, initial, step in (
@@ -162,13 +162,13 @@ class ModeTestingView(QWidget):
 
     def prepare_args(self):
         mode = self.mode.currentData()
-        if mode == 3:
+        if mode in (1, 3):
             return (mode, self.settling_settings())
         return (mode,)
 
     def mark_prepared(self, result):
         if result.state == 2:
-            self._prepared_settling = self.settling_settings() if result.mode == 3 else None
+            self._prepared_settling = self.settling_settings() if result.mode in (1, 3) else None
         self._buttons()
 
     def _settling_changed(self, *_):
@@ -177,7 +177,8 @@ class ModeTestingView(QWidget):
 
     def _profile_changed(self, *_):
         self.profile.setText(PROFILES[self.mode.currentData()])
-        self.settling_group.setVisible(self.mode.currentData()==3)
+        self.settling_group.setVisible(self.mode.currentData() in (1,3))
+        self.settling_group.setTitle("Mode 1 settling (moves and final disable)" if self.mode.currentData()==1 else "Mode 3 final settling")
         m7=self.mode.currentData()==7
         self.profile_note.setText("Prepare includes timing and PDO configuration; Start runs the regression." if m7 else "Prepare, then start the regression profile.")
         self._buttons()
@@ -198,7 +199,7 @@ class ModeTestingView(QWidget):
         self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
                                        and self.mode.currentData() in (1,3,7))
         self.settling_group.setEnabled(ready)
-        settling_matches = (self.mode.currentData()!=3 or
+        settling_matches = (self.mode.currentData() not in (1,3) or
                             self._prepared_settling==self.settling_settings())
         self.start_button.setEnabled(ready and not self._dirty and self._state==2
                                      and self._prepared_mode==self.mode.currentData()

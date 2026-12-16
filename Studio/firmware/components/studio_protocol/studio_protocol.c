@@ -67,7 +67,7 @@ void studio_dispatch(const char *line)
         if (apply && (*p++ != ',' || !decimal(&p, &b) || b < 1 || b > 126)) return;
     }
     MotorSettling settling = {0};
-    if (prepare && a==3) {
+    if (prepare && (a==1 || a==3)) {
         if (*p++ != ',' || !decimal(&p,&settling.timeout_ms) ||
             *p++ != ',' || !decimal(&p,&settling.samples) ||
             *p++ != ',' || !decimal(&p,&settling.interval_ms)) {
@@ -90,7 +90,7 @@ void studio_dispatch(const char *line)
     }
     if (*p || !(hello || detect || recover || apply || save || init || prepare || start || stop || status || end)) return;
     if (prepare || start || stop || status || end) {
-        const char *e=prepare?motor_service_mode_prepare((uint8_t)a,a==3?&settling:NULL):
+        const char *e=prepare?motor_service_mode_prepare((uint8_t)a,(a==1 || a==3)?&settling:NULL):
             start?motor_service_mode_start():stop?motor_service_mode_stop():
             end?motor_service_mode_end():NULL;
         if (e) printf("STUDIO,3,%" PRIu32 ",ERR,%s\n",id,e);
