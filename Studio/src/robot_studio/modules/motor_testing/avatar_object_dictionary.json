@@ -1,0 +1,135 @@
+{
+  "manual": "AVATAR M series Robot Joint Module_CANOPEN Mannual_v1_6(20261211-191643).pdf",
+  "node_id": {
+    "min": 1,
+    "max": 127,
+    "source": {
+      "section": "VIII.8.1",
+      "page": 19
+    }
+  },
+  "heartbeat": {
+    "values": {
+      "4": {
+        "label": "Alarm",
+        "source": {
+          "section": "VIII.11.1",
+          "page": 29
+        }
+      },
+      "5": {
+        "label": "Normal operation",
+        "source": {
+          "section": "VIII.11.1",
+          "page": 29
+        }
+      },
+      "127": {
+        "label": "Preoperation",
+        "source": {
+          "section": "VIII.12",
+          "page": 31
+        }
+      }
+    }
+  },
+  "objects": {
+    "0x2615": {
+      "name": "Device location",
+      "subindex": 0,
+      "size_bytes": 2,
+      "access": "Read&write",
+      "range": [
+        0,
+        255
+      ],
+      "description": "Device address",
+      "source": {
+        "section": "VIII.4",
+        "page": 14
+      }
+    },
+    "0x6040": {
+      "name": "Control word",
+      "subindex": 0,
+      "size_bytes": 2,
+      "access": "RWM",
+      "source": {
+        "section": "VIII.4",
+        "page": 15
+      },
+      "bits": {
+        "0": "Start",
+        "1": "Voltage output",
+        "2": "Allows scram",
+        "3": "Allows operation",
+        "4": "Execute the new setpoint",
+        "5": "Location effective immediately",
+        "7": "Fault reset",
+        "8": "Stop"
+      },
+      "bit_fields": {
+        "6": {
+          "0": "Absolute position",
+          "1": "Phase position"
+        }
+      },
+      "undefined_bits": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    "0x6041": {
+      "name": "Status word",
+      "subindex": 0,
+      "size_bytes": 2,
+      "access": "RM",
+      "source": {
+        "section": "VIII.4",
+        "page": 15
+      },
+      "bits": {
+        "0": "Ready to start",
+        "1": "Start",
+        "2": "Allows operate",
+        "3": "Servo alarm",
+        "4": "Voltage output",
+        "5": "Allows scram",
+        "10": "Goal to achieve",
+        "12": "Finding the origin is done",
+        "13": "Origin error finding"
+      },
+      "undefined_bits": [
+        6,
+        7,
+        8,
+        9,
+        11,
+        14,
+        15
+      ],
+      "bit10_description": "In position mode, set when the target position arrives; in speed mode, set when the given speed is reached."
+    },
+    "0x6060": {
+      "name": "Work mode",
+      "subindex": 0,
+      "size_bytes": 1,
+      "access": "RWM",
+      "source": {
+        "section": "VIII.4",
+        "page": 15
+      },
+      "values": {
+        "1": "Position mode",
+        "3": "Speed mode",
+        "6": "Origin finding model",
+        "7": "Motion interpolation based on CANopen"
+      }
+    }
+  }
+}

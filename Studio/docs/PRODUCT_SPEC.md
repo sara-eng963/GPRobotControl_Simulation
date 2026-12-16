@@ -34,6 +34,7 @@ One simple Motor Testing page with Motor Detection and Node Configuration sectio
 | Select COM port and connect | Implemented in source |
 | Detect CAN node and display NMT state | Implemented in source |
 | Read configured node ID, controlword, statusword and requested operating mode | Implemented in source |
+| Display manual-backed meaning beside raw detection values | Implemented in source; retest pending |
 | Change and save node ID | Planned; disabled in current UI |
 
-The initial milestone is read-only. Hardware verification is pending. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).
+The initial milestone is read-only. Initial v1 physical detection succeeded on node 1; v2 handshake and display changes require retesting. See [Architecture](ARCHITECTURE.md) and [Communication Protocol](COMMUNICATION_PROTOCOL.md).

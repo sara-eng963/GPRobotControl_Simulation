@@ -23,7 +23,9 @@ Studio/
 │   │   └── worker.py
 │   └── modules/motor_testing/
 │       ├── view.py
-│       └── service.py
+│       ├── service.py
+│       ├── decoder.py
+│       └── avatar_object_dictionary.json
 ├── firmware/
 │   ├── CMakeLists.txt
 │   ├── sdkconfig.defaults
@@ -43,7 +45,9 @@ uv generates the dependency lockfile and virtual environment.
 | __main__.py | Start Qt application |
 | main_window.py | Window, connection controls and operation state |
 | motor_testing/view.py | Motor Testing page |
-| motor_testing/service.py | Handshake and motor detection workflow |
+| motor_testing/service.py | Explicit request-response handshake and motor detection workflow |
+| motor_testing/decoder.py | Presentation-only interpretation of raw values |
+| motor_testing/avatar_object_dictionary.json | Current AVATAR register definitions and manual references |
 | communication/protocol.py | Encode commands and validate responses |
 | communication/serial_transport.py | Open serial port, send and receive lines |
 | communication/worker.py | Run serial operations on a background Qt thread |
@@ -54,7 +58,7 @@ GUI actions delegate to the worker, which invokes the motor service. The service
 
 | Component | Responsibility |
 | --- | --- |
-| main/main.c | Composition root, serial reception and readiness announcement |
+| main/main.c | Composition root, serial reception and one-time boot marker |
 | main/esp32_platform.c | TWAI initialization, transport health, ESP timer and FreeRTOS wait |
 | studio_protocol | Command parsing, dispatch and response formatting |
 | motor_service | Node detection and validated AVATAR SDO reads |
@@ -73,7 +77,7 @@ MCU: Entry point -> Studio protocol -> Motor service -> CAN interface
                                                         AVATAR motor
 ```
 
-Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, announces READY and dispatches line-delimited commands. DETECT runs synchronously. No configuration writes, enable, motion or automatic motor recovery are implemented.
+Current firmware initializes TWAI once per boot. The main loop drains CAN traffic while idle, dispatches line-delimited HELLO and DETECT commands; no periodic READY announcements. DETECT runs synchronously. No configuration writes, enable, motion or automatic motor recovery are implemented.
 
 ## 5. Current platform: ESP32
 
@@ -111,4 +115,4 @@ The existing protocol dispatcher and AVATAR register definitions can remain comm
 
 ## 7. Verification status
 
-The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and decoding without emulating a device. ESP-IDF build, desktop tests, STM32 integration and hardware behavior remain unverified here. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.
+The motor-service source boundary is implemented. Motor functionality will be validated on physical hardware only. The remaining desktop tests check serial message encoding and dictionary interpretation without emulating a device. Physical v1 detection on node 1 succeeded; an overflow was also observed. v2 build, desktop tests, STM32 integration and hardware retest remain pending. Review low-level code before flashing. See [Communication Protocol](COMMUNICATION_PROTOCOL.md) for exact transactions and [README](../README.md) for build steps.

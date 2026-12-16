@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-READY = "STUDIO_READY,1"
+VERSION = "2"
 
 
 class ProtocolError(ValueError):
@@ -33,15 +33,31 @@ class Detection:
     mode: int
 
 
-def detect_command(request_id):
+def _command(name, request_id):
     if not 1 <= request_id <= 0xFFFFFFFF:
         raise ProtocolError("Invalid request ID")
-    return f"DETECT,{request_id}"
+    return f"{name},{request_id}"
+
+
+def hello_command(request_id):
+    return _command("HELLO", request_id)
+
+
+def detect_command(request_id):
+    return _command("DETECT", request_id)
+
+
+def parse_ready(line, request_id):
+    parts = line.split(",")
+    if len(parts) != 4 or parts[:2] != ["STUDIO", VERSION]:
+        raise ProtocolError("Invalid handshake response or unsupported version")
+    if _uint(parts[2], 0xFFFFFFFF) != request_id or parts[3] != "READY":
+        raise ProtocolError("Handshake response mismatch")
 
 
 def parse_detection(line, request_id):
     parts = line.split(",")
-    if len(parts) < 4 or parts[:2] != ["STUDIO", "1"]:
+    if len(parts) < 4 or parts[:2] != ["STUDIO", VERSION]:
         raise ProtocolError("Invalid response header")
     if _uint(parts[2], 0xFFFFFFFF) != request_id:
         raise ProtocolError("Unexpected request ID")

@@ -18,7 +18,7 @@ uv run pytest
 uv run robot-studio
 ```
 
-The initial uv sync generates uv.lock; commit it after dependency resolution. Close other serial monitors and select the actual COM port.
+The initial uv sync generates uv.lock; commit it after dependency resolution. Close other serial monitors and select the actual COM port. Desktop and firmware must both use protocol v2.
 
 ## Build the ESP32 companion firmware
 
@@ -31,4 +31,4 @@ idf.py build
 
 Review the low-level source and build output before flashing. The current first milestone is read-only motor detection. Do not use the GUI with a different firmware image. Use a single actuator/controller, rated supply, secured unloaded fixture and independent physical torque isolation with logic powered. No motion is authorized.
 
-Motor detection is to be validated using the physical AVATAR motor and real MCU/CAN connection only. The remaining desktop tests check message formatting and parsing, not hardware behavior. Desktop tests, ESP-IDF build and physical verification have not been confirmed here. The motor-service platform boundary is implemented in source; STM32 integration has not been implemented or validated.
+Motor detection is to be validated using the physical AVATAR motor and real MCU/CAN connection only. The remaining desktop tests check message formatting and parsing, not hardware behavior. Physical v1 detection succeeded on node 1; serial overflow was also observed. Protocol v2 requires a fresh build and hardware retest. The motor-service platform boundary is implemented in source; STM32 integration has not been implemented or validated.

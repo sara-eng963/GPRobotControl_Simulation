@@ -1,6 +1,6 @@
 # GP Robot Studio — Communication Protocol
 
-**Version:** 1. **Scope:** Implemented read-only motor detection. **Status:** Source implemented; hardware validation pending.
+**Version:** 2. **Scope:** Implemented read-only motor detection. **Status:** v1 detection observed successful on physical node 1; serial overflow also observed. v2 source implemented; hardware retest pending.
 
 ## 1. PC ↔ MCU: serial communication
 
@@ -18,13 +18,16 @@ All numeric serial fields are decimal. Hexadecimal below is for CAN/register ref
 
 ### Connection handshake
 
-MCU announces approximately every second while idle:
+The PC sends an explicit, read-only handshake after opening the port:
 
 ```text
-STUDIO_READY,1
+PC:  HELLO,42
+MCU: STUDIO,2,42,READY
 ```
 
-Studio waits up to 5 seconds for this exact message after opening the port. No command is sent during handshake. Version mismatch or timeout fails connection. READY indicates protocol availability, not CAN health or motor presence. No deliberate automatic reset; USB drivers may still toggle modem-control lines.
+The nonzero request ID must match. Studio waits up to 5 seconds. Version mismatch, malformed response or timeout fails connection. No periodic READY messages. MCU emits STUDIO_BOOT,2 once at startup; a boot/reset/fault marker seen during detection fails the operation. HELLO does not access CAN or clear a motor-service lock. No automatic retry or reset. USB drivers may toggle modem-control lines.
+
+At port open, old receive bytes are cleared once. During operations the host reads bounded 256-byte chunks, accumulates complete lines and rejects lines over 4096 bytes with a diagnostic prefix and buffer size. No runtime flush or silent overflow recovery. The original overflow cause has not been established.
 
 ### Detect Motor
 
@@ -37,26 +40,27 @@ DETECT,<request_id>
 Success (MCU → PC):
 
 ```text
-STUDIO,1,<request_id>,OK,<node>,<nmt>,<configured_node>,<cw>,<sw>,<mode>
+STUDIO,2,<request_id>,OK,<node>,<nmt>,<configured_node>,<cw>,<sw>,<mode>
 ```
 
 Error (MCU → PC):
 
 ```text
-STUDIO,1,<request_id>,ERR,<reason>
+STUDIO,2,<request_id>,ERR,<reason>
 ```
 
 Illustrative exchange:
 
 ```text
-MCU: STUDIO_READY,1
+PC:  HELLO,41
+MCU: STUDIO,2,41,READY
 PC:  DETECT,42
-MCU: STUDIO,1,42,OK,3,5,3,2,1044,1
+MCU: STUDIO,2,42,OK,3,5,3,2,1044,1
 ```
 
 | Field | Meaning |
 | --- | --- |
-| 1 | Protocol version |
+| 2 | Protocol version |
 | request_id | Nonzero unsigned 32-bit identifier, echoed by MCU |
 | node | Observed CAN node, 1–126 |
 | nmt | Observed state: 4 stopped, 5 operational, 127 pre-operational |
@@ -140,6 +144,10 @@ Interpretation: read 0x2615:00, receive two-byte value 3. Reply must match the r
 Page 14 (§VIII.4) describes the AVATAR device address and persistent parameter storage. Current Studio only reads the address and compares it with the observed CAN node. Address editing and saving remain disabled pending separate review. Existing reference tests: [D05.c](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/main/D05.c) and [DADDR.c](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/main/DADDR.c).
 
 No NMT, controller heartbeat, SYNC, RPDO commands, SDO downloads, drive enable or save commands are implemented. Use a single actuator/controller, secured unloaded fixture, rated supply and independent physical torque isolation with logic powered. Heartbeat observation alone cannot prove unique physical actuator identity or a safe drive state.
+
+### Display interpretation
+
+The [AVATAR object dictionary](../src/robot_studio/modules/motor_testing/avatar_object_dictionary.json) contains only the currently read objects and the manual's node/heartbeat definitions, with page and section citations. The [decoder](../src/robot_studio/modules/motor_testing/decoder.py) converts these raw definitions into GUI text. Page 15 defines the controlword and statusword bits and work-mode values; page 14 defines device address. Undefined set bits are reported instead of assigned invented meanings. Bit 10 is interpreted in the context of the requested mode; no actual drive-state confirmation is implied. Page 29 calls heartbeat 04 an alarm and 05 normal operation; the GUI distinguishes these vendor descriptions from NMT state labels.
 
 ## 3. Source references
 

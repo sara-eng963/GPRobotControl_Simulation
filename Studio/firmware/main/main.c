@@ -17,14 +17,10 @@ void app_main(void)
     char line[64];
     size_t length = 0;
     bool overflow = false;
-    int64_t next_ready = 0;
+    puts("STUDIO_BOOT,2");
+    fflush(stdout);
     for (;;) {
         motor_service_idle();
-        if (platform.now_us() >= next_ready && !length && !overflow) {
-            puts("STUDIO_READY,1");
-            fflush(stdout);
-            next_ready = platform.now_us() + 1000000;
-        }
         // Bounded work per pass; continue draining CAN even while idle.
         for (unsigned i = 0; i < 64; ++i) {
             int c = getchar();

@@ -15,7 +15,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("GP Robot Studio")
-        self.resize(650, 560)
+        self.resize(900, 620)
         self._connected = False
         self._busy = False
         central = QWidget()
@@ -94,7 +94,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         if action == "connect":
             self._connected = True
-            self.status.setText("Connected to Studio firmware v1")
+            self.status.setText("Connected to Studio firmware v2")
         elif action == "disconnect":
             self._connected = False
             self.status.setText("Disconnected")
