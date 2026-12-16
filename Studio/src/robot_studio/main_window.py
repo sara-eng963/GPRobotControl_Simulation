@@ -19,6 +19,8 @@ class MainWindow(QMainWindow):
         self.resize(900, 620)
         self._connected = False
         self._busy = False
+        self._active_action = None
+        self._active_args = ()
         self._result = None
         self._mode_node = None
         self._motion_state = 0
@@ -159,9 +161,15 @@ class MainWindow(QMainWindow):
             self._start("initialize_motor", (self._mode_node, self.mode_view.settings(), True))
 
     def _settings_changed(self):
-        self.status.setText("Settings changed; initialize again to apply.")
+        self.status.setText("Common settings match verified initialization"
+                            if self.mode_view.common_settings_match() else
+                            "Common settings changed; initialize again to apply.")
 
     def _mode_status(self, result):
+        # A poll queued before Detect/Initialize/Disconnect belongs to the
+        # old session. Its result must not overwrite the new operation.
+        if self._active_action and not self._active_action.startswith("mode_"):
+            return
         self._motion_state = result.state
         self.mode_view.show_mode_state(result)
         if result.state == 6:
@@ -177,6 +185,9 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._busy = True
+        self._active_action, self._active_args = action, tuple(args)
+        if action == "mode_prepare":
+            self.mode_view.invalidate_preparation()
         if not action.startswith("mode_"):
             self._result = None
             self._mode_node = None
@@ -194,6 +205,11 @@ class MainWindow(QMainWindow):
         self.request.emit(action, self.ports.currentText(), args)
 
     def _completed(self, action, result):
+        if action != self._active_action:
+            self.log.appendPlainText("Ignored stale completion: " + action)
+            return
+        submitted_args = self._active_args
+        self._active_action, self._active_args = None, ()
         self._busy = False
         if action == "connect":
             self._connected = True
@@ -205,7 +221,7 @@ class MainWindow(QMainWindow):
             self.status.setText("CAN transport qualified; detect motor separately")
         elif action.startswith("mode_"):
             if action == "mode_prepare":
-                self.mode_view.mark_prepared(result)
+                self.mode_view.mark_prepared(result, submitted_args)
             self._mode_status(result)
         elif action == "initialize_motor":
             self._motion_state = 1
@@ -218,9 +234,9 @@ class MainWindow(QMainWindow):
             self.status.setText({1: "Address applied; Save separately",
                                  2: "Saved; repower required",
                                  3: "New address verified"}.get(result.phase, "Detection complete"))
-        self._controls()
         if action == "initialize_motor":
             self.mode_view.show_initialization(result)
+        self._controls()
         if action == "save_node":
             QMessageBox.information(self, "Node address saved",
                 "Safely repower the motor to activate the saved node ID. "
@@ -228,9 +244,11 @@ class MainWindow(QMainWindow):
                 "Then press Detect Motor to verify the change.")
 
     def _failed(self, action, message, connected):
+        self._active_action, self._active_args = None, ()
         self._busy = False
         self._connected = connected
         if connected and action in ("mode_prepare", "mode_start", "mode_stop"):
+            self.mode_view.invalidate_preparation()
             self.status.setText("Error: " + message)
             self.log.appendPlainText("ERROR: " + message)
             self._controls()

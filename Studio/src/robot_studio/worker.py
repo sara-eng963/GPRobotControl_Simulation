@@ -60,6 +60,10 @@ class Worker(QObject):
                     self.mode_status.emit(completion.value)
                     self._mode_session = (completion.value.state not in (0, 6) or
                                           completion.value.reason=="RECOVERABLE_TIMING_FAULT")
+                elif action and action.startswith("mode_"):
+                    self._mode_session = (completion.value.state not in (0,6) or
+                                          completion.value.reason=="RECOVERABLE_TIMING_FAULT")
+                    self.completed.emit(action, completion.value)
                 elif action == "disconnect":
                     self._connection.close()
                     self._mode_session = False
@@ -95,7 +99,9 @@ class Worker(QObject):
             self._queued = (action, port, args)
             return
         if self._action is not None or self._connection.pending:
-            self.log.emit("Ignored concurrent ordinary operation: " + action)
+            # The GUI must receive a terminal outcome for every submitted
+            # operation. Do not silently leave its busy flag latched.
+            self.failed.emit(action, "Another serial operation is pending", self._connection.connected)
             return
         self._action = action
         if action not in ("initialize_motor", "mode_prepare", "mode_start", "mode_stop", "disconnect"):

@@ -1,6 +1,7 @@
 """Mode Testing page: isolated initialization and regression profile preview."""
 from PySide6.QtCore import Signal
 from ...communication.protocol import MotorSettings, SettlingSettings
+from .session import ModeSession
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
     QPushButton, QComboBox, QScrollArea, QSpinBox,
@@ -29,10 +30,7 @@ class ModeTestingView(QWidget):
     def __init__(self):
         super().__init__()
         self._node = None
-        self._state = 0
-        self._prepared_mode = 0
-        self._prepared_settling = None
-        self._dirty = True
+        self._session = ModeSession()
         self._available = False
         layout = QVBoxLayout(self)
         scroll = QScrollArea()
@@ -152,8 +150,10 @@ class ModeTestingView(QWidget):
 
     def _settings_changed(self, *_):
         if hasattr(self, "status"):
-            self._dirty = True
-            self.status.setText("Settings changed; initialize again to apply.")
+            self._session.invalidate_preparation()
+            self.status.setText("Common settings changed; initialize again to apply."
+                                if self.settings() != self._session.verified_settings else
+                                "Common settings match verified initialization.")
             self._buttons()
             self.settings_changed.emit()
 
@@ -166,10 +166,16 @@ class ModeTestingView(QWidget):
             return (mode, self.settling_settings())
         return (mode,)
 
-    def mark_prepared(self, result):
-        if result.state == 2:
-            self._prepared_settling = self.settling_settings() if result.mode in (1, 3) else None
+    def mark_prepared(self, result, submitted_args):
+        self._session.prepared(result, submitted_args)
         self._buttons()
+
+    def invalidate_preparation(self):
+        self._session.invalidate_preparation()
+        self._buttons()
+
+    def common_settings_match(self):
+        return self.settings() == self._session.verified_settings
 
     def _settling_changed(self, *_):
         if hasattr(self, "start_button"):
@@ -180,7 +186,8 @@ class ModeTestingView(QWidget):
         self.settling_group.setVisible(self.mode.currentData() in (1,3))
         self.settling_group.setTitle("Mode 1 settling (moves and final disable)" if self.mode.currentData()==1 else "Mode 3 final settling")
         m7=self.mode.currentData()==7
-        self.profile_note.setText("Prepare includes timing and PDO configuration; Start runs the regression." if m7 else "Prepare, then start the regression profile.")
+        self._profile_instruction = ("Prepare includes timing and PDO configuration; Start runs the regression."
+                                     if m7 else "Prepare, then start the regression profile.")
         self._buttons()
 
     def set_context(self, node, enabled):
@@ -190,26 +197,31 @@ class ModeTestingView(QWidget):
         self._buttons()
 
     def _buttons(self):
-        running = self._state in (3,4)
+        state = self._session.state
+        running = state in (3,4)
         ready = self._available and self._node is not None and not running
         self.initialize_button.setEnabled(ready)
         self.mode.setEnabled(self._available and not running)
         for box in self.inputs.values():
             box.setEnabled(self._available and not running)
-        self.prepare_button.setEnabled(ready and not self._dirty and self._state in (1,2,5,7)
-                                       and self.mode.currentData() in (1,3,7))
         self.settling_group.setEnabled(ready)
-        settling_matches = (self.mode.currentData() not in (1,3) or
-                            self._prepared_settling==self.settling_settings())
-        self.start_button.setEnabled(ready and not self._dirty and self._state==2
-                                     and self._prepared_mode==self.mode.currentData()
-                                     and self.mode.currentData() in (1,3,7)
-                                     and settling_matches)
-        self.stop_button.setEnabled(self._available and self._state in (2,3))
+        settings, args = self.settings(), self.prepare_args()
+        blocker = self._session.prepare_blocker(self._node, self._available, settings, args)
+        self.prepare_button.setEnabled(blocker is None)
+        self.prepare_button.setToolTip(blocker or "")
+        can_start = self._session.can_start(self._node, self._available, settings, args)
+        self.start_button.setEnabled(can_start)
+        self.start_button.setToolTip("" if can_start else (blocker or "Prepare selected mode with current settling settings"))
+        self.stop_button.setEnabled(self._available and state in (2,3))
+        note = getattr(self, "_profile_instruction", "")
+        if blocker and not running:
+            note += " | Prepare unavailable: " + blocker
+        elif state == 2 and not can_start:
+            note += " | Prepare again to apply selected mode/settings."
+        self.profile_note.setText(note)
 
     def show_mode_state(self, r):
-        self._state = r.state
-        self._prepared_mode = r.mode
+        self._session.observe(r)
         self.heartbeat_label.setText("Active (100 ms nominal)" if
             r.state not in (0,6) or r.reason=="RECOVERABLE_TIMING_FAULT" else "Inactive")
         names = ("Inactive","Initialized","Prepared","Running","Stopping","Complete","Fault","Stopped")
@@ -219,16 +231,14 @@ class ModeTestingView(QWidget):
         self.test_status.setText(f"{names[r.state]} | {r.step}/{r.total}{units} | Position {pos} | "
                                  f"Velocity {vel} raw | SW 0x{r.statusword:04X} | {r.reason}")
         if r.state in (0,6):
-            self._dirty = True
+            self.status.setText("Initialization no longer valid; requalify motor.")
         self._buttons()
 
     def clear(self):
         for value in self.values.values():
             value.setText("—")
         self.status.setText("Not initialized")
-        self._state=0
-        self._prepared_settling=None
-        self._dirty=True
+        self._session.reset()
         self.heartbeat_label.setText("Inactive")
         self.test_status.setText("Idle")
         self._buttons()
@@ -248,8 +258,10 @@ class ModeTestingView(QWidget):
             else:
                 text = str(value)
             label.setText(text)
-        self._state=1
-        self._dirty=False
+        # Build from verified firmware readback, not mutable widget values.
+        self._session.initialized(MotorSettings(
+            r.producer, r.consumer & 0xffff, r.current_limit,
+            r.profile_velocity, r.profile_acceleration))
         self.heartbeat_label.setText("Active (100 ms nominal)")
         self.status.setText("Common settings verified; drive disabled.")
         self._buttons()
