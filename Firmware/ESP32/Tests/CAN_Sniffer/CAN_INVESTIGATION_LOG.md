@@ -212,6 +212,29 @@ Operator-provided GUI report at 23:34 local time. Source firmware 8823299, GUI 7
 
 GUI policy revised to continue the read-only matrix after isolated transmitter bit errors only (LEC4/5, peak/final TEC8 and REC0), with END and subsequent READY required before next profile. No firmware modification. Unexpected states and other error classes retain stop behavior. No new hardware evidence beyond operator transcript; raw capture not supplied.
 
+### CAN-11 — V2 timing, spacing and retry matrix (2026-12-17)
+
+Operator-supplied GUI report, campaign 23:35:21 local time, firmware 8823299, GUI 7c3352c. Existing Tiva C/SN65HVD230/J6 setup, 16 MHz CAN clock, 16 tq/bit, prescaler 1, 1 Mbps, 100 repeated uploads planned per profile, plus one statusword entry read. All executed profiles observed operational heartbeat. Read-only; no motion. Timing and retry settings read back. Table reports repeated uploads (excludes entry), total logical requests attempted/confirmed (includes entry), and observed final LEC and peak counters.
+
+| Profile | TSEG1/TSEG2/SJW | Gap us | Retry | Repeated valid | Attempted/confirmed | Result / LEC | Peak TEC/REC | Observed ACK / recovered |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 baseline | 12/3/1 | 100000 | off | 0/100 | 1/0 | CAN_ERROR / 4 | 8/0 | 0/0 |
+| 1 62.5% | 9/6/1 | 100000 | off | 3/100 | 5/4 | ACK / 3 | 8/0 | 1/0 |
+| 2 68.75% | 10/5/1 | 100000 | off | 2/100 | 4/3 | ACK / 3 | 8/0 | 1/0 |
+| 3 75% | 11/4/1 | 100000 | off | 0/100 | 1/0 | ACK / 3 | 8/0 | 1/0 |
+| 4 87.5% | 13/2/1 | 100000 | off | 7/100 | 9/8 | ACK / 3 | 8/0 | 1/0 |
+| 5 SJW2 | 12/3/2 | 100000 | off | 7/100 | 9/8 | CAN_ERROR / 4 | 8/0 | 0/0 |
+| 6 SJW3 | 12/3/3 | 100000 | off | 100/100 | 101/101 | PASS / 0 | 0/0 | 0/0 |
+| 7 SJW4 | 11/4/4 | 100000 | off | 100/100 | 101/101 | PASS / 0 | 0/0 | 0/0 |
+| 8 20ms | 12/3/1 | 20000 | off | 100/100 | 101/101 | PASS / 0 | 0/0 | 0/0 |
+| 9 5ms | 12/3/1 | 5000 | off | 47/100 | 49/48 | ACK / 3 | 8/0 | 1/0 |
+| 10 retry | 12/3/1 | 100000 | on | 76/100 | 78/77 | CAN_ERROR / 4 | 16/0 | 2/1 |
+| 11 DLC4 | not run | — | — | — | — | queue stopped | — | — |
+
+Passing profiles: 303/303 logical requests including entry, no detected ACK errors, TEC/REC peaks zero. Reply ranges: profile 6 290–389 us; profile 7 290–409 us; profile 8 290–389 us. Gap ranges profiles 6 and 7 100024–100044 us; profile 8 20024–20039 us. Profile 9 gaps 5024–9732 us (UART logging and polling may affect timing). Retry profile observed one recovered transaction (seq53, 453 us), but terminated at seq78 with BIT1 and peak TEC16; this supports the possibility of masked failures but does not establish the vendor adapter retry configuration. Retry count not exact wire attempts. Profile 11 not executed because the GUI correctly stopped on the non-isolated error.
+
+Interpretation: SJW3 at 81.25% and SJW4 at 75% are promising timing candidates using existing hardware, not qualified fixes. At 16 MHz these represent 187.5 ns and 250 ns maximum resynchronization adjustment. Baseline and SJW2 failed, but SJW1 with 20ms spacing passed; sequential short trials cannot isolate causality, time-dependent variation or heartbeat phase. No proof of specific clock mismatch, physical defect, or vendor timing. Next: repeat baseline and SJW3/SJW4 at identical 100 ms gap and count (222), interleave trials to reduce order bias, retry disabled. Preserve separate per-profile counts; only extend after reproducibility. No motor power cycling or motion required. Raw file not supplied; evidence is conversation transcript.
+
 ## 5. Findings and hypotheses
 
 | Statement | Assessment |
