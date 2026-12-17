@@ -11,7 +11,10 @@
 #include "esp_twai_onchip.h"
 #include "driver/uart.h"
 
-#define BAUD 2000000
+#ifndef SNIFFER_UART_BAUD
+#define SNIFFER_UART_BAUD 921600
+#endif
+#define BAUD SNIFFER_UART_BAUD
 #define BATCH 128
 #define PORT UART_NUM_0
 #define HEADER 16
@@ -72,7 +75,7 @@ static bool on_state(twai_node_handle_t node, const twai_state_change_event_data
 
 
 static uint8_t packet[HEADER + MAX_PAYLOAD];
-static uint32_t seq, sent_frames, sent_events, uart_fail;
+static uint32_t seq, sent_frames, sent_events, uart_fail, actual_baud;
 
 static void put16(uint8_t *p, uint16_t v) {
     p[0] = v; p[1] = v >> 8;
@@ -129,7 +132,9 @@ static void stats(void) {
     uint8_t *p=packet+HEADER;
     put64(p,esp_timer_get_time());
     for (unsigned i=0;i<9;++i) put32(p+8+4*i,v[i]);
-    send_packet(2,44);
+    put32(p+44, BAUD);
+    put32(p+48, actual_baud);
+    send_packet(2,52);
 }
 /* Core 1 owns binary serialization and interrupt-driven UART.
  * Bounded work and a real scheduler delay allow IDLE1 to run. */
@@ -138,10 +143,12 @@ static void export_task(void *arg) {
     const uart_config_t u={
         .baud_rate=BAUD,.data_bits=UART_DATA_8_BITS,
         .parity=UART_PARITY_DISABLE,.stop_bits=UART_STOP_BITS_1,
-        .flow_ctrl=UART_HW_FLOWCTRL_DISABLE,.source_clk=UART_SCLK_DEFAULT,
+        .flow_ctrl=UART_HW_FLOWCTRL_DISABLE,.source_clk=UART_SCLK_APB,
     };
-    ESP_ERROR_CHECK(uart_param_config(PORT,&u));
     ESP_ERROR_CHECK(uart_driver_install(PORT,256,8192,0,NULL,0));
+    ESP_ERROR_CHECK(uart_param_config(PORT,&u));
+    ESP_ERROR_CHECK(uart_set_baudrate(PORT,BAUD));
+    ESP_ERROR_CHECK(uart_get_baudrate(PORT,&actual_baud));
     uint8_t *p=packet+HEADER;
     int64_t next=0;
     for (;;) {

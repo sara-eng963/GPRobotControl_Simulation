@@ -5,7 +5,8 @@ import struct
 import time
 from pathlib import Path
 
-BAUD = 2_000_000
+BAUD = 921_600
+BAUD_CHOICES = (115200, 460800, 921600, 1000000, 1500000, 2000000)
 MAGIC = b"CSN2"
 HEADER = struct.Struct("<4sBBHII")
 MAX_PAYLOAD = 10 + 128 * 17
@@ -105,11 +106,47 @@ def events(body):
     return result
 
 
-def decode(source, csv_path, log_path):
-    raw = source.read_bytes()
-    d = dict.fromkeys(("valid_packets","invalid_headers","bad_checksums","missing_packets",
+def diagnostics():
+    return dict.fromkeys(("valid_packets","invalid_headers","bad_checksums","missing_packets",
                        "restarts_or_duplicates","skipped_bytes","tail_bytes",
                        "truncated_candidates","invalid_payloads"),0)
+
+
+def parse_stats(body):
+    if len(body) == 44:
+        us, *values = struct.unpack("<Q9I", body)
+        return us, dict(zip(KEYS, values))
+    us, *values = struct.unpack("<Q11I", body)
+    return us, dict(zip(KEYS + ("baud_requested", "baud_actual"), values))
+
+
+def probe_bytes(raw, baud):
+    d = diagnostics()
+    stats = []
+    for kind, body in packets(raw, d):
+        if kind == 2:
+            try:
+                stats.append(parse_stats(body))
+            except struct.error:
+                d["invalid_payloads"] += 1
+        elif kind == 1:
+            try:
+                events(body)
+            except (ValueError, struct.error):
+                d["invalid_payloads"] += 1
+    bad = any(d[k] for k in ("invalid_headers", "bad_checksums", "missing_packets",
+                              "restarts_or_duplicates", "invalid_payloads"))
+    good = (len(stats) >= 3 and not bad
+            and all(b[0] > a[0] for a, b in zip(stats, stats[1:]))
+            and all(v.get("baud_requested") == baud and
+                    abs(v.get("baud_actual", 0) - baud) <= baud * .02
+                    and v["state_changes"] >= 1 for _, v in stats[-3:]))
+    return good, stats, d
+
+
+def decode(source, csv_path, log_path):
+    raw = source.read_bytes()
+    d = diagnostics()
     frames = 0
     first = last = None
     with csv_path.open("x",newline="",encoding="utf-8") as out, log_path.open("x",encoding="utf-8") as log:
@@ -126,8 +163,7 @@ def decode(source, csv_path, log_path):
                         else:
                             log.write(",".join(map(str,e))+"\n")
                 else:
-                    us,*v = struct.unpack("<Q9I",body)
-                    last = dict(zip(KEYS,v))
+                    us,last = parse_stats(body)
                     if first is None:
                         first = last.copy()
                     log.write(f"STAT,{us},"+",".join(f"{k}={v}" for k,v in last.items())+"\n")
@@ -153,9 +189,34 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("port",nargs="?")
     p.add_argument("--seconds",type=float,default=90)
+    p.add_argument("--baud",type=int,choices=BAUD_CHOICES,default=BAUD)
+    p.add_argument("--probe",action="store_true",help="Check serial integrity for 5 seconds without creating capture files")
     p.add_argument("--out",default="avatar_capture")
     p.add_argument("--decode",type=Path,help="Decode an existing binary capture")
     a=p.parse_args()
+    if a.probe:
+        if not a.port or a.decode:
+            p.error("--probe requires a serial port and no --decode")
+        import serial
+        s=serial.Serial(port=None,baudrate=a.baud,timeout=0.1)
+        s.dtr=False
+        s.rts=False
+        s.port=a.port
+        raw=bytearray()
+        try:
+            s.open()
+            print(f"Probing {a.port} at {a.baud} baud for 5 seconds.",flush=True)
+            until=time.monotonic()+5
+            while time.monotonic()<until:
+                raw.extend(s.read(min(max(s.in_waiting,1),65536)))
+        finally:
+            s.close()
+        good, stats, d = probe_bytes(bytes(raw),a.baud)
+        print("Valid STAT packets:",len(stats))
+        print("Last ESP32 stats:",stats[-1][1] if stats else None)
+        print("Host diagnostics:",d)
+        print("SERIAL_LINK_PASS" if good else "SERIAL_LINK_FAIL")
+        raise SystemExit(0 if good else 1)
     base=Path(a.out)
     raw_path=a.decode or base.with_suffix(".bin")
     csv_path,log_path=base.with_suffix(".csv"),base.with_suffix(".log")
@@ -166,14 +227,14 @@ def main():
         if not a.port or a.seconds<=0:
             p.error("Provide port and positive duration")
         import serial
-        s=serial.Serial(port=None,baudrate=BAUD,timeout=0.1)
+        s=serial.Serial(port=None,baudrate=a.baud,timeout=0.1)
         s.dtr=False
         s.rts=False
         s.port=a.port
         total=0
         try:
             s.open()
-            print(f"Capturing {a.port} at {BAUD} baud for {a.seconds:g}s. Ctrl+C stops.")
+            print(f"Capturing {a.port} at {a.baud} baud for {a.seconds:g}s. Ctrl+C stops.")
             print("Close vendor device several seconds before ending capture.")
             deadline=time.monotonic()+a.seconds
             report=time.monotonic()+1

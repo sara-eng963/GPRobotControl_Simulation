@@ -1,6 +1,6 @@
 import struct
 import unittest
-from capture import checksum, packets, events, MAGIC
+from capture import checksum, packets, events, MAGIC, probe_bytes
 
 def packet(kind,seq,body):
     h=struct.pack("<BBHI",2,kind,len(body),seq)
@@ -32,6 +32,16 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(len(list(packets(b"noise"+a+b+c,d))),2)
         self.assertEqual(d["bad_checksums"],1)
         self.assertEqual(d["missing_packets"],1)
+    def test_probe(self):
+        def stat(t, baud=921600):
+            return struct.pack("<Q11I",t,0,0,1,0,0,0,1,0,0,baud,baud)
+        raw=b"".join(packet(2,i,stat(1000000*i)) for i in range(3))
+        self.assertTrue(probe_bytes(raw,921600)[0])
+        self.assertFalse(probe_bytes(raw,2000000)[0])
+        self.assertFalse(probe_bytes(raw[:20],921600)[0])
+        corrupt=bytearray(raw); corrupt[40]^=1
+        self.assertFalse(probe_bytes(bytes(corrupt),921600)[0])
+
     def test_bad_payload(self):
         with self.assertRaises(ValueError):
             events(struct.pack("<QH",0,0))

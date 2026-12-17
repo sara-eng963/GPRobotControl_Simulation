@@ -1,1 +1,6 @@
 idf_component_register(SRCS "sniffer.c" INCLUDE_DIRS "." PRIV_REQUIRES esp_driver_twai esp_driver_uart esp_timer log)
+set(SNIFFER_UART_BAUD "921600" CACHE STRING "Binary capture UART baud")
+if(NOT SNIFFER_UART_BAUD MATCHES "^(115200|460800|921600|1000000|1500000|2000000)$")
+    message(FATAL_ERROR "Unsupported SNIFFER_UART_BAUD")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE SNIFFER_UART_BAUD=${SNIFFER_UART_BAUD})
