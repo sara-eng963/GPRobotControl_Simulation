@@ -189,11 +189,22 @@ Several response values resemble earlier motor readings, e.g. little-endian `F5 
 
 **Decision:** do not prolong USB reverse engineering without a discriminating experiment. A different native CAN controller (e.g. TM4C123G LaunchPad with an external CAN transceiver) is a useful A/B diagnostic, not yet an approved migration. First compare a known-good alternative transceiver with the ESP32, keeping other conditions controlled, then compare an alternative controller using the same verified transceiver and read-only request. Borrow a board if available. Keep Studio and higher-level CANopen logic unchanged pending evidence. No production or motion release.
 
-### CAN-09 — Tiva C alternative-controller campaign (prepared; pending)
+### CAN-09 — Tiva C alternative-controller campaign (ACK failure reproduced)
 
 Operator identified TM4C123GH6PM LaunchPad, installed GCC 14.3.1, TivaWare 2.2.0.295, LM Flash Programmer Build 1613, and verified all three ICDI Windows device interfaces (virtual serial COM5, JTAG/SWD, DFU). TI blinky was successfully programmed and visibly blinked. Operator reported wiring the SN65HVD230 to PB5 CAN0TX/PB4 CAN0RX, 3.3 V and common ground. Actual wiring and CAN termination still require bench verification.
 
-Standalone firmware is in [Firmware/TivaC](../../../TivaC/README.md). Initial source commit 3bb66fc. Read-only same SDO sequence as ESP32, single-shot, explicit 1 Mbps timing (16 MHz crystal, 81.25% sample point, SJW 1 tq). Build/flash and CAN behavior not yet verified; no evidence of a fix. GUI flash helper is used because installed programmer CLI syntax remains unverified. No Studio modifications.
+Standalone firmware is in [Firmware/TivaC](../../../TivaC/README.md). Initial source commit 3bb66fc. Read-only same SDO sequence as ESP32, single-shot, explicit 1 Mbps timing (16 MHz crystal, 81.25% sample point, SJW 1 tq). Build, custom firmware flashing and UART banner subsequently verified by operator. CAN failure reproduced as detailed below. GUI flash helper is used because installed programmer CLI syntax remains unverified. No Studio modifications.
+
+**Result (2026-12-17, operator-supplied PowerShell transcript):** GCC build succeeded (text 8896, data 84, bss 68 bytes). LM Flash Programmer programmed j6_can.bin; UART banner on COM5 confirmed custom firmware. Timing readback clock=16000000, prescaler=1, tseg1=12, tseg2=3, sjw=1, retry=0. Entry heartbeat state 5. Initial SDO 6041:00 returned 00000434. Twenty subsequent uploads of 1016:01 returned 007F03E8, then sequence 22 (21st 1016 upload) failed. Total attempted 22, confirmed 21, valid 21; planned repeated uploads 222, valid repeated uploads 20. Observed successful reply interval range 284–385 us (software-observed, not wire timing). Final filtered RX count 24.
+
+```text
+READ,seq=22,id=606,dlc=8,index=1016,sub=1,tx_done=1,tx_ok=0,matched=0,value=00000000,observed_reply_us=0,ok=0
+END,driver=tiva, result=STOPPED,reason=ACK,test_valid=20,planned=222,attempted_including_entry=22,confirmed=21,valid_including_entry=21,rx_filtered=24
+STATUS,lec=3,status=0x00000003,tec=8,rec=0
+CAN disabled. No more transmissions. No motion authorization. Reset only with independent inhibition.
+```
+
+The independent TM4C CAN controller reproduced the same ACK failure class on the same SDO object as ESP32 modern TWAI. This weakens a TWAI-specific root cause, not all possible timing/clock hypotheses; effective timing differs. The operator reported wiring the transceiver; identical transceiver/cable/termination and electrical behavior were not independently measured for this run. Polling status may miss transient events. Transcript supplied in conversation; no raw capture file or hash provided. No further motion authorization. Next discriminating trial: different verified logic-compatible CAN transceiver while holding Tiva controller, timing, frame, traffic and motor setup constant; check supply and termination before testing. A passing run requires repetitions and representative joint coverage.
 
 ## 5. Findings and hypotheses
 
@@ -204,6 +215,7 @@ Standalone firmware is in [Firmware/TivaC](../../../TivaC/README.md). Initial so
 | Exact eight-byte SDO request is invalid | Contradicted by matching vendor and ESP32 successful replies |
 | Failure requires high CAN traffic or motion | Not supported; reproduced in sparse read-only campaign |
 | Modern TWAI API alone causes failure | Weakened by legacy reproduction |
+| ESP32-specific CAN controller/backend is necessary for the failure | Weakened substantially by CAN-09 native Tiva C ACK reproduction; timing and physical path not isolated |
 | Primary receive transceiver alone loses ACK | Weakened by independent dual RXD observation |
 | J6 receives every bit exactly as observed at local RXD | Not established |
 | Different effective sample point/SJW/clock tolerance or transmit waveform | Open hypotheses |
@@ -250,7 +262,8 @@ Start analyzer capture before initiating controller test. Diagnostic firmware wa
 
 - [x] CAN-08: capture and inspect vendor USB enumeration and bulk exchanges; no CAN timing settings decoded.
 - [ ] Compare effective timing/retry policy if recoverable; retain undecoded fields explicitly.
-- [ ] If needed, design one controlled read-only experiment that isolates a remaining hypothesis (e.g., transceiver transmit path, confirmed timing settings or vendor physical baseline).
+- [x] CAN-09: alternative native CAN controller trial; ACK failure reproduced.
+- [ ] Controlled read-only alternative-transceiver trial; hold controller, timing, bus, motor and workload fixed.
 - [ ] Validate a demonstrated fix over repeated read-only runs and representative joints; record exposure, attempts, counters and failures rather than declaring success from a single passing run.
 - [ ] Separately qualify integration and motion safety before enabling J4–J6.
 
@@ -275,3 +288,4 @@ Append a new dated entry; preserve prior results and correct inaccuracies explic
 | --- | --- |
 | 2026-12-17 | Initial living record; consolidated vendor sniffing, Studio and TWAI comparisons, physical captures, failed dual-receiver attempt and successful repeat. Rechecked source logs; USB investigation remains pending. |
 | 2026-12-17 | CAN-08 USB capture parsed; controller migration not justified yet; alternative transceiver/controller A/B comparison prioritized. |
+| 2026-12-17 | CAN-09 Tiva C build, flash and UART confirmed; native CAN0 ACK failure after 21 valid requests; alternative transceiver trial prioritized. |
