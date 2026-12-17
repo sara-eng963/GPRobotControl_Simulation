@@ -1,30 +1,23 @@
-# Tiva C — J6 CAN controller comparison
+# Tiva C — J6 CAN characterization V2
 
-Standalone diagnostic for EK-TM4C123GXL (TM4C123GH6PM), native CAN0, external SN65HVD230. No Studio integration and no motor writes. Current implementation is source-reviewed; Windows GCC/SDK build and bench behavior are not yet verified.
+Standalone native CAN0 diagnostic for TM4C123GH6PM with SN65HVD230. No Studio changes. No writes to the motor, NMT, SYNC, enable or motion.
+
+## Run
+
+Close the existing serial monitor. Pull the current branch, run build.ps1 and flash.ps1 (GUI helper copies the new binary path). Program j6_can.bin at offset 0 with verify/reset. Launch with Windows PowerShell:
+
+    powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\gui.ps1
+
+No Python or additional packages. Select COM5, Connect; expect READY,V=2,CAN_DISABLED (reset Tiva if necessary). Verify independent physical torque inhibition, independent cutoff, sole active CAN controller and wiring, then check the confirmation and Run all or Run selected. Default 100 repeated reads per configuration, adjustable 1–222. Copy report copies summary and trace together. Stop sends !. No automatic start on connect/reset. Disconnect after the firmware reports CAN disabled. If serial fails, maintain physical inhibition; firmware tests are bounded and no further trials are issued.
 
 ## Wiring
 
-With affected hardware deenergized, use PB5 -> TXD/CTX, PB4 <- RXD/CRX, 3.3 V -> VCC, common GND. Use the same transceiver and CAN cable as the ESP32 comparison. CANH to CANH, CANL to CANL; preserve two end terminations (~60 ohms with power removed). Remove ESP32 and vendor adapter as active controllers. Keep motor independently torque inhibited and independent cutoff available. No direct CANH/CANL to MCU pins.
+Existing PB5 CAN0TX -> TXD, PB4 CAN0RX <- RXD, 3.3 V and common GND, CANH/L to matching motor terminals. Do not change live wiring. Preserve two end terminations (~60 ohms measured deenergized). Other controllers disconnected.
 
-## Build and program
+## Profiles
 
-Installed: ARM GCC 14.3.1, TivaWare 2.2.0.295, LM Flash Programmer Build 1613, ICDI, COM5. The build script uses the local SDK driver library and project-owned polling startup/linker files, with an 8 KiB reserved stack and bounded heap; no SDK is copied into Git. In PowerShell:
+All at 1 Mbps (16 MHz, 16 tq, prescaler 1). Baseline 81.25%, SJW1, 8-byte upload, 100 ms minimum start-to-start spacing, single-shot. Compare 62.5/68.75/75/87.5% sample point, SJW2/3 at 81.25%, SJW4 at 75% (compare profile 3), 20/5 ms gap, bounded automatic retry, and experimental 4-byte SDO upload. The last format is not assumed standards-compliant or supported by the motor. No changes to motor heartbeat settings.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-powershell -ExecutionPolicy Bypass -File .\flash.ps1
-```
+Each profile resets only local CAN0 peripheral, checks timing readback and waits for heartbeat 5/127, then reads 6041:00 followed by N reads of 1016:01. Strict SDO matching; 50 ms response timeout, one outstanding request. Hardware retry profile stops on 3 observed ACK events in a request, TEC >=24, or no TXOK within 5 ms; polling cannot count every physical transmission and retransmission is not an exact attempt cap. All other profiles stop on first detected CAN error. Non-ACK errors, invalid responses, heartbeat faults and operator cancellation stop the GUI queue. A failed trial is not a fix; compare actual exposure and repeat promising profiles. The GUI continues after a planned ACK/timeout/retry-limit result only after CAN_DISABLED and a new controller initialization.
 
-Flash helper copies the binary path and opens the GUI if found. Select TM4C123G LaunchPad; Program tab -> Browse -> paste path; offset 0; verify and reset checked. Program only if overwriting existing firmware is acceptable. Actual CLI flash syntax is not established; do not guess switches. After programming:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\monitor.ps1 -Port COM5
-```
-
-Reset Tiva if startup text was missed. With verified sole-controller wiring, motor logic powered and independently torque inhibited, enter r once. No auto-start or retry. Ctrl+] exits pyserial miniterm.
-
-## Campaign
-
-16 MHz main crystal, nominal 1 Mbps, 16 tq, sample point 81.25%, SJW 1 tq; actual controller timing readback printed. CAN hardware automatic retransmission disabled and verified. Heartbeat 0x706 states 5/127 required, then read 0x6041:00, then 222 uploads of 0x1016:01 at >=100 ms spacing. Standard IDs 0x606 / 0x586. Strict expedited response matching (0x4B statusword, 0x43 consumer); one outstanding request, 50 ms timeout. Polls CAN status, TEC/REC, heartbeat and filtered RX message objects; aborts at first detected fault. CAN disabled after run. No SDO downloads, NMT, SYNC, target or motion commands. Normal CAN reception generates ACKs. RX count includes only configured message objects, not all bus traffic. Timing differs from ESP32 auto timing; successful A/B result would implicate the combination, not prove a particular silicon defect. Polling may miss transient status events and does not qualify production reliability.
-
-Evidence: [CAN investigation log](../ESP32/Tests/CAN_Sniffer/CAN_INVESTIGATION_LOG.md). Record terminal output and setup before any changes.
+Observed ACK events and recovered transactions are lower-bound indicators, not exact wire attempt counts. Read timing includes software polling and UART trace overhead; min/max actual request gaps are printed. A PASS with ACK events is not error-free. No motion qualification. Build and bench verification of V2 pending. Prior V1 run failed at seq22, documented in the existing investigation log.
