@@ -53,7 +53,7 @@ All entries below are from the 2026-12-17 investigation. Counts include the stat
 | CAN-05 | TXD + RXD physical capture | 37/38 successful, request 38 failed; missing ACK at RXD | Physical digital evidence |
 | CAN-06 | Dual RXD first attempt | Entry heartbeat/bus guard stopped test, zero application transmissions | Inconclusive; receive-path connection issue suspected |
 | CAN-07 | Dual RXD repeat | 14/15 successful, request 15 failed; both receivers observed missing ACK | Physical digital evidence |
-| CAN-08 | Vendor USB initialization capture | Wireshark USBPcap interface visible; new capture not yet acquired | Pending |
+| CAN-08 | Vendor USB initialization capture | 3,452 packets; two unique 64-byte outbound payloads; timing configuration not decoded | Capture acquired; root cause open |
 
 ### CAN-01 — Vendor frame-level baseline
 
@@ -165,11 +165,29 @@ Host reported no sequence discontinuities or malformed records; reported full, d
 
 **Finding:** an isolated primary RXD receive-path fault is less likely as the explanation for the original ACK error, since two independent receivers observed the same missing ACK. A common bus/transmit-side problem, motor reception/timing or shared electrical issue remains possible.
 
-### CAN-08 — USB-CAN reverse engineering (pending)
+### CAN-08 — USB-CAN reverse engineering (capture acquired)
 
-At the last checkpoint, Wireshark 4.6.9 was open and USBPcap1 was visible in the capture interfaces. The screenshot also shows an existing AVATAR_J6_Capture.pcapng in recent files; its contents have not been inspected and it is not evidence for a decoded configuration. No new USB packets or adapter bit-timing values have been established.
+**Source:** J6_USB_Initialization.pcapng, 258,260 bytes; SHA-256 1fedb9ee3bb75b293c92e6a6048d9da74e1c92bcdcf31c6156e5653838a08b10. Captured using USBPcap1 on Windows. The instructed configuration was USB connected and CANH/CANL disconnected; the actual CAN connection was not independently verified.
 
-Decision: defer further dual-receiver vendor experiments for now to reduce wiring complexity. Inspect USB initialization first with the adapter connected to PC via USB only and CAN disconnected. Identify adapter interface, USB endpoints, initialization/configuration transfers and any status/readback. Determine which values are decoded with evidence versus unknown vendor fields. USB traffic alone may not expose effective bit timing, electrical behavior or automatic retries; those may require later controlled comparison.
+Independent parsing of pcapng Enhanced Packet Blocks and USBPcap headers found 3,452 packets. Other USB devices are present; filter to the newly enumerated candidate device using `usb.bus_id == 1 && usb.device_address == 38`. Do not publish the full unfiltered USB capture, which includes unrelated peripheral traffic.
+
+| Observation | Value |
+| --- | --- |
+| Candidate device descriptor | VID 0x5555, PID 0x5710, bcdDevice 0x0200 |
+| Bus / address | 1 / 38 (address is session-specific) |
+| Interface class / subclass / protocol | 0xDC / 0xA0 / 0xB0 |
+| Bulk endpoints | OUT 0x01, IN 0x83; maximum packet size 64 bytes |
+| Descriptor and configuration URBs | Frames 139–148; USB configuration 1 |
+| First payload exchange | Frames 2023–2026, 22:18:57.908 Cairo |
+| Second payload exchange | Frames 2027–2030 |
+| Bulk requests / responses carrying data | 229 / 229, all 64 bytes |
+| Unique outbound payloads | 2 |
+
+Outbound payload 1 (once): `00 02 00 00 00 00 22 00` followed by 56 zero bytes. Outbound payload 2 (228 times): `00 02 06 00 00 00 22 00` followed by 56 zero bytes. First response begins `00 00 00 00 00 86 00 06`; subsequent 228 responses begin `00 02 01 00`. Bulk traffic spans approximately 3.75 seconds. USB completion status zero is not evidence of CAN transmission success.
+
+Several response values resemble earlier motor readings, e.g. little-endian `F5 9E 36 00` and `34 04`, but their semantics and whether the values are live or cached are unverified. The capture establishes a custom host/device exchange, not the identity of the adapter's internal CAN controller or its timing configuration. No explicit bitrate, sample point, SJW, or retry setting has been decoded. Standard USB enumeration SET_CONFIGURATION is not CAN configuration.
+
+**Decision:** do not prolong USB reverse engineering without a discriminating experiment. A different native CAN controller (e.g. TM4C123G LaunchPad with an external CAN transceiver) is a useful A/B diagnostic, not yet an approved migration. First compare a known-good alternative transceiver with the ESP32, keeping other conditions controlled, then compare an alternative controller using the same verified transceiver and read-only request. Borrow a board if available. Keep Studio and higher-level CANopen logic unchanged pending evidence. No production or motion release.
 
 ## 5. Findings and hypotheses
 
@@ -202,6 +220,8 @@ Raw files retained externally in the investigation conversation/local workstatio
 
 Controller terminal results for CAN-02–CAN-07 are recorded in the investigation conversation. The preceding driver/Studio evidence is summarized from reported test results; the raw frame and pulse files listed above were independently reprocessed for this document. Independent reconstruction uses nominal 40 ticks per bit, rejects non-integer runs outside 0.26-bit tolerance, destuffs and validates CRC before classifying observed ACK. It does not simulate the motor's actual sampling logic.
 
+Additional evidence: `J6_USB_Initialization.pcapng` (SHA-256 recorded in CAN-08). Original USB capture retained locally, not committed.
+
 ## 7. Reproduction commands
 
 Run in the respective tool directories using an ESP-IDF terminal and the Python environment. These commands are retained for reproducibility, not an instruction to rerun completed tests now.
@@ -222,7 +242,7 @@ Start analyzer capture before initiating controller test. Diagnostic firmware wa
 
 ## 8. Next steps and closure criteria
 
-- [ ] CAN-08: capture and inspect vendor USB initialization; identify configuration fields with supporting evidence.
+- [x] CAN-08: capture and inspect vendor USB enumeration and bulk exchanges; no CAN timing settings decoded.
 - [ ] Compare effective timing/retry policy if recoverable; retain undecoded fields explicitly.
 - [ ] If needed, design one controlled read-only experiment that isolates a remaining hypothesis (e.g., transceiver transmit path, confirmed timing settings or vendor physical baseline).
 - [ ] Validate a demonstrated fix over repeated read-only runs and representative joints; record exposure, attempts, counters and failures rather than declaring success from a single passing run.
@@ -248,3 +268,4 @@ Append a new dated entry; preserve prior results and correct inaccuracies explic
 | Date | Change |
 | --- | --- |
 | 2026-12-17 | Initial living record; consolidated vendor sniffing, Studio and TWAI comparisons, physical captures, failed dual-receiver attempt and successful repeat. Rechecked source logs; USB investigation remains pending. |
+| 2026-12-17 | CAN-08 USB capture parsed; controller migration not justified yet; alternative transceiver/controller A/B comparison prioritized. |
