@@ -1,7 +1,9 @@
-build/
+build*/
 *.csv
 *.log
+*.bin
 sdkconfig
 sdkconfig.old
+sdkconfig.sniffer_v2*
 .clangd
 __pycache__/

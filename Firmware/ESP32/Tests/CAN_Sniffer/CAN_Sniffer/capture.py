@@ -1,9 +1,16 @@
-﻿"""Receive-only serial capture. No serial commands sent to the ESP32."""
+"""CSN2 passive capture: save raw bytes first, decode after capture."""
 import argparse
 import csv
+import struct
 import time
 from pathlib import Path
 
+BAUD = 2_000_000
+MAGIC = b"CSN2"
+HEADER = struct.Struct("<4sBBHII")
+MAX_PAYLOAD = 10 + 128 * 17
+KEYS = ("frames", "errors", "state_changes", "read_fail", "queue_drops",
+        "exported_frames", "exported_events", "uart_fail", "queued")
 
 def classify(can_id, flags):
     if flags & 1:
@@ -29,64 +36,164 @@ def classify(can_id, flags):
     return "other/unknown"
 
 
-def main():
-    import serial
-    p = argparse.ArgumentParser()
-    p.add_argument("port")
-    p.add_argument("--seconds", type=float, default=90)
-    p.add_argument("--out", default="avatar_capture")
-    args = p.parse_args()
-    if args.seconds <= 0:
-        p.error("--seconds must be positive")
-    base = Path(args.out)
-    raw_path = base.with_suffix(".log")
-    csv_path = base.with_suffix(".csv")
-    s = serial.Serial(port=None, baudrate=115200, timeout=0.2)
-    s.dtr = False
-    s.rts = False
-    s.port = args.port
-    s.open()
-    print(f"Capturing {args.port} at 115200 baud for {args.seconds:g}s. Ctrl+C stops.")
-    print("Open the vendor software now. If no data appears, check wiring and reset only the isolated sniffer.")
-    deadline = time.monotonic() + args.seconds
+
+def checksum(data, seed=2166136261):
+    for b in data:
+        seed = ((seed ^ b) * 16777619) & 0xffffffff
+    return seed
+
+
+def packets(raw, d):
+    pos, last = 0, None
+    while pos < len(raw):
+        start = raw.find(MAGIC, pos)
+        if start < 0:
+            d["skipped_bytes"] += len(raw) - pos
+            break
+        d["skipped_bytes"] += start - pos
+        if len(raw)-start < HEADER.size:
+            d["tail_bytes"] += len(raw)-start
+            break
+        _, ver, kind, n, seq, h = HEADER.unpack_from(raw, start)
+        end = start+HEADER.size+n
+        if ver != 2 or kind not in (1, 2) or n > MAX_PAYLOAD:
+            d["invalid_headers"] += 1
+        elif end > len(raw):
+            d["truncated_candidates"] += 1
+        elif checksum(raw[start+HEADER.size:end], checksum(raw[start+4:start+12])) != h:
+            d["bad_checksums"] += 1
+        else:
+            if last is not None:
+                delta = (seq-last) & 0xffffffff
+                if 1 < delta < 0x80000000:
+                    d["missing_packets"] += delta-1
+                elif delta != 1:
+                    d["restarts_or_duplicates"] += 1
+            last = seq
+            d["valid_packets"] += 1
+            pos = end
+            yield kind, raw[start+HEADER.size:end]
+            continue
+        pos = start+1
+
+
+def events(body):
+    if len(body)<10:
+        raise ValueError("short batch")
+    base, count = struct.unpack_from("<QH", body)
+    if not 1 <= count <= 128:
+        raise ValueError("count")
+    pos, result = 10, []
+    for _ in range(count):
+        delta, word, tag = struct.unpack_from("<IIB", body, pos)
+        pos += 9
+        if tag <= 15:
+            flags, can_id = word >> 29, word & 0x1fffffff
+            n = 0 if flags & 2 else min(tag, 8)
+            if pos+n > len(body):
+                raise ValueError("short data")
+            result.append(("F", base+delta, can_id, tag, body[pos:pos+n], flags))
+            pos += n
+        elif tag == 16:
+            result.append(("E", base+delta, word))
+        elif tag == 32:
+            result.append(("S", base+delta, word & 255, word >> 8))
+        else:
+            raise ValueError("tag")
+    if pos != len(body):
+        raise ValueError("trailing data")
+    return result
+
+
+def decode(source, csv_path, log_path):
+    raw = source.read_bytes()
+    d = dict.fromkeys(("valid_packets","invalid_headers","bad_checksums","missing_packets",
+                       "restarts_or_duplicates","skipped_bytes","tail_bytes",
+                       "truncated_candidates","invalid_payloads"),0)
     frames = 0
-    pending = bytearray()
-    try:
-        with raw_path.open("xb") as raw, csv_path.open("x", newline="", encoding="utf-8") as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerow(["esp_us", "can_id_hex", "dlc", "data_hex", "flags", "inferred_role"])
-            while time.monotonic() < deadline:
-                chunk = s.read(min(max(s.in_waiting, 1), 8192))
-                if not chunk:
-                    continue
-                raw.write(chunk)
-                pending.extend(chunk)
-                lines = pending.split(b"\n")
-                pending = bytearray(lines.pop())
-                for line in lines:
-                    text = line.decode("ascii", errors="replace").strip()
-                    if text.startswith("F,"):
-                        fields = text.split(",")
-                        if len(fields) != 6:
-                            continue
-                        _, us, can_id, dlc, data, flags = fields
-                        try:
-                            role = classify(int(can_id, 16), int(flags))
-                            int(us); int(dlc); bytes.fromhex(data)
-                        except ValueError:
-                            continue
-                        writer.writerow([us, can_id, dlc, data, flags, role])
-                        frames += 1
-                    elif text.startswith(("STAT,", "SNIFFER_READY", "E,", "S,")):
-                        if text.startswith(("STAT,", "SNIFFER_READY")):
-                            print(text, flush=True)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        s.close()
-    print(f"Captured {frames} decoded frame rows. Files: {raw_path}, {csv_path}")
+    first = last = None
+    with csv_path.open("x",newline="",encoding="utf-8") as out, log_path.open("x",encoding="utf-8") as log:
+        writer = csv.writer(out)
+        writer.writerow(["esp_us","can_id_hex","dlc","data_hex","flags","inferred_role"])
+        for kind, body in packets(raw,d):
+            try:
+                if kind == 1:
+                    for e in events(body):
+                        if e[0] == "F":
+                            _,us,cid,dlc,data,flags = e
+                            writer.writerow([us,f"{cid:03X}",dlc,data.hex().upper(),flags,classify(cid,flags)])
+                            frames += 1
+                        else:
+                            log.write(",".join(map(str,e))+"\n")
+                else:
+                    us,*v = struct.unpack("<Q9I",body)
+                    last = dict(zip(KEYS,v))
+                    if first is None:
+                        first = last.copy()
+                    log.write(f"STAT,{us},"+",".join(f"{k}={v}" for k,v in last.items())+"\n")
+            except (ValueError,struct.error):
+                d["invalid_payloads"] += 1
+        log.write("HOST,"+",".join(f"{k}={v}" for k,v in d.items())+f",decoded_frames={frames}\n")
+        if first is not None:
+            log.write("FIRST_STAT,"+",".join(f"{k}={v}" for k,v in first.items())+"\n")
+    print(f"Decoded {frames:,} CAN frames.")
+    print("Host diagnostics:",d)
+    print("First ESP32 stats:",first)
+    print("Last ESP32 stats:",last)
+    if not d["valid_packets"]:
+        print("No valid binary packets. Check CSN2 firmware and USB-UART baud support.")
+    if any(d[k] for k in ("invalid_headers","bad_checksums","missing_packets","restarts_or_duplicates","invalid_payloads")):
+        print("WARNING: incomplete/corrupt serial stream.")
+    if first is not None and last is not None and any(last[k] != first[k] for k in ("queue_drops","read_fail","uart_fail")):
+        print("WARNING: firmware loss counters changed.")
+    return frames
 
 
-if __name__ == "__main__":
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("port",nargs="?")
+    p.add_argument("--seconds",type=float,default=90)
+    p.add_argument("--out",default="avatar_capture")
+    p.add_argument("--decode",type=Path,help="Decode an existing binary capture")
+    a=p.parse_args()
+    base=Path(a.out)
+    raw_path=a.decode or base.with_suffix(".bin")
+    csv_path,log_path=base.with_suffix(".csv"),base.with_suffix(".log")
+    for path in ([csv_path,log_path] if a.decode else [raw_path,csv_path,log_path]):
+        if path.exists():
+            p.error(f"Output exists: {path}; choose a new --out")
+    if not a.decode:
+        if not a.port or a.seconds<=0:
+            p.error("Provide port and positive duration")
+        import serial
+        s=serial.Serial(port=None,baudrate=BAUD,timeout=0.1)
+        s.dtr=False
+        s.rts=False
+        s.port=a.port
+        total=0
+        try:
+            s.open()
+            print(f"Capturing {a.port} at {BAUD} baud for {a.seconds:g}s. Ctrl+C stops.")
+            print("Close vendor device several seconds before ending capture.")
+            deadline=time.monotonic()+a.seconds
+            report=time.monotonic()+1
+            with raw_path.open("xb",buffering=256*1024) as f:
+                while time.monotonic()<deadline:
+                    chunk=s.read(min(max(s.in_waiting,1),65536))
+                    if chunk:
+                        f.write(chunk)
+                        total+=len(chunk)
+                    now=time.monotonic()
+                    if now>=report:
+                        print(f"Raw received: {total:,} bytes",flush=True)
+                        report=now+1
+        except KeyboardInterrupt:
+            pass
+        finally:
+            s.close()
+    decode(raw_path,csv_path,log_path)
+    print(f"Files: {raw_path}, {csv_path}, {log_path}")
+
+
+if __name__=="__main__":
     main()
-
