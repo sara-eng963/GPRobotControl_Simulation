@@ -4,7 +4,20 @@ Passive diagnostic only. No CAN TX APIs. Keep GPIO21 disconnected from transceiv
 ## Architecture
 Core 0: TWAI listen-only at 1 Mbit/s, interrupt callbacks enqueue frames/errors/state into 2048-event queue. Core 1: batched compact binary CSN2 output via UART0 TX ring at a selectable baud (default 921,600), yields to idle every iteration. FreeRTOS tick 1000 Hz. Task watchdog remains enabled. Host writes raw binary while capturing and decodes afterward. At 9800 frames/s with 8-byte payloads, event traffic is about 167 kB/s plus packet overhead; UART 8N1 theoretical capacity is 92.16 kB/s at 921600, 150 kB/s at 1500000, and 200 kB/s at 2000000. The default is a link-qualification rate, not a lossless full-bus guarantee. Actual USB bridge and CPU throughput require bench verification.
 
-## Build and capture (ESP-IDF PowerShell)
+## Desktop GUI (normal workflow)
+
+From this directory in the existing Python 3.13 environment:
+
+```powershell
+python -m pip install -r requirements.txt
+python sniffer_gui.py
+```
+
+Select the sniffer serial port (e.g. COM3) and the UART baud matching the flashed firmware (GUI defaults to 1500000; firmware build defaults to 921600). Close serial monitor, Start, then open vendor software. Close the vendor device several seconds before Stop. Copy log copies the entire in-memory session, including frame DLC, ESP timestamps, inferred role, error/state events and integrity diagnostics. The live view retains the latest 10,000 lines for responsiveness. No capture files are created automatically. Starting a new session, Clear or closing the application discards the prior log after confirmation. An explicit limit of 500,000 log lines stops capture rather than silently losing old data; a final buffered read and diagnostics may extend that limit slightly. Capture is read-only; no serial commands or CAN transmissions are made. The firmware and physical TX isolation requirements remain unchanged. The GUI does not replace a wire-level ACK analyzer.
+
+The original CLI remains available for raw capture, replay and link qualification when needed. Existing local captures are not deleted. Run decoder tests with `python -m unittest -v test_capture test_stream_decoder`. GUI throughput and clipboard capacity require bench verification at the actual serial rate.
+
+## Build and capture (legacy CLI / ESP-IDF PowerShell)
  ```powershell
 $env:IDF_TARGET="esp32"
 idf.py -B D:/sniffer_b921 "-DSDKCONFIG=sdkconfig.sniffer_v2" "-DSNIFFER_UART_BAUD=921600" -p COM3 flash
