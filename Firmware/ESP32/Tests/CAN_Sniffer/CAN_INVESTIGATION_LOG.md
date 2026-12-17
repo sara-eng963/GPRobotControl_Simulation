@@ -1,0 +1,250 @@
+# CAN communication investigation — AVATAR robot joints
+
+**Status:** Open — intermittent CAN transmission failure; root cause not established.  
+**Last updated:** 2026-12-17 (Cairo)  
+**Scope:** J6 (node 6), comparison with J1–J3 and related J4/J5 evidence.  
+**Release status:** Read-only diagnostics only; no motion qualification for J6.
+
+## 1. Objective and current conclusion
+
+Determine why J6 communicates with the manufacturer's USB-CAN adapter but intermittently fails with the ESP32/SN65HVD230 controller. Identify the actual cause before changing the production communication backend.
+
+The failure occurs outside Robot Studio, using both ESP-IDF TWAI driver APIs. A physical digital capture confirms that an ACK is absent at the primary receiver; a subsequent capture confirms the same missing ACK at a second independent receiver. The request reconstructed at both receiver outputs has a valid CAN CRC. These observations make an isolated primary RXD receiver fault less likely, but do not establish what J6 sampled internally, why it failed to acknowledge, or whether the manufacturer's adapter uses different timing or retries.
+
+## 2. Test configuration
+
+| Item | Configuration |
+| --- | --- |
+| Controller | ESP32-WROOM-32, COM3 (CP210x) |
+| Analyzer | Second ESP32, COM4 (CH340) |
+| SDK | ESP-IDF v6.1; observed SDK revision fff9895c82d744c7237be8847347bdd1b07c6643 |
+| CAN transceivers | SN65HVD230, 3.3 V |
+| Primary TX/RX | GPIO21 / GPIO22 |
+| CAN bitrate | 1 Mbit/s, classical CAN |
+| Termination | Two 120-ohm ends; approximately 60 ohms across CANH/CANL previously measured; verify after topology changes |
+| Device | AVATAR J6, node 6; nominal 24 V setup |
+| Diagnostic request | Standard ID 0x606, DLC 8, data 40 16 10 01 00 00 00 00 |
+| Object | SDO upload 0x1016:01, heartbeat consumer |
+| Successful value | 0x007F03E8 |
+| Entry guard | SDO 0x6041:00, statusword observed 0x0434; valid heartbeat required |
+
+Independent physical torque inhibition, independent cutoff, secured hardware and a sole active controller are required for diagnostic transmission. The standalone comparison issues no writes, NMT, SYNC or application retries; it stops at the first fault. Make wiring changes with affected hardware deenergized. Do not infer mechanical safety from a statusword alone.
+
+## 3. Repository tools
+
+| Tool | Purpose | Implementation reference |
+| --- | --- | --- |
+| [CAN_Sniffer](CAN_Sniffer/) | Passive frame capture, GUI and export | [9d46366](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/9d4636642b3e5a536797fbecba3164f50d87ccce) |
+| [CAN_Driver_Comparison](CAN_Driver_Comparison/) | Identical read-only campaign using modern or legacy TWAI | [ad03969](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/ad03969b03fad6288ffcdf60a190302410e958e7), [d339dab](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/d339dabaae98e665a0af91f1fc41ea7c14238e47) |
+| [CAN_Physical_Analyzer](CAN_Physical_Analyzer/) | Input-only RMT pulse capture on GPIO32 and GPIO33 | [796d439](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/796d439e14549bd73f73dfc599c886b625f80c65), [c105b73](https://github.com/sara-eng963/GPRobotControl_Simulation/commit/c105b73941ad64bb9fb313211798ae3ae9281a3c) |
+
+Build issues resolved during investigation: legacy component dependency declaration; Windows nested build path (external build directory); RMT resolution getter unavailable in installed public SDK headers. Analyzer banner reports requested 40 MHz, not independently measured clock resolution.
+
+## 4. Experiment register
+
+All entries below are from the 2026-12-17 investigation. Counts include the statusword entry request unless otherwise specified.
+
+| ID | Experiment | Observed outcome | Disposition |
+| --- | --- | --- | --- |
+| CAN-01 | Vendor USB-CAN + passive ESP32 frame sniffer | Vendor software communicated; 503,875 decoded frames in 60.400036 s | Baseline; not ACK-level evidence |
+| CAN-02 | Studio J6 detect / initialize | Detect succeeded; initialization stopped on bit error, 35/36 transmissions successful | Not an ACK-only event |
+| CAN-03 | Modern TWAI standalone | 63/64 confirmed, request 64 failed, ACK flag 0x10 | Reproduced |
+| CAN-04 | Legacy TWAI standalone | 48/49 confirmed, request 49 failed, alert 0x600 | Reproduced TX failure; subtype unavailable |
+| CAN-05 | TXD + RXD physical capture | 37/38 successful, request 38 failed; missing ACK at RXD | Physical digital evidence |
+| CAN-06 | Dual RXD first attempt | Entry heartbeat/bus guard stopped test, zero application transmissions | Inconclusive; receive-path connection issue suspected |
+| CAN-07 | Dual RXD repeat | 14/15 successful, request 15 failed; both receivers observed missing ACK | Physical digital evidence |
+| CAN-08 | Vendor USB initialization capture | Wireshark USBPcap interface visible; new capture not yet acquired | Pending |
+
+### CAN-01 — Vendor frame-level baseline
+
+Manufacturer USB-CAN active; ESP32 passive/listen-only, TXD held recessive. The GUI was operated at requested UART baud 1,500,000. Frame timestamps are ESP32 timestamps, not calibrated physical SOF timestamps.
+
+| CAN ID | DLC | Captured frames |
+| --- | ---: | ---: |
+| 0x606 | 4 | 251,706 |
+| 0x586 | 8 | 251,237 |
+| 0x386 | 8 | 464 |
+| 0x186 | 6 | 320 |
+| 0x600 | 4 | 114 |
+| 0x706 | 1 | 18 |
+| 0x606 | 8 | 16 |
+| **Total** | | **503,875** |
+
+Of the 16 eight-byte 0x606 frames, 12 were SDO uploads and four were downloads. Vendor software also used four-byte SDO upload requests. Captured download payloads (historical observation, not a procedure to replay):
+
+| Payload | Meaning |
+| --- | --- |
+| 2F 60 60 00 03 00 00 00 | Mode 3 selection |
+| 2B 40 60 00 0F 00 00 00 | Controlword 0x000F |
+| 23 FF 60 00 64 00 00 00 | Target velocity raw 100 |
+| 23 FF 60 00 00 00 00 00 | Target velocity raw 0 |
+
+No terminal disable was captured in the bounded log; do not interpret this as evidence that none was sent.
+
+**Exact matching request verified from raw export:**
+
+| Source line | Request timestamp (us) | Request | Matching response delay |
+| ---: | ---: | --- | ---: |
+| 19393 | 709148413 | 606#4016100100000000 | 151 us |
+| 19395 | 709164088 | 606#4016100100000000 | 167 us |
+
+Both matching replies were on 0x586 for 0x1016:01. Thus the failing request format is demonstrably used successfully by the vendor software. The passive export alone cannot establish ACK slot behavior, physical retries or absence of all bus errors. First and last reported cumulative error counts were both 1; no increment between those samples. Last reported queue drops and UART failures were zero, but 59 events remained queued at the final STAT and the export flagged bytes outside complete packets. GUI retention boundary limits interpretation.
+
+### CAN-02 — Studio baseline
+
+J6 detection succeeded. Entry state included NMT 05, mode 3, CW 0000, SW 0434, alarm 0000 and SYNC 0. Initialization subsequently failed on the 0x1016:01 read above, reporting bit error flags 0x02, TEC 8, REC 0, 35/36 successful transmissions, and INIT_ACK_RECOVERY blocked because the error was not ACK-only. No claim that this event was a pure ACK failure.
+
+### CAN-03 / CAN-04 — Driver comparison
+
+Same node, request, single-shot setting and 100 ms minimum spacing; planned 222 test reads after statusword entry. Normal ACK-required mode, no self-test.
+
+| Metric | Modern | Legacy |
+| --- | --- | --- |
+| Successful test reads (excluding entry) | 62 | 47 |
+| Attempts including entry | 64 | 49 |
+| Confirmed including entry | 63 | 48 |
+| Fault flags | 0x00000010 | 0x00000600 |
+| Error subtype | ACK | Not exposed by diagnostic API |
+| TEC / REC | 8 / 0 | 8 / 0 |
+| Bus errors | 1 | 1 |
+| Matched reply after failed TX | No | No |
+
+Modern successful read latency approximately 286–369 us; legacy approximately 996–1004 us. These timestamps originate at different software layers (ISR vs task dequeue); they are not a valid physical latency comparison.
+
+Conclusion: failure is not unique to Studio or the modern API. Both APIs use the same ESP32 CAN controller and physical interface. The legacy alert does not independently prove its exact error subtype. The test does not rule out shared hardware, timing, or driver behavior. A switch to legacy is not justified by these results.
+
+### CAN-05 — First physical-layer digital capture
+
+**Source:** j6_rmt_01.log. Analyzer COM4 GPIO32 connected to primary GPIO21 (TXD); GPIO33 to primary GPIO22 (RXD); common logic ground. Both inputs only. No direct CANH/CANL connection to ESP32 GPIO.
+
+RMT requested 40 MHz (nominal 25 ns ticks), 50 ns filter, 12 us idle cutoff, 192 symbols per channel, UART 921600. Reconstruct standard frames from pulse durations, remove CAN stuff bits, check CRC-15 polynomial 0x4599 and inspect the observed ACK slot. Unobserved terminal levels must not be fabricated.
+
+| Measurement | Result |
+| --- | --- |
+| Controller attempts / successes | 38 / 37 |
+| Controller failed sequence | 38 |
+| Error flags | 0x10, ACK only |
+| TEC / REC | 8 / 0 |
+| TXD pulse records / RXD pulse records | 1,562 / 1,651 |
+| RXD CRC-valid 0x606 frames | 38 |
+| RXD ACK dominant / recessive | 37 / 1 |
+| Failed data / CRC | 4016100100000000 / valid |
+| Successful preceding ACK duration | 40 ticks (nominal 1.00 us) |
+| Failed TXD error flag | 240 ticks (nominal 6.00 us) |
+| Failed RXD / TXD raw source lines | 507 / 508 |
+
+The controller reported a real missing ACK at its RXD input, not merely an unsupported software error label. The digital capture does not certify analog voltages or the motor's reception.
+
+### CAN-06 — First dual-receiver attempt (invalid for ACK comparison)
+
+**Source:** j6_dual_rx_01(1).log. Replace the analyzer TXD input with spare transceiver RXD. Hold spare TXD at 3.3 V; both receivers share the CAN bus and ground. Keep primary RXD connected to controller GPIO22 and analyzer GPIO33.
+
+The controller stopped with ENTRY_HEARTBEAT_OR_BUS, attempts=0, rx=0, TEC=0, REC=0. Host captured 1,577 spare and 1,594 primary pulse records. Spare channel contained recognizable CRC-valid CAN frames (including 0x186 and 0x386); primary channel was mostly non-decodable. Analyzer counters included historical drops before this capture, so absolute counter values cannot be attributed to this run. A receive-path wiring/contact issue was suspected; operator subsequently reported correcting wiring. Exact defective connection was not independently identified. No ACK conclusion from this attempt.
+
+### CAN-07 — Dual-receiver repeat
+
+**Source:** j6_dual_rx_03.log. Same intended topology as CAN-06, after operator wiring correction and analyzer reset.
+
+| Measurement | Primary RXD (log RX, GPIO33) | Spare RXD (log TX, GPIO32) |
+| --- | ---: | ---: |
+| Pulse records | 1,713 | 1,610 |
+| CRC-valid 0x606 request frames | 14 | 14 |
+| Observed dominant ACK | 13 | 13 |
+| Observed recessive ACK | 1 | 1 |
+| Failed request CRC | Valid | Valid |
+| Failed request data | 4016100100000000 | 4016100100000000 |
+| Failed request burst number | 777 | 674 |
+| ISR end timestamp (us) | 30550648 | 30550675 |
+| Failed request source line | 1173 | 1174 |
+
+Controller: 15 attempts, 14 successful (13 test reads plus entry), sequence 15 failed; ACK=1, bit=0, flags=0x10, TEC=8, REC=0, bus_errors=1. One attempted request was not reconstructed as a complete CRC-valid frame by either analyzer channel. The 14 observed frames must not be mistaken for all 15 attempts. Final failed request is correlated by ID, payload, timing, ordering and the terminal fault; burst sequence numbers are not aligned across channels.
+
+For the preceding successful request (raw lines 1164–1165), ACK pulse widths were 40 and 39 ticks (nominal 1.000 and 0.975 us). Both failed-request records show the same recessive ACK slot followed by a dominant error interval, approximately 315 and 314 ticks respectively. ISR end timestamp difference is not a measured physical propagation delay.
+
+Host reported no sequence discontinuities or malformed records; reported full, drop, arm-fail and UART-fail counters remained zero. However, RMT has rearm blind intervals and independent channels, and the primary channel showed extra malformed/idle captures during the setup period (approximately 18–23 s analyzer uptime). No claim of lossless acquisition or perfect wiring throughout.
+
+**Finding:** an isolated primary RXD receive-path fault is less likely as the explanation for the original ACK error, since two independent receivers observed the same missing ACK. A common bus/transmit-side problem, motor reception/timing or shared electrical issue remains possible.
+
+### CAN-08 — USB-CAN reverse engineering (pending)
+
+At the last checkpoint, Wireshark 4.6.9 was open and USBPcap1 was visible in the capture interfaces. The screenshot also shows an existing AVATAR_J6_Capture.pcapng in recent files; its contents have not been inspected and it is not evidence for a decoded configuration. No new USB packets or adapter bit-timing values have been established.
+
+Decision: defer further dual-receiver vendor experiments for now to reduce wiring complexity. Inspect USB initialization first with the adapter connected to PC via USB only and CAN disconnected. Identify adapter interface, USB endpoints, initialization/configuration transfers and any status/readback. Determine which values are decoded with evidence versus unknown vendor fields. USB traffic alone may not expose effective bit timing, electrical behavior or automatic retries; those may require later controlled comparison.
+
+## 5. Findings and hypotheses
+
+| Statement | Assessment |
+| --- | --- |
+| ESP32 can communicate with AVATAR joints J1–J3 | Previously demonstrated; not a universal compatibility guarantee |
+| Vendor adapter communicates with J6 | Confirmed by frame capture and operator observation |
+| Exact eight-byte SDO request is invalid | Contradicted by matching vendor and ESP32 successful replies |
+| Failure requires high CAN traffic or motion | Not supported; reproduced in sparse read-only campaign |
+| Modern TWAI API alone causes failure | Weakened by legacy reproduction |
+| Primary receive transceiver alone loses ACK | Weakened by independent dual RXD observation |
+| J6 receives every bit exactly as observed at local RXD | Not established |
+| Different effective sample point/SJW/clock tolerance or transmit waveform | Open hypotheses |
+| Motor-side receiver/firmware behavior | Open hypothesis |
+| Vendor adapter silently retries | Open hypothesis; not demonstrated |
+| Root cause resolved / motion qualified | No |
+
+J1–J3 and J6 are not identical drive models. Differences in internal CAN hardware, timing or firmware are plausible but unverified. Do not attribute the issue to a specific component without discriminating evidence.
+
+## 6. Evidence manifest
+
+Raw files retained externally in the investigation conversation/local workstation; not committed with this document. SHA-256 fingerprints calculated from the available uploaded files on 2026-12-17.
+
+| Evidence filename | SHA-256 |
+| --- | --- |
+| Pasted text(20261217-180410).txt | 12a3c56948ba4dcfb3517a6100fb17974cc52b3a213858be27fbe97cf0ac69a5 |
+| j6_rmt_01.log | 20de911d64e61c80dacb7b3171ec1b42854d1787e52408b4cf70b8c13d90a8a4 |
+| j6_dual_rx_01(1).log | 7308c8a560b6cbca83961747f2f91309a06503d011ebefef05f6a9ce3ad0b16c |
+| j6_dual_rx_03.log | 6335ac0cbd4d9b6b2183223280123eef8883b84526128e31c6c099afa9eb7e3c |
+
+Controller terminal results for CAN-02–CAN-07 are recorded in the investigation conversation. The preceding driver/Studio evidence is summarized from reported test results; the raw frame and pulse files listed above were independently reprocessed for this document. Independent reconstruction uses nominal 40 ticks per bit, rejects non-integer runs outside 0.26-bit tolerance, destuffs and validates CRC before classifying observed ACK. It does not simulate the motor's actual sampling logic.
+
+## 7. Reproduction commands
+
+Run in the respective tool directories using an ESP-IDF terminal and the Python environment. These commands are retained for reproducibility, not an instruction to rerun completed tests now.
+
+```powershell
+# CAN_Driver_Comparison: select one variant at a time
+idf.py -B D:/b/can_modern "-DSDKCONFIG=sdkconfig.modern" "-DDRIVER_VARIANT=modern" -p COM3 build flash monitor
+idf.py -B D:/b/can_legacy "-DSDKCONFIG=sdkconfig.legacy" "-DDRIVER_VARIANT=legacy" -p COM3 build flash monitor
+
+# CAN_Physical_Analyzer
+idf.py -B D:/b/can_phys -p COM4 build flash
+python capture.py COM4 --seconds 75 --out <unique-run-name>.log
+python decode.py --selftest
+python decode.py <unique-run-name>.log
+```
+
+Start analyzer capture before initiating controller test. Diagnostic firmware waits for manual r; do not arm without the required independent inhibition and wiring checks. The firmware must stop on the first failed request; preserve the log. Use a unique capture filename and never overwrite an earlier record. Angle-bracket placeholders above must be replaced with actual filenames.
+
+## 8. Next steps and closure criteria
+
+- [ ] CAN-08: capture and inspect vendor USB initialization; identify configuration fields with supporting evidence.
+- [ ] Compare effective timing/retry policy if recoverable; retain undecoded fields explicitly.
+- [ ] If needed, design one controlled read-only experiment that isolates a remaining hypothesis (e.g., transceiver transmit path, confirmed timing settings or vendor physical baseline).
+- [ ] Validate a demonstrated fix over repeated read-only runs and representative joints; record exposure, attempts, counters and failures rather than declaring success from a single passing run.
+- [ ] Separately qualify integration and motion safety before enabling J4–J6.
+
+### Template for future experiments
+
+Append a new dated entry; preserve prior results and correct inaccuracies explicitly.
+
+- **ID / date / operator:**
+- **Hypothesis and predicted distinguishing outcome:**
+- **Firmware commit / hardware / wiring / bitrate / termination:**
+- **Procedure and independent inhibition:**
+- **Raw evidence file(s) and SHA-256:**
+- **Measured readings, attempted/confirmed counts, flags, TEC/REC:**
+- **Capture coverage and limitations:**
+- **Result:** confirmed / contradicted / inconclusive.
+- **Interpretation and next action:**
+- **Any changes to earlier conclusions:**
+
+## 9. Change history
+
+| Date | Change |
+| --- | --- |
+| 2026-12-17 | Initial living record; consolidated vendor sniffing, Studio and TWAI comparisons, physical captures, failed dual-receiver attempt and successful repeat. Rechecked source logs; USB investigation remains pending. |
