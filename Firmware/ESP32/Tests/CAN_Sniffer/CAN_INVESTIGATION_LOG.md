@@ -235,6 +235,29 @@ Passing profiles: 303/303 logical requests including entry, no detected ACK erro
 
 Interpretation: SJW3 at 81.25% and SJW4 at 75% are promising timing candidates using existing hardware, not qualified fixes. At 16 MHz these represent 187.5 ns and 250 ns maximum resynchronization adjustment. Baseline and SJW2 failed, but SJW1 with 20ms spacing passed; sequential short trials cannot isolate causality, time-dependent variation or heartbeat phase. No proof of specific clock mismatch, physical defect, or vendor timing. Next: repeat baseline and SJW3/SJW4 at identical 100 ms gap and count (222), interleave trials to reduce order bias, retry disabled. Preserve separate per-profile counts; only extend after reproducibility. No motor power cycling or motion required. Raw file not supplied; evidence is conversation transcript.
 
+### CAN-12 — V2 matrix repeat (2026-12-17)
+
+Operator-supplied GUI report, campaign 23:37:25 local time. Same nominal profiles and firmware as CAN-11; count increased to 222 repeated uploads per profile. Full sequential matrix repeated rather than proposed interleaved confirmation. All executed profiles stopped; no passing configuration. Heartbeat state 5 observed at entry for every profile. No independent raw capture/hash.
+
+| Profile | Repeated valid / 222 | Total attempted / confirmed (including entry) | Terminal reason / LEC | Peak TEC / REC |
+| --- | ---: | --- | --- | --- |
+| 0 baseline | 9 | 11/10 | CAN_ERROR / 4 | 8/0 |
+| 1 62.5% | 8 | 10/9 | CAN_ERROR / 4 | 8/0 |
+| 2 68.75% | 9 | 11/10 | ACK / 3 | 8/0 |
+| 3 75% | 0 | 1/0 | ACK / 3 | 8/0 |
+| 4 87.5% | 6 | 8/7 | ACK / 3 | 8/0 |
+| 5 SJW2 | 0 | 2/1 | ACK / 3 | 8/0 |
+| 6 SJW3 | 8 | 10/9 | CAN_ERROR / 4 | 8/0 |
+| 7 SJW4 | 1 | 3/2 | CAN_ERROR / 4 | 8/0 |
+| 8 20ms | 8 | 10/9 | CAN_ERROR / 4 | 8/0 |
+| 9 5ms | 97 | 99/98 | ACK / 3 | 8/0 |
+| 10 retry | 3 | 5/4 | CAN_ERROR / 4 | 12/0 |
+| 11 DLC4 | not run | — | queue stopped | — |
+
+All three earlier passing configurations failed on repeat. Increased SJW and 20 ms spacing therefore do not establish a reproducible fix. Auto retry observed one recovered transaction but ended with BIT1 and TEC12, no REC. Successful response ranges overall 290–330 us (single-shot), 323–431 us (retry); 5 ms profile actual gap 5024–9733 us. CAN disabled confirmed after each profile. DLC4 remains untested because the retry profile terminated the queue.
+
+Next: select the previously unexecuted DLC4 vendor-style profile individually, retaining independent torque inhibition and existing wiring. Compare with baseline at identical timing, but note a passing run needs repetition and cannot establish causality. Do not continue arbitrary timing sweeps or qualify motion. If DLC4 is unsupported or fails, pursue controlled comparison with known-working joint and physical-layer measurements, including actual signal at motor connector and vendor adapter baseline if equipment is available. No proof yet of root cause. No motor power cycle required for DLC4 test.
+
 ## 5. Findings and hypotheses
 
 | Statement | Assessment |
