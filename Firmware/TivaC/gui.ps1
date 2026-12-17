@@ -3,10 +3,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
-$names=@('Baseline 81.25%','Sample 62.5%','Sample 68.75%','Sample 75%','Sample 87.5%','SJW 2 @81.25%','SJW 3 @81.25%','SJW 4 @75%','20 ms gap','5 ms gap','Bounded auto retry','DLC4 vendor-style')
+$names=@('Baseline 81.25%','Sample 62.5%','Sample 68.75%','Sample 75%','Sample 87.5%','SJW 2 @81.25%','SJW 3 @81.25%','SJW 4 @75%','20 ms gap','5 ms gap','Bounded auto retry','DLC4 vendor-style','Silent loopback RAM','Silent loopback Basic','80 MHz PLL baseline')
 $nl=[Environment]::NewLine
 $form=New-Object Windows.Forms.Form
-$form.Text='Tiva C | J6 CAN characterization'
+$form.Text='Tiva C | J6 embedded characterization V3'
 $form.Size=New-Object Drawing.Size(1200,780)
 $form.MinimumSize=New-Object Drawing.Size(950,650)
 $form.StartPosition='CenterScreen'
@@ -107,7 +107,7 @@ function Begin-Queue($ids) {
 function Handle-Line([string]$line) {
     if(-not $line){return}
     Write-Log $line
-    if($line -eq 'READY,V=2,CAN_DISABLED') {
+    if($line -eq 'READY,V=3,CAN_DISABLED') {
         $script:ready=$true
         if($script:running) {
             if($script:active -ge 0) {
@@ -156,7 +156,7 @@ $connect.Add_Click({
             $script:serial=New-Object IO.Ports.SerialPort $ports.Text,115200,None,8,One
             $script:serial.WriteTimeout=500; $script:serial.Open()
             $script:buffer=''; $script:ready=$false
-            $status.Text='Connected; waiting for V2 READY (reset board if needed)'
+            $status.Text='Connected; waiting for V3 READY (reset board if needed)'
             Send-Text ("?" + [char]10)
         }
     }catch{Write-Log "CONNECT_FAILED: $_"; $status.Text='Connection failed'}
@@ -164,7 +164,7 @@ $connect.Add_Click({
 })
 $confirm.Add_CheckedChanged({Update-Controls})
 $single.Add_Click({Begin-Queue @($choice.SelectedIndex)})
-$all.Add_Click({Begin-Queue @(0..11)})
+$all.Add_Click({Begin-Queue @(12,13,0,14,11)})
 $stop.Add_Click({Request-Stop})
 $copy.Add_Click({
     try{

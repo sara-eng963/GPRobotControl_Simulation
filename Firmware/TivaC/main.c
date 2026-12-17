@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "inc/hw_memmap.h"
+#include "inc/hw_types.h"
+#include "inc/hw_can.h"
+#include "inc/hw_gpio.h"
+#include "inc/hw_sysctl.h"
 #include "driverlib/sysctl.h"
 #include "driverlib/gpio.h"
 #include "driverlib/pin_map.h"
@@ -30,12 +34,32 @@ static const Profile profiles[] = {
     {11,4,1,8,0,100000}, {13,2,1,8,0,100000},
     {12,3,2,8,0,100000}, {12,3,3,8,0,100000}, {11,4,4,8,0,100000},
     {12,3,1,8,0,20000}, {12,3,1,8,0,5000},
-    {12,3,1,8,1,100000}, {12,3,1,4,0,100000}
+    {12,3,1,8,1,100000}, {12,3,1,4,0,100000},
+    {12,3,1,8,0,100000}, {12,3,1,8,0,100000}, {12,3,1,8,0,100000}
 };
 static const Profile *p;
 static uint32_t ack_events,recovered,peak_tec,peak_rec,min_reply,max_reply;
 static uint32_t last_tx,min_gap,max_gap;
 static bool tx_seen,cancel;
+static bool basic,loopback;
+static uint32_t sysclk=16000000u, ticks_us=16u, prescale=1u;
+#define R(off) HWREG(BASE+(off))
+#define G(off) HWREG(GPIO_PORTB_BASE+(off))
+static uint32_t first[17], previous_err;
+static bool first_seen;
+static void capture_first(uint32_t sts,uint32_t err) {
+    if (first_seen) return;
+    first_seen=true;
+    first[0]=TimerValueGet(TIMER0_BASE,TIMER_A);
+    first[1]=attempts; first[2]=sts; first[3]=err;
+    first[4]=R(CAN_O_CTL); first[5]=R(CAN_O_TST);
+    first[6]=R(CAN_O_TXRQ1); first[7]=R(CAN_O_NWDA1);
+    first[8]=R(CAN_O_IF1CRQ); first[9]=R(CAN_O_IF2CRQ);
+    first[10]=R(CAN_O_IF1ARB1); first[11]=R(CAN_O_IF1ARB2);
+    first[12]=R(CAN_O_IF1MCTL);
+    first[13]=R(CAN_O_IF1DA1); first[14]=R(CAN_O_IF1DA2);
+    first[15]=R(CAN_O_IF1DB1); first[16]=R(CAN_O_IF1DB2);
+}
 static void poll_cancel(void) {
     while (UARTCharsAvail(UART0_BASE))
         if (UARTCharGetNonBlocking(UART0_BASE)=='!') cancel=true;
@@ -46,7 +70,7 @@ static void out(const char *s) {
 }
 static uint32_t now(void) { return TimerValueGet(TIMER0_BASE, TIMER_A); }
 static bool elapsed(uint32_t start, uint32_t us) {
-    return (uint32_t)(now() - start) >= us * TICKS_US;
+    return (uint32_t)(now() - start) >= us * ticks_us;
 }
 static void enable(uint32_t p) {
     SysCtlPeripheralEnable(p);
@@ -66,6 +90,29 @@ static void setup_console(void) {
     TimerLoadSet(TIMER0_BASE, TIMER_A, UINT32_MAX);
     TimerEnable(TIMER0_BASE, TIMER_A);
 }
+static void audit(void) {
+    char line[320];
+    snprintf(line,sizeof(line),"AUDIT,sysclk_config=%lu,DID0=%08lX,DID1=%08lX,RCC=%08lX,RCC2=%08lX,CTL=%08lX,BIT=%08lX,BRPE=%08lX,TST=%08lX\r\n",
+        (unsigned long)SysCtlClockGet(),(unsigned long)HWREG(SYSCTL_DID0),(unsigned long)HWREG(SYSCTL_DID1),
+        (unsigned long)HWREG(SYSCTL_RCC),(unsigned long)HWREG(SYSCTL_RCC2),(unsigned long)R(CAN_O_CTL),
+        (unsigned long)R(CAN_O_BIT),(unsigned long)R(CAN_O_BRPE),(unsigned long)R(CAN_O_TST));
+    out(line);
+    snprintf(line,sizeof(line),"GPIO,AFSEL=%08lX,PCTL=%08lX,DEN=%08lX,AMSEL=%08lX,DIR=%08lX,DR2R=%08lX,DR4R=%08lX,DR8R=%08lX,PUR=%08lX,PDR=%08lX\r\n",
+        (unsigned long)G(GPIO_O_AFSEL),(unsigned long)G(GPIO_O_PCTL),(unsigned long)G(GPIO_O_DEN),
+        (unsigned long)G(GPIO_O_AMSEL),(unsigned long)G(GPIO_O_DIR),(unsigned long)G(GPIO_O_DR2R),
+        (unsigned long)G(GPIO_O_DR4R),(unsigned long)G(GPIO_O_DR8R),(unsigned long)G(GPIO_O_PUR),(unsigned long)G(GPIO_O_PDR));
+    out(line);
+}
+static void report_first(void) {
+    if (!first_seen) {out("FIRST_ERROR,none_observed=1\r\n");return;}
+    const char *keys[]={"tick","seq","STS","ERR","CTL","TST","TXRQ1","NWDA1","IF1CRQ","IF2CRQ","IF1ARB1","IF1ARB2","IF1MCTL","DA1","DA2","DB1","DB2"};
+    char line[64];
+    out("FIRST_ERROR");
+    for (unsigned i=0;i<17;i++) {
+        snprintf(line,sizeof(line),",%s=0x%08lX",keys[i],(unsigned long)first[i]);out(line);
+    }
+    out("\r\n");
+}
 static void mark_fault(const char *why) {
     if (!fault) reason = why;
     fault = true;
@@ -73,8 +120,12 @@ static void mark_fault(const char *why) {
 static void read_status(bool *tx_ok) {
     poll_cancel();
     if (cancel) mark_fault("CANCELLED");
-    uint32_t s = CANStatusGet(BASE, CAN_STS_CONTROL);
-    uint32_t lec = s & CAN_STATUS_LEC_MSK;
+    uint32_t s=R(CAN_O_STS);
+    uint32_t e=R(CAN_O_ERR);
+    uint32_t lec=s&CAN_STATUS_LEC_MSK;
+    if ((lec>=1u&&lec<=6u)||e!=previous_err||(s&0xe0u)) capture_first(s,e);
+    previous_err=e;
+    R(CAN_O_STS)=7u;
     if (s & CAN_STATUS_TXOK) {
         if (tx_ok) *tx_ok = true;
     }
@@ -163,25 +214,34 @@ static void can_setup(void) {
         .ui32SyncPropPhase1Seg = p->t1,
         .ui32Phase2Seg = p->t2,
         .ui32SJW = p->sjw,
-        .ui32QuantumPrescaler = 1
+        .ui32QuantumPrescaler = prescale
     };
     CANBitTimingSet(BASE, &timing);
     CANRetrySet(BASE, p->retry != 0);
-    rx_setup(SDO_OBJ, 0x580u+NODE, 8);
-    rx_setup(HB_OBJ, 0x700u+NODE, 1);
+    if (loopback) {
+        R(CAN_O_CTL)|=CAN_CTL_TEST;
+        uint32_t mode=CAN_TST_SILENT|CAN_TST_LBACK|(basic?CAN_TST_BASIC:0u);
+        R(CAN_O_TST)=mode;
+        if ((R(CAN_O_TST)&0x7cu)!=mode) {mark_fault("TEST_MODE_READBACK");return;}
+    }
+    if (!basic) {
+        rx_setup(SDO_OBJ,loopback?0x600u+NODE:0x580u+NODE,8);
+        if (!loopback) rx_setup(HB_OBJ,0x700u+NODE,1);
+    }
     CANBitTimingGet(BASE, &timing);
     char line[180];
     snprintf(line, sizeof(line), "TIMING,clock=%lu,prescaler=%lu,tseg1=%lu,tseg2=%lu,sjw=%lu,retry=%u\r\n",
-        (unsigned long)CLOCK_HZ, (unsigned long)timing.ui32QuantumPrescaler,
+        (unsigned long)sysclk, (unsigned long)timing.ui32QuantumPrescaler,
         (unsigned long)timing.ui32SyncPropPhase1Seg, (unsigned long)timing.ui32Phase2Seg,
         (unsigned long)timing.ui32SJW, (unsigned)CANRetryGet(BASE));
     out(line);
-    if (timing.ui32QuantumPrescaler != 1 || timing.ui32SyncPropPhase1Seg != p->t1 ||
+    if (SysCtlClockGet()!=sysclk || timing.ui32QuantumPrescaler != prescale || timing.ui32SyncPropPhase1Seg != p->t1 ||
         timing.ui32Phase2Seg != p->t2 || timing.ui32SJW != p->sjw || CANRetryGet(BASE) != (p->retry != 0)) {
         mark_fault("CONFIG_READBACK");
         return;
     }
-    (void)CANStatusGet(BASE, CAN_STS_CONTROL);
+    audit();
+    R(CAN_O_STS)=7u;
     CANEnable(BASE);
 }
 static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
@@ -195,7 +255,7 @@ static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
     uint32_t value = 0, reply_us = 0;
     uint32_t start = now();
     if (tx_seen) {
-        uint32_t gap=(start-last_tx)/TICKS_US;
+        uint32_t gap=(start-last_tx)/ticks_us;
         if (gap<min_gap) min_gap=gap;
         if (gap>max_gap) max_gap=gap;
     }
@@ -219,7 +279,7 @@ static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
                 value = (uint32_t)d[4] | ((uint32_t)d[5]<<8) |
                         ((uint32_t)d[6]<<16) | ((uint32_t)d[7]<<24);
                 if (expected_cs == 0x4b) value &= 0xffffu;
-                reply_us = (now()-start)/TICKS_US;
+                reply_us = (now()-start)/ticks_us;
                 matched = true;
             }
         }
@@ -248,8 +308,78 @@ static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
     out(line);
     return ok;
 }
+/* Basic Mode is restricted to silent loopback in this revision.
+ * Check mode and exact payload before each direct IF1 submission. */
+static void self_test(unsigned count) {
+    for (unsigned i=0;i<count&&!fault;i++) {
+        uint8_t bytes[8]={0x40,0x16,0x10,1,0,0,0,0};
+        if (i%2u==0) {bytes[1]=0x41;bytes[2]=0x60;bytes[3]=0;}
+        uint32_t mode=CAN_TST_SILENT|CAN_TST_LBACK|(basic?CAN_TST_BASIC:0u);
+        if ((R(CAN_O_TST)&0x7cu)!=mode || !(R(CAN_O_CTL)&CAN_CTL_TEST)) {
+            mark_fault("TEST_MODE_READBACK");break;
+        }
+        tCANMsgObject tx={0};
+        tx.ui32MsgID=0x600u+NODE;tx.ui32MsgLen=8;tx.pui8MsgData=bytes;
+        bool ok=false,matched=false;
+        uint32_t start=now();
+        ++attempts;
+        if (basic) {
+            if (R(CAN_O_IF1CRQ)&0x8000u) {mark_fault("IF1_BUSY");break;}
+            R(CAN_O_IF1ARB1)=0;
+            R(CAN_O_IF1ARB2)=0x2000u|(tx.ui32MsgID<<2);
+            R(CAN_O_IF1MCTL)=8u;
+            for(unsigned k=0;k<4;k++) R(CAN_O_IF1DA1+k*4)=bytes[k*2]|((uint32_t)bytes[k*2+1]<<8);
+            if (R(CAN_O_IF1ARB2)!=(0x2000u|(tx.ui32MsgID<<2))||(R(CAN_O_IF1MCTL)&15u)!=8u) {
+                mark_fault("IF1_READBACK");break;
+            }
+            R(CAN_O_IF1CRQ)=0x8000u;
+        } else CANMessageSet(BASE,TX_OBJ,&tx,MSG_OBJ_TYPE_TX);
+        while (!fault&&!elapsed(start,50000u)) {
+            read_status(&ok);
+            uint8_t d[8]; tCANMsgObject rx;
+            if (basic) {
+                uint32_t mc=R(CAN_O_IF2MCTL);
+                if (mc&0x8000u) {
+                    uint32_t arb=R(CAN_O_IF2ARB2);
+                    for(unsigned k=0;k<4;k++) {
+                        uint32_t w=R(CAN_O_IF2DA1+k*4);
+                        d[k*2]=(uint8_t)w;d[k*2+1]=(uint8_t)(w>>8);
+                    }
+                    if ((mc&0x4000u)||(mc&15u)!=8u||(arb&0x4000u)||((arb>>2)&0x7ffu)!=tx.ui32MsgID||memcmp(d,bytes,8))
+                        mark_fault("BASIC_PAYLOAD");
+                    else matched=true;
+                    R(CAN_O_IF2MCTL)=mc&~0xc000u;
+                }
+            } else if (get_rx(SDO_OBJ,tx.ui32MsgID,&rx,d)) {
+                if (rx.ui32MsgLen!=8||memcmp(d,bytes,8)) mark_fault("LOOPBACK_PAYLOAD");
+                else matched=true;
+            }
+            bool pending=basic?(R(CAN_O_IF1CRQ)&0x8000u)!=0:(CANStatusGet(BASE,CAN_STS_TXREQUEST)&1u)!=0;
+            if (ok&&matched&&!pending) break;
+        }
+        bool pending=basic?(R(CAN_O_IF1CRQ)&0x8000u)!=0:(CANStatusGet(BASE,CAN_STS_TXREQUEST)&1u)!=0;
+        if (!fault&&(!ok||!matched||pending)) mark_fault("LOOPBACK_TIMEOUT");
+        if (fault) break;
+        ++confirmed;++valid;
+        uint32_t dt=(now()-start)/ticks_us;
+        if(dt<min_reply)min_reply=dt;
+        if(dt>max_reply)max_reply=dt;
+    }
+    if (basic) R(CAN_O_IF1CRQ)=0;
+    CANDisable(BASE);
+    if (!fault&&valid==count) out("SELFTEST,exact_payloads=PASS,silent=1\r\n");
+}
+static void change_clock(bool pll) {
+    SysCtlClockSet((pll?(SYSCTL_SYSDIV_2_5|SYSCTL_USE_PLL):(SYSCTL_SYSDIV_1|SYSCTL_USE_OSC))|
+                    SYSCTL_OSC_MAIN|SYSCTL_XTAL_16MHZ);
+    sysclk=pll?80000000u:16000000u; ticks_us=sysclk/1000000u; prescale=pll?5u:1u;
+    UARTConfigSetExpClk(UART0_BASE,sysclk,115200,
+                        UART_CONFIG_WLEN_8|UART_CONFIG_STOP_ONE|UART_CONFIG_PAR_NONE);
+}
 static void campaign(unsigned id,unsigned count) {
     p=&profiles[id];
+    basic=id==13u; loopback=id==12u||basic;
+    first_seen=false; previous_err=0;
     attempts=confirmed=valid=rx_count=last_hb=0;
     last_status=last_lec=tec=rec=heartbeat_state=0;
     ack_events=recovered=peak_tec=peak_rec=max_reply=max_gap=0;
@@ -260,7 +390,11 @@ static void campaign(unsigned id,unsigned count) {
     snprintf(line,sizeof(line),"START,profile=%u,count=%u,dlc=%u,gap_us=%lu,retry=%u\r\n",
         id,count,(unsigned)p->dlc,(unsigned long)p->gap,(unsigned)p->retry);
     out(line);
+    while(UARTBusy(UART0_BASE)){}
+    if ((id==14u)!=(sysclk==80000000u)) change_clock(id==14u);
     can_setup();
+    if (loopback) { if (!fault) self_test(count); }
+    else {
     uint32_t start=now();
     while (!fault && !heartbeat_seen && !elapsed(start,3000000u)) {
         read_status(NULL); poll_hb(); unexpected_sdo();
@@ -275,23 +409,25 @@ static void campaign(unsigned id,unsigned count) {
             if (fault || !read_sdo(0x1016,1,0x43)) break;
         }
     }
+    }
     CANDisable(BASE);
     CANErrCntrGet(BASE,&rec,&tec);
+    report_first();
     snprintf(line,sizeof(line),
         "END,profile=%u,result=%s,reason=%s,planned=%u,test_valid=%lu,attempted=%lu,confirmed=%lu,ack_events=%lu,recovered=%lu,lec=%lu,tec=%lu,rec=%lu,peak_tec=%lu,peak_rec=%lu,min_reply_us=%lu,max_reply_us=%lu,min_gap_us=%lu,max_gap_us=%lu\r\n",
-        id,(!fault && valid==count+1u)?"PASS":"STOPPED",reason,count,
-        (unsigned long)(valid?valid-1u:0u),(unsigned long)attempts,
+        id,(!fault && valid==count+(loopback?0u:1u))?"PASS":"STOPPED",reason,count,
+        (unsigned long)(loopback?valid:(valid?valid-1u:0u)),(unsigned long)attempts,
         (unsigned long)confirmed,(unsigned long)ack_events,(unsigned long)recovered,
         (unsigned long)last_lec,(unsigned long)tec,(unsigned long)rec,
         (unsigned long)peak_tec,(unsigned long)peak_rec,
         (unsigned long)(min_reply==UINT32_MAX?0:min_reply),(unsigned long)max_reply,
         (unsigned long)(min_gap==UINT32_MAX?0:min_gap),(unsigned long)max_gap);
     out(line);
-    out("READY,V=2,CAN_DISABLED\r\n");
+    out("READY,V=3,CAN_DISABLED\r\n");
 }
 int main(void) {
     setup_console();
-    out("\r\nREADY,V=2,CAN_DISABLED\r\n");
+    out("\r\nREADY,V=3,CAN_DISABLED\r\n");
     char command[40];
     unsigned n=0;
     bool overflow=false;
@@ -303,7 +439,7 @@ int main(void) {
             command[n]=0;
             unsigned id,count;
             char extra;
-            if (!overflow && strcmp(command,"?")==0) out("READY,V=2,CAN_DISABLED\r\n");
+            if (!overflow && strcmp(command,"?")==0) out("READY,V=3,CAN_DISABLED\r\n");
             else if (!overflow && sscanf(command,"R,%u,%u%c",&id,&count,&extra)==2 &&
                      id<sizeof(profiles)/sizeof(profiles[0]) && count>=1u && count<=222u)
                 campaign(id,count);
