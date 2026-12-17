@@ -1,0 +1,7 @@
+build/
+*.csv
+*.log
+sdkconfig
+sdkconfig.old
+.clangd
+__pycache__/
