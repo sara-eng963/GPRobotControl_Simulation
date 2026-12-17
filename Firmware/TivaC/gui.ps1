@@ -3,15 +3,15 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
-$names=@('Baseline 81.25%','Sample 62.5%','Sample 68.75%','Sample 75%','Sample 87.5%','SJW 2 @81.25%','SJW 3 @81.25%','SJW 4 @75%','20 ms gap','5 ms gap','Bounded auto retry','DLC4 vendor-style','Silent loopback RAM','Silent loopback Basic','80 MHz PLL baseline')
+$names=@('Silent RAM SDK','Silent RAM direct','Silent Basic','Silent PLL direct','RX + ACK only (5 s)','Direct DLC8','SDK DLC8','Direct DLC4','Pin capture DLC8','Pin capture DLC4','TX slew limit','Silent vendor (5 s)','5 s ACK then DLC8','Statusword only','PLL DLC8','After PDO 10-30 ms','PDO feedback (60 s)')
 $nl=[Environment]::NewLine
 $form=New-Object Windows.Forms.Form
-$form.Text='Tiva C | J6 embedded characterization V3'
+$form.Text='Tiva C | CAN0 read-only V4'
 $form.Size=New-Object Drawing.Size(1200,780)
 $form.MinimumSize=New-Object Drawing.Size(950,650)
 $form.StartPosition='CenterScreen'
 $top=New-Object Windows.Forms.FlowLayoutPanel
-$top.Dock='Top'; $top.Height=90; $top.WrapContents=$true
+$top.Dock='Top'; $top.Height=120; $top.WrapContents=$true
 function New-Button($caption,$width) {
     $b=New-Object Windows.Forms.Button
     $b.Text=$caption; $b.Width=$width; $b.Height=32
@@ -24,7 +24,7 @@ $ports.Text=$Port; $top.Controls.Add($ports)
 $connect=New-Button 'Connect' 90
 $choice=New-Object Windows.Forms.ComboBox
 $choice.Width=185; $choice.DropDownStyle='DropDownList'
-$choice.Items.AddRange([object[]]$names); $choice.SelectedIndex=0
+$choice.Items.AddRange([object[]]$names); $choice.SelectedIndex=16
 $top.Controls.Add($choice)
 $countLabel=New-Object Windows.Forms.Label
 $countLabel.Text='Reads:'; $countLabel.AutoSize=$true; $top.Controls.Add($countLabel)
@@ -32,13 +32,20 @@ $counts=New-Object Windows.Forms.NumericUpDown
 $counts.Minimum=1; $counts.Maximum=222; $counts.Value=100; $counts.Width=60
 $top.Controls.Add($counts)
 $single=New-Button 'Run selected' 110
-$all=New-Button 'Run all' 85
+$all=New-Button 'Self-tests' 85
+$campaign=New-Button 'Live sequence' 115
 $stop=New-Button 'Stop' 65
 $copy=New-Button 'Copy report' 100
 $clear=New-Button 'Clear' 65
+$node=New-Object Windows.Forms.NumericUpDown
+$node.Minimum=1; $node.Maximum=6; $node.Value=6; $node.Width=45
+$nodeLabel=New-Object Windows.Forms.Label
+$nodeLabel.Text='Node'; $nodeLabel.AutoSize=$true
+$top.SetFlowBreak($clear,$true)
+$top.Controls.Add($nodeLabel); $top.Controls.Add($node)
 $confirm=New-Object Windows.Forms.CheckBox
-$confirm.Text='J6 independently torque inhibited; sole active CAN controller; wiring verified'
-$confirm.AutoSize=$true; $top.SetFlowBreak($clear,$true); $top.Controls.Add($confirm)
+$confirm.Text='Inhibition and cutoff verified. Selected node and Tiva only (silent monitor requires vendor bus with ACK peer).'
+$confirm.AutoSize=$true; $top.Controls.Add($confirm)
 $status=New-Object Windows.Forms.Label
 $status.Dock='Top'; $status.Height=28; $status.Text='Disconnected'
 $status.Font=New-Object Drawing.Font('Segoe UI',10)
@@ -46,7 +53,7 @@ $grid=New-Object Windows.Forms.DataGridView
 $grid.Dock='Top'; $grid.Height=310; $grid.ReadOnly=$true
 $grid.AllowUserToAddRows=$false; $grid.AllowUserToDeleteRows=$false
 $grid.AutoSizeColumnsMode='Fill'; $grid.RowHeadersVisible=$false
-foreach($col in @('Profile','Result','Reason','Valid/planned','Attempted','ACK events','Recovered','Peak TEC','Peak REC','Reply us min-max','Gap us min-max')){
+foreach($col in @('Profile','Result','Reason','Valid/planned','Attempted','Matched','LEC','Peak TEC','Peak REC','Reply us min-max','Gap us min-max')){
     [void]$grid.Columns.Add($col,$col)
 }
 $grid.Columns[0].FillWeight=160; $grid.Columns[2].FillWeight=150
@@ -59,14 +66,19 @@ $script:serial=$null; $script:ready=$false; $script:running=$false
 $script:active=-1; $script:pending=@(); $script:buffer=''
 $script:deadline=[DateTime]::MinValue; $script:abort=$false
 $script:count=100; $script:seenStart=$false
-function Write-Log([string]$line) { $log.AppendText($line+$nl) }
+$script:file=$null
+function Write-Log([string]$line) {
+    if($script:file){[IO.File]::AppendAllText($script:file,$line+$nl)}
+    $log.AppendText($line+$nl)
+}
 function Update-Controls {
     $open=$null -ne $script:serial -and $script:serial.IsOpen
     $connect.Enabled=-not $script:running
     if($open){$connect.Text='Disconnect'}else{$connect.Text='Connect'}
     $ports.Enabled=-not $open
     $canRun=$open -and $script:ready -and -not $script:running -and $confirm.Checked
-    $single.Enabled=$canRun; $all.Enabled=$canRun
+    $single.Enabled=$canRun; $all.Enabled=$canRun; $campaign.Enabled=$canRun
+    $node.Enabled=-not $script:running
     $stop.Enabled=$open -and $script:running
     $choice.Enabled=-not $script:running; $counts.Enabled=-not $script:running
     $clear.Enabled=-not $script:running; $confirm.Enabled=-not $script:running
@@ -74,7 +86,10 @@ function Update-Controls {
 function Send-Text([string]$line) { $script:serial.Write($line) }
 function End-Queue([string]$why) {
     $script:pending=@(); $script:running=$false; $script:active=-1
-    $status.Text=$why; Update-Controls
+    $status.Text=$why
+    if ($script:file) { $status.Text+=" | "+$script:file; $script:file=$null }
+    $confirm.Checked=$false
+    Update-Controls
 }
 function Request-Stop {
     $script:abort=$true; $script:pending=@()
@@ -92,22 +107,25 @@ function Start-Next {
     $script:active=[int]$script:pending[0]
     $script:pending=@($script:pending | Select-Object -Skip 1)
     $script:ready=$false; $script:seenStart=$false
-    $script:deadline=[DateTime]::UtcNow.AddSeconds(45)
+    $script:deadline=[DateTime]::UtcNow.AddSeconds(95)
     $status.Text="Running $($names[$script:active]) | $($script:pending.Count) remaining"
-    Send-Text (("R,{0},{1}" -f $script:active,$script:count)+[char]10)
+    Send-Text (("V4,{0},{1},{2}" -f $script:active,$script:joint,$script:count)+[char]10)
 }
 function Begin-Queue($ids) {
     if(-not $confirm.Checked -or -not $script:ready -or $script:running){return}
-    $script:count=[int]$counts.Value
+    $script:count=[int]$counts.Value; $script:joint=[int]$node.Value
+    $dir=Join-Path $PSScriptRoot 'build'
+    [void][IO.Directory]::CreateDirectory($dir)
+    $script:file=Join-Path $dir ("campaign-{0:yyyyMMdd-HHmmss-fff}.log" -f (Get-Date))
     $script:pending=@($ids); $script:abort=$false; $script:running=$true
-    Write-Log ("=== Campaign {0:yyyy-MM-dd HH:mm:ss} | count={1} | node 6 ===" -f (Get-Date),$script:count)
+    Write-Log ("=== Campaign {0:yyyy-MM-dd HH:mm:ss} | count={1} | node {2} ===" -f (Get-Date),$script:count,$script:joint)
     Update-Controls
     try { Start-Next } catch { Request-Stop; Write-Log "START_FAILED: $_" }
 }
 function Handle-Line([string]$line) {
     if(-not $line){return}
     Write-Log $line
-    if($line -eq 'READY,V=3,CAN_DISABLED') {
+    if($line -eq 'READY,V=4,CAN_DISABLED') {
         $script:ready=$true
         if($script:running) {
             if($script:active -ge 0) {
@@ -118,7 +136,10 @@ function Handle-Line([string]$line) {
         Update-Controls; return
     }
     if($line.StartsWith('START,')) {
-        if($script:running){$script:seenStart=$true}
+        if(!$script:running -or $script:seenStart -or !$line.StartsWith("START,profile=$script:active,node=$script:joint,")){
+            Request-Stop; return
+        }
+        $script:seenStart=$true
         return
     }
     if($line.StartsWith('END,')) {
@@ -126,22 +147,19 @@ function Handle-Line([string]$line) {
         foreach($part in ($line.Split(',') | Select-Object -Skip 1)){
             $kv=$part.Split('=',2); if($kv.Count -eq 2){$m[$kv[0]]=$kv[1]}
         }
-        if(-not $script:running -or -not $script:seenStart -or $m.profile -ne [string]$script:active){
+        if(-not $script:running -or -not $script:seenStart -or $m.profile -ne [string]$script:active -or $m.node -ne [string]$script:joint){
             Request-Stop; return
         }
         $i=[int]$m.profile
-        $row=$grid.Rows.Add([object[]]@($names[$i],$m.result,$m.reason,("$($m.test_valid)/$($m.planned)"),$m.attempted,$m.ack_events,$m.recovered,$m.peak_tec,$m.peak_rec,("$($m.min_reply_us)-$($m.max_reply_us)"),("$($m.min_gap_us)-$($m.max_gap_us)")))
-        if($m.result -eq 'PASS' -and [int]$m.ack_events -eq 0){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::Honeydew}
-        elseif($m.result -eq 'PASS'){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::LemonChiffon}
-        else{$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose}
-        # An isolated transmitter bit error is a measured profile failure, not
-        # a reason to abandon the entire read-only timing comparison.
-        $boundedBitError = $m.reason -eq 'CAN_ERROR' -and $m.lec -in @('4','5') -and
-            $m.peak_tec -eq '8' -and $m.peak_rec -eq '0' -and $m.rec -eq '0' -and $m.tec -eq '8'
-        if($m.reason -notin @('NONE','ACK','RETRY_LIMIT','TX_OR_REPLY_TIMEOUT') -and -not $boundedBitError){
-            $script:abort=$true
-        }
-        if($boundedBitError){Write-Log 'ISOLATED_TX_BIT_ERROR: profile failed; next profile only after CAN_DISABLED'}
+        $row=$grid.Rows.Add([object[]]@(("J$script:joint "+$names[$i]),$m.result,$m.reason,("$($m.test_valid)/$($m.planned)"),$m.attempted,$m.confirmed_pairs,$m.lec,$m.peak_tec,$m.peak_rec,("$($m.min_reply_us)-$($m.max_reply_us)"),("$($m.min_gap_us)-$($m.max_gap_us)")))
+        $planned=if($i -in @(4,11,16)){0}else{$script:count}
+        $pairs=if($i -in @(4,11,16)){0}elseif($i -lt 4){$planned}else{$planned+1}
+        $ok=$m.result -ceq 'PASS' -and $m.reason -ceq 'NONE' -and
+            $m.peak_tec -ceq '0' -and $m.peak_rec -ceq '0' -and
+            $m.planned -ceq [string]$planned -and $m.test_valid -ceq [string]$planned -and
+            $m.attempted -ceq [string]$pairs -and $m.confirmed_pairs -ceq [string]$pairs
+        if($ok){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::Honeydew}
+        else{$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose; $script:abort=$true}
         $script:active=-1
         return
     }
@@ -150,27 +168,32 @@ function Handle-Line([string]$line) {
 $connect.Add_Click({
     try {
         if($script:serial -and $script:serial.IsOpen){
+            $confirm.Checked=$false
             $script:serial.Close(); $script:serial.Dispose(); $script:serial=$null
             $script:ready=$false; $status.Text='Disconnected'
         }else{
             $script:serial=New-Object IO.Ports.SerialPort $ports.Text,115200,None,8,One
             $script:serial.WriteTimeout=500; $script:serial.Open()
             $script:buffer=''; $script:ready=$false
-            $status.Text='Connected; waiting for V3 READY (reset board if needed)'
-            Send-Text ("?" + [char]10)
+            $status.Text='Connected; waiting for V4 READY (reset board if needed)'
+            Start-Sleep -Milliseconds 150; $script:serial.DiscardInBuffer()
+            Send-Text ("!?" + [char]10)
         }
     }catch{Write-Log "CONNECT_FAILED: $_"; $status.Text='Connection failed'}
     Update-Controls
 })
 $confirm.Add_CheckedChanged({Update-Controls})
 $single.Add_Click({Begin-Queue @($choice.SelectedIndex)})
-$all.Add_Click({Begin-Queue @(12,13,0,14,11)})
+$all.Add_Click({Begin-Queue @(0,1,2,3)})
+$campaign.Add_Click({Begin-Queue @(0,1,2,3,4,8,9,5,6)})
+$node.Add_ValueChanged({$confirm.Checked=$false})
+$choice.Add_SelectedIndexChanged({$confirm.Checked=$false})
 $stop.Add_Click({Request-Stop})
 $copy.Add_Click({
     try{
         $header=($grid.Columns | ForEach-Object HeaderText) -join ' | '
         $rows=@(foreach($row in $grid.Rows){ ($row.Cells | ForEach-Object Value) -join ' | ' })
-        $report='J6 Tiva CAN characterization'+$nl+$header+$nl+($rows -join $nl)+$nl+$nl+$log.Text
+        $report='Tiva CAN characterization V4'+$nl+$header+$nl+($rows -join $nl)+$nl+$nl+$log.Text
         [Windows.Forms.Clipboard]::SetText($report)
         $status.Text='Report copied to clipboard'
     }catch{Write-Log "COPY_FAILED: $_"}
@@ -193,6 +216,7 @@ $timer.Add_Tick({
             End-Queue 'Timeout | CAN disabled NOT verified; maintain inhibition and reset Tiva'
         }
     }catch{
+        $script:file=$null
         Request-Stop; Write-Log "SERIAL_ERROR: $_"
         $script:ready=$false
         End-Queue 'Serial error | CAN disabled NOT verified'

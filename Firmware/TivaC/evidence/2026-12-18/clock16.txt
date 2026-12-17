@@ -1,0 +1,1 @@
+HOST_BRACKET,nominal_mhz=16,seconds=35,low_hz=15998132,high_hz=16001190

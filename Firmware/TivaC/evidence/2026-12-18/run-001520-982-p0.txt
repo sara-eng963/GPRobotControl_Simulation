@@ -1,0 +1,9 @@
+START,profile=0,node=6,count=222,dlc=8,retry=0
+FILTER,obj=1,MSK=FFFC0000,ARB=98180000,MCTL=1088
+AUDIT,hz_config=16000000,DID0=18050102,DID1=10A1606E,RCC=078E3D40,RCC2=07C06800,PLLSTAT=0,RCGCCAN=1,PRCAN=1,CTL=A1,BIT=2B00,BRPE=0,TST=98,VAL=1
+GPIO,AFSEL=10,PCTL=883300,DEN=30,AMSEL=0,DIR=20,DR2R=EF,DR4R=0,DR8R=10,SLR=0,ODR=0,PUR=0,PDR=0
+STOP,CTL=A1,STS_last=8,ERR_last=0,ERR_stop=0,TXRQ=0,NWDA=0,txok_last=1,hb_age_us=4294967295,pdo_age_us=4294967295,value_last=00000000
+TX_RAM,MSK=20000000,ARB=B8180000,MCTL=88,DA1=1640,DA2=0110,DB1=0000,DB2=0000
+RX,hb=0,sdo=222,pdo1=0,pdo3=0,requests=0,uploads4=0,uploads8=0
+END,profile=0,node=6,result=PASS,reason=NONE,planned=222,test_valid=222,attempted=222,confirmed_pairs=222,lec=0,peak_tec=0,peak_rec=0,min_reply_us=151,max_reply_us=162,min_gap_us=190,max_gap_us=191
+READY,V=4,CAN_DISABLED
