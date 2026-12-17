@@ -134,7 +134,14 @@ function Handle-Line([string]$line) {
         if($m.result -eq 'PASS' -and [int]$m.ack_events -eq 0){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::Honeydew}
         elseif($m.result -eq 'PASS'){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::LemonChiffon}
         else{$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose}
-        if($m.reason -notin @('NONE','ACK','RETRY_LIMIT','TX_OR_REPLY_TIMEOUT')){$script:abort=$true}
+        # An isolated transmitter bit error is a measured profile failure, not
+        # a reason to abandon the entire read-only timing comparison.
+        $boundedBitError = $m.reason -eq 'CAN_ERROR' -and $m.lec -in @('4','5') -and
+            $m.peak_tec -eq '8' -and $m.peak_rec -eq '0' -and $m.rec -eq '0' -and $m.tec -eq '8'
+        if($m.reason -notin @('NONE','ACK','RETRY_LIMIT','TX_OR_REPLY_TIMEOUT') -and -not $boundedBitError){
+            $script:abort=$true
+        }
+        if($boundedBitError){Write-Log 'ISOLATED_TX_BIT_ERROR: profile failed; next profile only after CAN_DISABLED'}
         $script:active=-1
         return
     }

@@ -206,6 +206,12 @@ CAN disabled. No more transmissions. No motion authorization. Reset only with in
 
 The independent TM4C CAN controller reproduced the same ACK failure class on the same SDO object as ESP32 modern TWAI. This weakens a TWAI-specific root cause, not all possible timing/clock hypotheses; effective timing differs. The operator reported wiring the transceiver; identical transceiver/cable/termination and electrical behavior were not independently measured for this run. Polling status may miss transient events. Transcript supplied in conversation; no raw capture file or hash provided. No further motion authorization. Next discriminating trial: different verified logic-compatible CAN transceiver while holding Tiva controller, timing, frame, traffic and motor setup constant; check supply and termination before testing. A passing run requires repetitions and representative joint coverage.
 
+### CAN-10 — V2 characterization baseline (partial, 2026-12-17)
+
+Operator-provided GUI report at 23:34 local time. Source firmware 8823299, GUI 79a09cc. V2 compiled/flashed and GUI connected on COM5; READY,V=2,CAN_DISABLED. First profile 81.25% sample point, SJW1, DLC8, retry disabled, 100 ms requested spacing, 100 planned reads. Heartbeat operational, statusword 0434, consumer value 007F03E8. 33/100 repeated uploads valid, 35 total attempts including entry, 34 confirmed; seq35 failed. LEC4 (Bit1: recessive transmitted, dominant monitored), TEC8, REC0, peak TEC8, peak REC0, observed ACK events 0. Reply interval 290–409 us; measured request start spacing 100024–100044 us. CAN disabled confirmed. GUI halted queue on CAN_ERROR; no other profiles executed. This is not proof of which node originated the dominant bit. Earlier ACK errors and this bit error are distinct failure classes.
+
+GUI policy revised to continue the read-only matrix after isolated transmitter bit errors only (LEC4/5, peak/final TEC8 and REC0), with END and subsequent READY required before next profile. No firmware modification. Unexpected states and other error classes retain stop behavior. No new hardware evidence beyond operator transcript; raw capture not supplied.
+
 ## 5. Findings and hypotheses
 
 | Statement | Assessment |
