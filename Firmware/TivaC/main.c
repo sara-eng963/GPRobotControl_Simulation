@@ -17,15 +17,29 @@
 #define SDO_OBJ 2u
 #define HB_OBJ 3u
 #define NODE 6u
-#define TEST_COUNT 222u
 #define TICKS_US 16u
 #define RESPONSE_US 50000u
-#define GAP_US 100000u
 #define HB_TIMEOUT_US 2500000u
 static uint32_t attempts, confirmed, valid, rx_count, last_hb;
 static uint32_t last_status, last_lec, tec, rec, heartbeat_state;
 static bool heartbeat_seen, fault;
 static const char *reason = "NONE";
+typedef struct { uint8_t t1,t2,sjw,dlc,retry; uint32_t gap; } Profile;
+static const Profile profiles[] = {
+    {12,3,1,8,0,100000}, {9,6,1,8,0,100000}, {10,5,1,8,0,100000},
+    {11,4,1,8,0,100000}, {13,2,1,8,0,100000},
+    {12,3,2,8,0,100000}, {12,3,3,8,0,100000}, {11,4,4,8,0,100000},
+    {12,3,1,8,0,20000}, {12,3,1,8,0,5000},
+    {12,3,1,8,1,100000}, {12,3,1,4,0,100000}
+};
+static const Profile *p;
+static uint32_t ack_events,recovered,peak_tec,peak_rec,min_reply,max_reply;
+static uint32_t last_tx,min_gap,max_gap;
+static bool tx_seen,cancel;
+static void poll_cancel(void) {
+    while (UARTCharsAvail(UART0_BASE))
+        if (UARTCharGetNonBlocking(UART0_BASE)=='!') cancel=true;
+}
 
 static void out(const char *s) {
     while (*s) UARTCharPut(UART0_BASE, *s++);
@@ -57,6 +71,8 @@ static void mark_fault(const char *why) {
     fault = true;
 }
 static void read_status(bool *tx_ok) {
+    poll_cancel();
+    if (cancel) mark_fault("CANCELLED");
     uint32_t s = CANStatusGet(BASE, CAN_STS_CONTROL);
     uint32_t lec = s & CAN_STATUS_LEC_MSK;
     if (s & CAN_STATUS_TXOK) {
@@ -65,14 +81,20 @@ static void read_status(bool *tx_ok) {
     if (lec >= 1u && lec <= 6u) {
         last_lec = lec;
         last_status = s;
-        mark_fault(lec == CAN_STATUS_LEC_ACK ? "ACK" : "CAN_ERROR");
+        if (lec == CAN_STATUS_LEC_ACK) {
+            ++ack_events;
+            if (!p->retry || !tx_ok) mark_fault("ACK");
+        } else mark_fault("CAN_ERROR");
     }
     CANErrCntrGet(BASE, &rec, &tec);
     if (s & (CAN_STATUS_BUS_OFF | CAN_STATUS_EPASS | CAN_STATUS_EWARN)) {
         last_status = s;
         mark_fault("CAN_STATE");
     }
-    if (tec || rec) mark_fault("ERROR_COUNTER");
+    if (tec > peak_tec) peak_tec=tec;
+    if (rec > peak_rec) peak_rec=rec;
+    if (rec || (!p->retry && tec)) mark_fault("ERROR_COUNTER");
+    if (p->retry && tec>=24u) mark_fault("RETRY_LIMIT");
 }
 static void rx_setup(uint32_t obj, uint32_t id, uint32_t len) {
     tCANMsgObject msg = {0};
@@ -133,16 +155,18 @@ static void can_setup(void) {
     GPIOPinConfigure(GPIO_PB4_CAN0RX);
     GPIOPinConfigure(GPIO_PB5_CAN0TX);
     GPIOPinTypeCAN(GPIO_PORTB_BASE, GPIO_PIN_4 | GPIO_PIN_5);
+    SysCtlPeripheralReset(SYSCTL_PERIPH_CAN0);
+    while (!SysCtlPeripheralReady(SYSCTL_PERIPH_CAN0)) {}
     CANInit(BASE);
     /* 16 MHz crystal, 16 tq/bit, 1 Mbps, 81.25% sample point, SJW 1 tq. */
     tCANBitClkParms timing = {
-        .ui32SyncPropPhase1Seg = 12,
-        .ui32Phase2Seg = 3,
-        .ui32SJW = 1,
+        .ui32SyncPropPhase1Seg = p->t1,
+        .ui32Phase2Seg = p->t2,
+        .ui32SJW = p->sjw,
         .ui32QuantumPrescaler = 1
     };
     CANBitTimingSet(BASE, &timing);
-    CANRetrySet(BASE, false);
+    CANRetrySet(BASE, p->retry != 0);
     rx_setup(SDO_OBJ, 0x580u+NODE, 8);
     rx_setup(HB_OBJ, 0x700u+NODE, 1);
     CANBitTimingGet(BASE, &timing);
@@ -152,8 +176,8 @@ static void can_setup(void) {
         (unsigned long)timing.ui32SyncPropPhase1Seg, (unsigned long)timing.ui32Phase2Seg,
         (unsigned long)timing.ui32SJW, (unsigned)CANRetryGet(BASE));
     out(line);
-    if (timing.ui32QuantumPrescaler != 1 || timing.ui32SyncPropPhase1Seg != 12 ||
-        timing.ui32Phase2Seg != 3 || timing.ui32SJW != 1 || CANRetryGet(BASE)) {
+    if (timing.ui32QuantumPrescaler != 1 || timing.ui32SyncPropPhase1Seg != p->t1 ||
+        timing.ui32Phase2Seg != p->t2 || timing.ui32SJW != p->sjw || CANRetryGet(BASE) != (p->retry != 0)) {
         mark_fault("CONFIG_READBACK");
         return;
     }
@@ -165,15 +189,25 @@ static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
     uint8_t data[8] = {0x40, (uint8_t)index, (uint8_t)(index>>8), sub, 0,0,0,0};
     tCANMsgObject tx = {0};
     tx.ui32MsgID = 0x600u+NODE;
-    tx.ui32MsgLen = 8;
+    tx.ui32MsgLen = p->dlc;
     tx.pui8MsgData = data;
     bool tx_ok = false, matched = false;
     uint32_t value = 0, reply_us = 0;
     uint32_t start = now();
+    if (tx_seen) {
+        uint32_t gap=(start-last_tx)/TICKS_US;
+        if (gap<min_gap) min_gap=gap;
+        if (gap>max_gap) max_gap=gap;
+    }
+    last_tx=start; tx_seen=true;
+    uint32_t ack_before=ack_events;
     ++attempts;
     CANMessageSet(BASE, TX_OBJ, &tx, MSG_OBJ_TYPE_TX);
     while (!elapsed(start, RESPONSE_US)) {
         read_status(&tx_ok);
+        if (p->retry && !tx_ok && (ack_events-ack_before>=3u || elapsed(start,5000u)))
+            mark_fault("RETRY_LIMIT");
+        if (fault) { CANDisable(BASE); break; }
         poll_hb();
         tCANMsgObject m;
         uint8_t d[8];
@@ -192,53 +226,90 @@ static bool read_sdo(uint16_t index, uint8_t sub, uint8_t expected_cs) {
         if (fault || (tx_ok && matched &&
             !(CANStatusGet(BASE,CAN_STS_TXREQUEST)&1u))) break;
     }
+    if (fault) CANDisable(BASE);
     read_status(&tx_ok);
     bool done = !(CANStatusGet(BASE,CAN_STS_TXREQUEST)&1u);
     if (tx_ok && done) ++confirmed;
     if (!fault && (!tx_ok || !matched || !done)) mark_fault("TX_OR_REPLY_TIMEOUT");
     if (fault) CANDisable(BASE);
     bool ok = !fault && tx_ok && matched && done;
-    if (ok) ++valid;
+    if (ok) {
+        ++valid;
+        if (ack_events!=ack_before) ++recovered;
+        if (reply_us<min_reply) min_reply=reply_us;
+        if (reply_us>max_reply) max_reply=reply_us;
+    }
+    if (ok && attempts!=1u && attempts%25u!=0u && ack_events==ack_before) return true;
     char line[250];
     snprintf(line, sizeof(line),
-        "READ,seq=%lu,id=606,dlc=8,index=%04X,sub=%u,tx_done=%u,tx_ok=%u,matched=%u,value=%08lX,observed_reply_us=%lu,ok=%u\r\n",
-        (unsigned long)attempts,(unsigned)index,(unsigned)sub,(unsigned)done,
+        "READ,seq=%lu,id=606,dlc=%u,index=%04X,sub=%u,tx_done=%u,tx_ok=%u,matched=%u,value=%08lX,observed_reply_us=%lu,ok=%u\r\n",
+        (unsigned long)attempts,(unsigned)p->dlc,(unsigned)index,(unsigned)sub,(unsigned)done,
         (unsigned)tx_ok,(unsigned)matched,(unsigned long)value,(unsigned long)reply_us,(unsigned)ok);
     out(line);
     return ok;
 }
-int main(void) {
-    setup_console();
-    out("\r\nTIVA_CAN_READY,node=6,can=CAN0,rx=PB4,tx=PB5,bitrate=1000000,single_shot=1\r\n");
-    out("READ ONLY. Sole active controller; independent motor torque inhibition required. r=one test, reset to repeat.\r\n");
-    /* No CAN initialization or transmission before explicit authorization. */
-    while (UARTCharGet(UART0_BASE) != 'r') {}
+static void campaign(unsigned id,unsigned count) {
+    p=&profiles[id];
+    attempts=confirmed=valid=rx_count=last_hb=0;
+    last_status=last_lec=tec=rec=heartbeat_state=0;
+    ack_events=recovered=peak_tec=peak_rec=max_reply=max_gap=0;
+    min_reply=min_gap=UINT32_MAX;
+    heartbeat_seen=fault=cancel=tx_seen=false;
+    reason="NONE";
+    char line[480];
+    snprintf(line,sizeof(line),"START,profile=%u,count=%u,dlc=%u,gap_us=%lu,retry=%u\r\n",
+        id,count,(unsigned)p->dlc,(unsigned long)p->gap,(unsigned)p->retry);
+    out(line);
     can_setup();
-    uint32_t start = now();
-    while (!fault && !heartbeat_seen && !elapsed(start, 3000000u)) {
+    uint32_t start=now();
+    while (!fault && !heartbeat_seen && !elapsed(start,3000000u)) {
         read_status(NULL); poll_hb(); unexpected_sdo();
     }
     if (!heartbeat_seen) mark_fault("ENTRY_HEARTBEAT_OR_BUS");
-    char line[240];
     snprintf(line,sizeof(line),"ENTRY,heartbeat=%u,state=%lu\r\n",
         (unsigned)heartbeat_seen,(unsigned long)heartbeat_state);
     out(line);
-    if (!fault && read_sdo(0x6041, 0, 0x4b)) {
-        for (uint32_t i=0; i<TEST_COUNT && !fault; ++i) {
-            if (!poll_idle(GAP_US) || !read_sdo(0x1016, 1, 0x43)) break;
+    if (!fault && read_sdo(0x6041,0,0x4b)) {
+        for (unsigned i=0;i<count && !fault;++i) {
+            while (!fault && !elapsed(last_tx,p->gap)) poll_idle(0);
+            if (fault || !read_sdo(0x1016,1,0x43)) break;
         }
     }
     CANDisable(BASE);
     CANErrCntrGet(BASE,&rec,&tec);
     snprintf(line,sizeof(line),
-        "END,driver=tiva, result=%s,reason=%s,test_valid=%lu,planned=222,attempted_including_entry=%lu,confirmed=%lu,valid_including_entry=%lu,rx_filtered=%lu\r\n",
-        (!fault && valid==TEST_COUNT+1u)?"PASS":"STOPPED",reason,
+        "END,profile=%u,result=%s,reason=%s,planned=%u,test_valid=%lu,attempted=%lu,confirmed=%lu,ack_events=%lu,recovered=%lu,lec=%lu,tec=%lu,rec=%lu,peak_tec=%lu,peak_rec=%lu,min_reply_us=%lu,max_reply_us=%lu,min_gap_us=%lu,max_gap_us=%lu\r\n",
+        id,(!fault && valid==count+1u)?"PASS":"STOPPED",reason,count,
         (unsigned long)(valid?valid-1u:0u),(unsigned long)attempts,
-        (unsigned long)confirmed,(unsigned long)valid,(unsigned long)rx_count);
+        (unsigned long)confirmed,(unsigned long)ack_events,(unsigned long)recovered,
+        (unsigned long)last_lec,(unsigned long)tec,(unsigned long)rec,
+        (unsigned long)peak_tec,(unsigned long)peak_rec,
+        (unsigned long)(min_reply==UINT32_MAX?0:min_reply),(unsigned long)max_reply,
+        (unsigned long)(min_gap==UINT32_MAX?0:min_gap),(unsigned long)max_gap);
     out(line);
-    snprintf(line,sizeof(line),"STATUS,lec=%lu,status=0x%08lX,tec=%lu,rec=%lu\r\n",
-        (unsigned long)last_lec,(unsigned long)last_status,(unsigned long)tec,(unsigned long)rec);
-    out(line);
-    out("CAN disabled. No more transmissions. No motion authorization. Reset only with independent inhibition.\r\n");
-    for (;;) {}
+    out("READY,V=2,CAN_DISABLED\r\n");
+}
+int main(void) {
+    setup_console();
+    out("\r\nREADY,V=2,CAN_DISABLED\r\n");
+    char command[40];
+    unsigned n=0;
+    bool overflow=false;
+    for (;;) {
+        int c=UARTCharGet(UART0_BASE);
+        if (c=='\r') continue;
+        if (c=='!') { n=0; overflow=false; continue; }
+        if (c=='\n') {
+            command[n]=0;
+            unsigned id,count;
+            char extra;
+            if (!overflow && strcmp(command,"?")==0) out("READY,V=2,CAN_DISABLED\r\n");
+            else if (!overflow && sscanf(command,"R,%u,%u%c",&id,&count,&extra)==2 &&
+                     id<sizeof(profiles)/sizeof(profiles[0]) && count>=1u && count<=222u)
+                campaign(id,count);
+            else out("ERR,COMMAND\r\n");
+            n=0; overflow=false;
+        } else if (n<sizeof(command)-1u && !overflow) command[n++]=(char)c;
+        else overflow=true;
+    }
 }
