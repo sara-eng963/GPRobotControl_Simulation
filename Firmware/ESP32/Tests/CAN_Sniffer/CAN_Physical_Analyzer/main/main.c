@@ -106,7 +106,6 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_set_baudrate(UART_NUM_0,BAUD));
     uint32_t actual=0;
     ESP_ERROR_CHECK(uart_get_baudrate(UART_NUM_0,&actual));
-    uint32_t res[2]={0};
     for(unsigned i=0;i<2;++i) {
         Channel *c=&channels[i];c->index=i;
         rmt_rx_channel_config_t cfg={
@@ -114,14 +113,13 @@ void app_main(void)
             .mem_block_symbols=SYMBOLS
         };
         ESP_ERROR_CHECK(rmt_new_rx_channel(&cfg,&c->handle));
-        ESP_ERROR_CHECK(rmt_get_channel_resolution(c->handle,&res[i]));
         const rmt_rx_event_callbacks_t cb={.on_recv_done=done};
         ESP_ERROR_CHECK(rmt_rx_register_event_callbacks(c->handle,&cb,c));
         ESP_ERROR_CHECK(rmt_enable(c->handle));
     }
     int n=snprintf(line,sizeof line,
-        "ANALYZER,version=1,tx_gpio=32,rx_gpio=33,tx_hz=%u,rx_hz=%u,idle_ns=%u,filter_ns=%u,uart=%u,capacity=%u,input_only=1\n",
-        (unsigned)res[0],(unsigned)res[1],IDLE_NS,FILTER_NS,(unsigned)actual,SYMBOLS);
+        "ANALYZER,version=1,tx_gpio=32,rx_gpio=33,tx_requested_hz=%u,rx_requested_hz=%u,idle_ns=%u,filter_ns=%u,uart=%u,capacity=%u,input_only=1\n",
+        (unsigned)RESOLUTION,(unsigned)RESOLUTION,IDLE_NS,FILTER_NS,(unsigned)actual,SYMBOLS);
     if(n>0) emit((size_t)n);
     for(unsigned i=0;i<2;++i)
         ESP_ERROR_CHECK(rmt_receive(channels[i].handle,channels[i].buffer,sizeof channels[i].buffer,&config));

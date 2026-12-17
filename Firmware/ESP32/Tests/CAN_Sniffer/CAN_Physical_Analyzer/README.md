@@ -24,3 +24,5 @@ python decode.py j6_rmt_01.log
 ```
 
 Decoder screens CRC-valid standard CAN frames for target ID 606. Independently reconstructed channels, no sequence-based alignment or inferred missing tail bits. A recessive RXD ACK slot is evidence only for an intact, correctly correlated frame. Compare counts with primary transmitted attempts, include first failed request and successful controls; if missing or ambiguous, do not claim a cause. No SDK or Studio changes. Build and hardware validation pending.
+
+Compatibility: the installed v6.1 SDK does not expose rmt_get_channel_resolution. The analyzer banner reports requested resolution, not independently measured effective clock. Validate pulse timing against known CAN traffic.
