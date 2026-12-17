@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+set(DRIVER_VARIANT "modern" CACHE STRING "modern or legacy")
+if(NOT DRIVER_VARIANT MATCHES "^(modern|legacy)$")
+    message(FATAL_ERROR "DRIVER_VARIANT must be modern or legacy")
+endif()
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(can_driver_comparison)
