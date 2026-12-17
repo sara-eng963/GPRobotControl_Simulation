@@ -189,6 +189,12 @@ Several response values resemble earlier motor readings, e.g. little-endian `F5 
 
 **Decision:** do not prolong USB reverse engineering without a discriminating experiment. A different native CAN controller (e.g. TM4C123G LaunchPad with an external CAN transceiver) is a useful A/B diagnostic, not yet an approved migration. First compare a known-good alternative transceiver with the ESP32, keeping other conditions controlled, then compare an alternative controller using the same verified transceiver and read-only request. Borrow a board if available. Keep Studio and higher-level CANopen logic unchanged pending evidence. No production or motion release.
 
+### CAN-09 — Tiva C alternative-controller campaign (prepared; pending)
+
+Operator identified TM4C123GH6PM LaunchPad, installed GCC 14.3.1, TivaWare 2.2.0.295, LM Flash Programmer Build 1613, and verified all three ICDI Windows device interfaces (virtual serial COM5, JTAG/SWD, DFU). TI blinky was successfully programmed and visibly blinked. Operator reported wiring the SN65HVD230 to PB5 CAN0TX/PB4 CAN0RX, 3.3 V and common ground. Actual wiring and CAN termination still require bench verification.
+
+Standalone firmware is in [Firmware/TivaC](../../../TivaC/README.md). Initial source commit 3bb66fc. Read-only same SDO sequence as ESP32, single-shot, explicit 1 Mbps timing (16 MHz crystal, 81.25% sample point, SJW 1 tq). Build/flash and CAN behavior not yet verified; no evidence of a fix. GUI flash helper is used because installed programmer CLI syntax remains unverified. No Studio modifications.
+
 ## 5. Findings and hypotheses
 
 | Statement | Assessment |

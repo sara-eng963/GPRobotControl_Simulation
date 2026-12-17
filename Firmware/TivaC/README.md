@@ -8,7 +8,7 @@ With affected hardware deenergized, use PB5 -> TXD/CTX, PB4 <- RXD/CRX, 3.3 V ->
 
 ## Build and program
 
-Installed: ARM GCC 14.3.1, TivaWare 2.2.0.295, LM Flash Programmer Build 1613, ICDI, COM5. The build script uses local SDK startup, linker script and driver library; no SDK is copied into Git. In PowerShell:
+Installed: ARM GCC 14.3.1, TivaWare 2.2.0.295, LM Flash Programmer Build 1613, ICDI, COM5. The build script uses the local SDK driver library and project-owned polling startup/linker files, with an 8 KiB reserved stack and bounded heap; no SDK is copied into Git. In PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
