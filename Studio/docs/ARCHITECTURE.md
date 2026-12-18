@@ -11,7 +11,7 @@ MCU UART RX/TX ── queues ── Studio protocol ── motor service
                                                │
                                   MotorServicePlatform
                                                │
-                                    TWAI / CANopen ── AVATAR
+                                  TWAI or CAN0 / CANopen ── AVATAR
 ```
 
 ## Desktop
@@ -49,6 +49,18 @@ The desktop requests MODE_STATUS nominally every 250 ms in a live initialized se
 
 Shared dependencies: [CAN backend interface](../../CANComm/can_backend.h), [CANopen codecs](../../CANComm/CANopen/), [ESP32 CAN protocol component](../../Firmware/ESP32/Tests/ESP32_Motor_Testing/components/can_protocol/). The motor service receives MotorServicePlatform once; its portable logic has no ESP-IDF/FreeRTOS includes. STM32 requires an alternative platform adapter and build, not a new desktop protocol.
 
+### Tiva C platform adapter
+
+| Component under Firmware/TivaC/ | Responsibility |
+| --- | --- |
+| studio_main.c | Single-owner UART command loop, bounded command queue, realtime reply callback |
+| tiva_platform.c/.h | TM4C123GH6PM CAN0 register-level backend, Timer0 monotonic clock, UART0 transport, MotorServicePlatform callbacks |
+| studio_syscalls.c | Minimal newlib syscall stubs for the UART-only Studio image |
+| build.ps1 | Separate V5 (`j6_can.bin`) and Studio (`-Studio`, `studio_j6.bin`) build targets |
+| flash.ps1 | ICDI backup/program/verify with `-Studio` image selection |
+
+The Tiva adapter preserves the V5 CAN0 setup: 80 MHz, 1 Mbit/s, BRP=4 (50 ns/tq), TSEG1=15, TSEG2=4 (80% sample point), SJW=4, DAR=0. Receive uses objects 1-16 as a standard-data FIFO for node discovery; transmit uses object 32. The shared motor service and serial protocol are unchanged. Tiva C leaves optional `recover_isolated_sdo` and `recover_idle_heartbeat` unset; `CAN_RECOVER` targets transport reconfiguration only. A command-queue overflow stops/ends active work, reports `STUDIO_LINK_FAULT,COMMAND_QUEUE_OVERFLOW`, discards queued commands and then resumes accepting a fresh host handshake. Studio-on-Tiva implementation is build-verified only; J6 hardware validation remains pending.
+
 ## Lifecycle
 
 ```text
@@ -81,7 +93,7 @@ Mode 1 and 3 use cooperative SDO steps. Mode 1 requalifies a stationary sample s
 
 Mode 7 Prepare runs a disabled timing preflight with no RPDO/SYNC/enable, checks PDO mappings and selects synchronous RPDO4 in PRE-OP. Start uses verified enable stages and then stages one target per cycle. A confirmed RPDO4, one correlated TPDO4 and confirmed SYNC are required. No catch-up or automatic resend. No SDO or blocking UART log output in the active stream; UART replies use a bounded queue. The backend maintains its descriptor ownership fence and records software callback timestamps. These are not physical wire timestamps.
 
-Normal completion or clean-boundary Stop verifies disable/stationary state and restores temporary SYNC/PDO type. An explicitly qualified local timing failure with a healthy route and matched completed counts can use the same cleanup, but remains a failed test. Uncertain PDO, transport or protocol failures lock out. Recover CAN does not clear these locks. A queue fault terminates command dispatch and requests session termination. See [Validation](VALIDATION.md) for remaining recovery and timing limitations.
+Normal completion or clean-boundary Stop verifies disable/stationary state and restores temporary SYNC/PDO type. An explicitly qualified local timing failure with a healthy route and matched completed counts can use the same cleanup, but remains a failed test. Uncertain PDO, transport or protocol failures lock out. Recover CAN does not clear these locks. An ESP32 queue fault terminates command dispatch and requests session termination; the Tiva C queue fault also stops/ends active work and reports the link fault, then clears the queue so a fresh handshake can reconnect without an MCU reset. See [Validation](VALIDATION.md) for remaining recovery and timing limitations.
 
 ### Shared backend hardening candidate
 

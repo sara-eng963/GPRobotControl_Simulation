@@ -168,6 +168,7 @@ bool motor_lifecycle_fault_disable_eligible(const MotorInitReport *s,uint8_t exp
     /* DCAN02 and the inhibited absolute-SDO regression provide these
      * candidate signatures; no joint ID or factory-setting constants. */
     return (s->mode==1 && s->cw==0x002f) ||
+        (s->mode==3 && s->cw==0x000f) ||
         (s->mode==7 && (s->cw==0x000f || s->cw==0x002f));
 }
 const char *motor_lifecycle_fault_disable(const MotorInitIo *io,uint8_t expected,

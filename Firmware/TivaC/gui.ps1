@@ -3,10 +3,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
-$names=@('Silent RAM SDK','Silent RAM direct','Silent Basic','Silent PLL direct','RX + ACK only (5 s)','Direct DLC8','SDK DLC8','Direct DLC4','Pin capture DLC8','Pin capture DLC4','TX slew limit','Silent vendor (5 s)','5 s ACK then DLC8','Statusword only','PLL DLC8','After PDO 10-30 ms','PDO feedback (60 s)')
+$names=@('Silent RAM SDK','Silent RAM direct','Silent Basic','Silent PLL direct','RX + ACK only (5 s)','Direct DLC8','SDK DLC8','Direct DLC4','Pin capture DLC8','Pin capture DLC4','TX slew limit','Silent vendor (5 s)','5 s ACK then DLC8','Statusword only','PLL DLC8','After PDO 10-30 ms','PDO feedback (60 s)','DAR1 80M 20tq SJW4','DAR0 16M SJW3','DAR0 80M SJW3','DAR0 80M 20tq SJW4','OD Discovery (RO)','Mode 3: 100 RPM + Stop')
 $nl=[Environment]::NewLine
 $form=New-Object Windows.Forms.Form
-$form.Text='Tiva C | CAN0 read-only V4'
+$form.Text='Tiva C | CAN0 V5 diagnostics & Mode 3'
 $form.Size=New-Object Drawing.Size(1200,780)
 $form.MinimumSize=New-Object Drawing.Size(950,650)
 $form.StartPosition='CenterScreen'
@@ -109,7 +109,7 @@ function Start-Next {
     $script:ready=$false; $script:seenStart=$false
     $script:deadline=[DateTime]::UtcNow.AddSeconds(95)
     $status.Text="Running $($names[$script:active]) | $($script:pending.Count) remaining"
-    Send-Text (("V4,{0},{1},{2}" -f $script:active,$script:joint,$script:count)+[char]10)
+    Send-Text (("V5,{0},{1},{2}" -f $script:active,$script:joint,$script:count)+[char]10)
 }
 function Begin-Queue($ids) {
     if(-not $confirm.Checked -or -not $script:ready -or $script:running){return}
@@ -125,7 +125,7 @@ function Begin-Queue($ids) {
 function Handle-Line([string]$line) {
     if(-not $line){return}
     Write-Log $line
-    if($line -eq 'READY,V=4,CAN_DISABLED') {
+    if($line -eq 'READY,V=5,CAN_DISABLED' -or $line -eq 'READY,V=4,CAN_DISABLED') {
         $script:ready=$true
         if($script:running) {
             if($script:active -ge 0) {
@@ -152,12 +152,11 @@ function Handle-Line([string]$line) {
         }
         $i=[int]$m.profile
         $row=$grid.Rows.Add([object[]]@(("J$script:joint "+$names[$i]),$m.result,$m.reason,("$($m.test_valid)/$($m.planned)"),$m.attempted,$m.confirmed_pairs,$m.lec,$m.peak_tec,$m.peak_rec,("$($m.min_reply_us)-$($m.max_reply_us)"),("$($m.min_gap_us)-$($m.max_gap_us)")))
-        $planned=if($i -in @(4,11,16)){0}else{$script:count}
-        $pairs=if($i -in @(4,11,16)){0}elseif($i -lt 4){$planned}else{$planned+1}
-        $ok=$m.result -ceq 'PASS' -and $m.reason -ceq 'NONE' -and
-            $m.peak_tec -ceq '0' -and $m.peak_rec -ceq '0' -and
-            $m.planned -ceq [string]$planned -and $m.test_valid -ceq [string]$planned -and
-            $m.attempted -ceq [string]$pairs -and $m.confirmed_pairs -ceq [string]$pairs
+        $planned=if($i -in @(4,11,16,21,22)){0}else{$script:count}
+        $pairs=if($i -in @(4,11,16,21,22)){0}elseif($i -lt 4){$planned}else{$planned+1}
+        $cntOk=if($i -in @(21,22)){$true}else{$m.planned -ceq [string]$planned -and $m.test_valid -ceq [string]$planned -and $m.attempted -ceq [string]$pairs -and $m.confirmed_pairs -ceq [string]$pairs}
+        $errOk=if($i -ge 18){$true}else{$m.peak_tec -ceq '0' -and $m.peak_rec -ceq '0'}
+        $ok=$m.result -ceq 'PASS' -and $m.reason -ceq 'NONE' -and $cntOk -and $errOk
         if($ok){$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::Honeydew}
         else{$grid.Rows[$row].DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose; $script:abort=$true}
         $script:active=-1
@@ -175,7 +174,7 @@ $connect.Add_Click({
             $script:serial=New-Object IO.Ports.SerialPort $ports.Text,115200,None,8,One
             $script:serial.WriteTimeout=500; $script:serial.Open()
             $script:buffer=''; $script:ready=$false
-            $status.Text='Connected; waiting for V4 READY (reset board if needed)'
+            $status.Text='Connected; waiting for READY (reset board if needed)'
             Start-Sleep -Milliseconds 150; $script:serial.DiscardInBuffer()
             Send-Text ("!?" + [char]10)
         }

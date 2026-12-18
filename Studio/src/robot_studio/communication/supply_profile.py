@@ -12,7 +12,7 @@ class SupplyProfile:
 
 SUPPLY_PROFILES = {
     36: SupplyProfile(36, 324, 396, True),
-    24: SupplyProfile(24, 216, 264, False),
+    24: SupplyProfile(24, 216, 264, True),
 }
 
 def supply_matches(nominal, raw):

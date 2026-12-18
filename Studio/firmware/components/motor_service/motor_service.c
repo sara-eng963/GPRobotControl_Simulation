@@ -45,6 +45,9 @@ static struct {
     MotorSettling settling;
     MotorSettleWindow settle_window;
     int64_t heartbeat_due, lease, deadline, steady;
+    /* Periodic Mode 1/3 status sampling is paced like V5 (50 ms after each
+     * completed sample). Heartbeat, stop and lease checks still run every loop. */
+    int64_t next_poll;
     int32_t reference, target;
     unsigned stage, samples;
     bool heartbeat, armed, end_after_stop;
@@ -54,6 +57,7 @@ static struct {
     MotionStream m7;
 } test;
 static atomic_bool stop_requested;
+#define MODE_POLL_INTERVAL_US 50000LL
 static void mode_tick(void);
 static const char *mode_heartbeat(void);
 static void mode7_tick(void);
@@ -1055,6 +1059,7 @@ const char *motor_service_mode_prepare(uint8_t mode, const MotorSettling *settli
     test.status.state=MODE_PREPARED;
     test.status.reason="NONE";
     test.lease=now()+3000000;
+    test.next_poll=now();
     return NULL;
 }
 
@@ -1076,6 +1081,7 @@ const char *motor_service_mode_start(void)
     test.status.step=0;
     test.lease=now()+3000000;
     test.end_after_stop=false;
+    test.next_poll=now();
     if(test.status.mode==7) test.m7_disable_attempted=false;
     return NULL;
 }
@@ -1097,6 +1103,7 @@ const char *motor_service_mode_stop(void)
         test.stage=0;
         test.steady=0;
         test.samples=0;
+        test.next_poll=now();
         test.settle_window=(MotorSettleWindow){0};
     } else if (test.status.state==MODE_PREPARED) {
         test.status.state=MODE_STOPPED;
@@ -1179,6 +1186,7 @@ static const char *mode_issue(void)
     test.samples=0; test.steady=0;
     test.settle_window=(MotorSettleWindow){0};
     test.stage=3;
+    test.next_poll=now()+MODE_POLL_INTERVAL_US;
     return NULL;
 }
 static void mode_finish_verified(bool stopped)
@@ -1197,6 +1205,7 @@ static const char *mode_finish(bool stopped)
     if ((e=mode_eq(0x2613,0,2,0))) return e;
     test.finalizing=true;
     test.final_stopped=stopped;
+    test.next_poll=now();
     motor_settling_begin(&test.settle_window,&test.settling,now());
     return NULL;
 }
@@ -1206,10 +1215,11 @@ static const char *mode_finish(bool stopped)
 static const char *mode_finish_tick(void)
 {
     if(now()>=test.settle_window.deadline) return "FINAL_SETTLE_TIMEOUT";
-    if(now()<test.settle_window.next_sample) return NULL;
+    if(now()<test.settle_window.next_sample || now()<test.next_poll) return NULL;
     const char *e;
     if ((e=mode_eq(0x6040,0,2,0)) || (e=mode_eq(0x2613,0,2,0)) ||
         (e=mode_sample())) return e;
+    test.next_poll=now()+MODE_POLL_INTERVAL_US;
     if (!motor_lifecycle_disabled_status(test.status.statusword))
         return "MODE_NOT_DISABLED";
     int32_t actual=signed32(test.status.position);
@@ -1265,9 +1275,12 @@ static void mode_tick(void)
             if (e) { mode_fault(e); return; }
             test.stage=1; test.deadline=now()+4000000; test.samples=0;
             test.settle_window=(MotorSettleWindow){0};
+            test.next_poll=now();
             return;
         }
+        if(now()<test.next_poll) return;
         if ((e=mode_sample())) { mode_fault(e); return; }
+        test.next_poll=now()+MODE_POLL_INTERVAL_US;
         if(test.status.mode==1) {
             if(distance(signed32(test.status.position),test.reference)>135168) {
                 mode_fault("POSITION_TRAVEL"); return;
@@ -1305,9 +1318,12 @@ static void mode_tick(void)
             mode_fault(e); return;
         }
         test.stage=1; test.deadline=now()+1500000; test.samples=0;
+        test.next_poll=now();
         return;
     }
+    if(now()<test.next_poll) return;
     if ((e=mode_sample())) { mode_fault(e); return; }
+    test.next_poll=now()+MODE_POLL_INTERVAL_US;
     int32_t actual=signed32(test.status.position);
     if (test.stage==1) {
         if (enabled() && speed_idle() && distance(actual,test.reference)<=32) ++test.samples;

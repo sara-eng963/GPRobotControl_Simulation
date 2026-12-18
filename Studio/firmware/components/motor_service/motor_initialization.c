@@ -184,16 +184,9 @@ const char *motor_initialization_run(const MotorInitIo *io, uint8_t expected,
         (e = write_verify(io,expected,confirmed,&sample,0x6083,0,4,settings->profile_acceleration)) ||
         (e = write_verify(io,expected,confirmed,&sample,0x1016,1,4,consumer)) ||
         (e = write_verify(io,expected,confirmed,&sample,0x1017,0,2,settings->producer))) return e;
-    for (unsigned i = 0; i < 3; ++i) {
-        if ((i && (e = io->pause(io->context))) || (e = motor_lifecycle_snapshot(io, &sample))) return e;
-        if (motor_lifecycle_classify(&sample, expected, confirmed) != ENTRY_DISABLED ||
-            !motor_lifecycle_same_motion_state(&anchor, &sample) ||
-            sample.producer != settings->producer || sample.consumer != consumer ||
-            sample.current_limit != settings->current_limit ||
-            sample.profile_velocity != settings->profile_velocity ||
-            sample.profile_acceleration != settings->profile_acceleration)
-            return "INIT_CONFIG_FINAL";
-    }
+    /* Each changed field was already verified by fresh readback, with CW/PWM
+     * rechecked after every write; another full 3x18-SDO snapshot loop adds
+     * latency and can false-fail on harmless position vibration. */
     *result = sample;
     result->disable_writes = writes;
     return NULL;

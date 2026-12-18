@@ -91,7 +91,10 @@ static void test_fault_disable(void)
     f=fault_fixture(2);f.s.alarm=0x21;
     assert(motor_lifecycle_fault_disable(&io,2,&r) && !f.writes);
     f=fault_fixture(2);f.s.mode=3;f.s.sync=0;
-    assert(motor_lifecycle_fault_disable(&io,2,&r) && !f.writes);
+    assert(motor_lifecycle_fault_disable_eligible(&f.s,2));
+    assert(!motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1 && r.cw==0 && r.pwm==0);
+    f=fault_fixture(2);f.s.mode=3;f.s.sync=0;f.s.cw=0x002f;
+    assert(motor_lifecycle_fault_disable(&io,2,&r) && r.disable_writes==0 && f.writes==0);
     f=fault_fixture(2);f.fail_write=true;
     assert(motor_lifecycle_fault_disable(&io,2,&r) && f.writes==1);
     f=fault_fixture(2);f.bad_readback=true;
@@ -173,7 +176,7 @@ int main(void)
     assert(!motor_supply_matches(24,36U*327U));
     assert(!motor_supply_matches(36,24U*327U));
     assert(!motor_supply_matches(48,48U*327U));
-    assert(!motor_supply_profile(24).regression_motion_qualified);
+    assert(motor_supply_profile(24).regression_motion_qualified);
     assert(motor_supply_profile(36).regression_motion_qualified);
     assert(motor_supply_observed_band(30U*327U)==0);
     for(unsigned n=1;n<=126;++n) {

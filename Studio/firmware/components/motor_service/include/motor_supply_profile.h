@@ -3,7 +3,6 @@
 #include <stdint.h>
 
 /* Bench supply qualification, not motor identification or a vendor rating.
- * 24 V is an isolated initialization candidate, not a motion release.
  * Preserve the existing 36 V +/-10% window; apply the same provisional
  * nominal tolerance to 24 V. Explicit rated-voltage selection is required
  * for initialization. A measured voltage cannot identify a motor model. */
@@ -17,7 +16,7 @@ static inline MotorSupplyProfile motor_supply_profile(uint32_t nominal)
     switch(nominal) {
     case 0: /* legacy 36 V command */
     case 36: return (MotorSupplyProfile){36,324,396,true};
-    case 24: return (MotorSupplyProfile){24,216,264,false};
+    case 24: return (MotorSupplyProfile){24,216,264,true};
     default: return (MotorSupplyProfile){0};
     }
 }

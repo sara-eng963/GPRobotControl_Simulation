@@ -1,5 +1,5 @@
-/* TM4C123GH6PM CAN0 evidence recorder. Fixed CANopen uploads only.
- * TI SPMS376E ch.17. One owner per interface, no interrupts or retries. */
+/* TM4C123GH6PM CAN0 register-level diagnostics and supervised Mode 3 control.
+ * TI SPMS376E ch.17. One owner per interface, polling-only deterministic path. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -25,19 +25,24 @@
 #define TX GPIO_PIN_5
 #define PINS (RX | TX)
 #define TX_LATCH HWREG(GPIO_PORTB_BASE + (TX << 2))
-#define READY "READY,V=4,CAN_DISABLED"
+#define READY "READY,V=5,CAN_DISABLED"
 #define OBJ(n) (1u << ((n)-1))
 #define EXACT (CAN_IF1MSK2_MXTD | CAN_IF1MSK2_MDIR | (0x7ffu << 2))
 #define ALL_FIELDS (CAN_IF1CMSK_MASK | CAN_IF1CMSK_ARB | CAN_IF1CMSK_CONTROL | CAN_IF1CMSK_DATAA | CAN_IF1CMSK_DATAB)
 enum { SDO=1, HB, PDO1, PDO3, REQUEST, SEND };
 enum { SDK_LOOP, RAW_LOOP, BASIC_LOOP, PLL_LOOP, ACK_ONLY, RAW8, SDK8, RAW4,
-       TRACE8, TRACE4, SLEW8, MONITOR, HOLD8, STATUS8, PLL8, QUIET8, FEEDBACK, PROFILE_COUNT };
+       TRACE8, TRACE4, SLEW8, MONITOR, HOLD8, STATUS8, PLL8, QUIET8, FEEDBACK,
+       DAR1_20TQ, DAR0_16M_SJW3, DAR0_80M_SJW3, DAR0_80M_20TQ, OD_DISCOVERY,
+       MODE3_100RPM, PROFILE_COUNT };
 typedef struct {
     unsigned id, node, count, dlc, ctl, mode;
-    bool loop, basic, sdk, scope, passive;
+    unsigned tseg1, tseg2, sjw, brp;
+    bool loop, basic, sdk, scope, passive, retry;
+    bool hb_active, armed, in_cleanup;
     unsigned attempts, confirmed, valid, peak_tec, peak_rec, rx[7], last_hb, last_pdo;
     unsigned state, value, min_reply, max_reply, min_gap, max_gap, last_start;
     unsigned last_sts, last_err, tx_seen, hb_age, pdo_age, uploads4, uploads8;
+    unsigned prev_lec, prev_err, lec_cnt[8], hb_tx, hb_due;
     unsigned pdo_tick[2], max_interval[2], raw[2][2];
     const char *fault;
 } Run;
@@ -179,11 +184,13 @@ static bool setup(void) {
     SysCtlPeripheralReset(SYSCTL_PERIPH_CAN0);
     if (!ready(SYSCTL_PERIPH_CAN0)) return false;
     if (!(C(CTL)&CAN_CTL_INIT)) return fail("RESET_INIT");
+    if ((1u+r.tseg1+r.tseg2)*r.brp != mhz || r.sjw<1u || r.sjw>4u || r.sjw>r.tseg2)
+        return fail("TIMING_PARAM");
     /* CANBitTimingSet in 2.2.0.295 drops INIT on return. Do not use here. */
     r.mode=r.loop?(CAN_TST_SILENT|CAN_TST_LBACK|(r.basic?CAN_TST_BASIC:0)):
            r.passive?CAN_TST_SILENT:0;
-    r.ctl=CAN_CTL_DAR|((r.mode||r.scope)?CAN_CTL_TEST:0);
-    unsigned bit=(11u<<8)|(2u<<12)|(mhz/16-1);
+    r.ctl=(r.retry?0u:CAN_CTL_DAR)|((r.mode||r.scope)?CAN_CTL_TEST:0);
+    unsigned bit=((r.tseg1-1u)<<8)|((r.tseg2-1u)<<12)|((r.sjw-1u)<<6)|(r.brp-1u);
     C(CTL)=r.ctl|CAN_CTL_INIT|CAN_CTL_CCE;
     C(BIT)=bit; C(BRPE)=0;
     C(CTL)=r.ctl|CAN_CTL_INIT;
@@ -214,13 +221,24 @@ static bool setup(void) {
     if (!clock_ok() || C(BIT)!=bit || C(BRPE)!=0 || (C(CTL)&255)!=(r.ctl|CAN_CTL_INIT) ||
         ((r.ctl&CAN_CTL_TEST) && (C(TST)&0x7c)!=r.mode)) return fail("CONFIG_READBACK");
     C(STS)=CAN_STS_LEC_NOEVENT;
+    r.prev_lec=7; r.prev_err=0;
     C(CTL)=r.ctl;
     return mode_ok();
 }
 
 /* Read STS once per sample. TXOK stays sticky until the next submission.
- * Reading STS acknowledges status IRQ, never use a debugger watch on it. */
+ * Never write CANSTS while TX is active to avoid clearing TXOK. */
 static struct { unsigned tick,sts,err,ctl,tst,rq,nw,val,pnd,if1[11],if2[11]; } first;
+static void latch_first_error(unsigned s,unsigned e) {
+    if (first.tick) return;
+    first.tick=now(); first.sts=s; first.err=e;
+    first.ctl=C(CTL); first.tst=C(TST); first.rq=C(TXRQ1); first.nw=C(NWDA1);
+    first.val=C(MSG1VAL); first.pnd=C(MSG1INT);
+    for (unsigned i=0;i<11;i++) {
+        first.if1[i]=HWREG(CAN0_BASE+CAN_O_IF1CRQ+4*i);
+        first.if2[i]=HWREG(CAN0_BASE+CAN_O_IF2CRQ+4*i);
+    }
+}
 static bool status(void) {
     unsigned s=C(STS),e=C(ERR),lec=s&CAN_STS_LEC_M;
     unsigned tec=e&255u,rec=(e>>8)&127u;
@@ -228,18 +246,20 @@ static bool status(void) {
     if (s&CAN_STS_TXOK) r.tx_seen=1;
     if (tec>r.peak_tec) r.peak_tec=tec;
     if (rec>r.peak_rec) r.peak_rec=rec;
-    if ((lec && lec!=7)||e||(s&0xe0)) {
-        first.tick=now(); first.sts=s; first.err=e;
-        first.ctl=C(CTL); first.tst=C(TST); first.rq=C(TXRQ1); first.nw=C(NWDA1);
-        first.val=C(MSG1VAL); first.pnd=C(MSG1INT);
-        for (unsigned i=0;i<11;i++) {
-            first.if1[i]=HWREG(CAN0_BASE+CAN_O_IF1CRQ+4*i);
-            first.if2[i]=HWREG(CAN0_BASE+CAN_O_IF2CRQ+4*i);
-        }
-        return fail((s&0xe0)||(e&CAN_ERR_RP)?"CAN_STATE":
-            lec==3?"ACK":lec==4?"BIT1":lec==5?"BIT0":(lec&&lec!=7)?"CAN_ERROR":"COUNTER");
+    if (lec>=1u && lec<=6u && (lec!=r.prev_lec || e!=r.prev_err)) {
+        r.lec_cnt[lec]++;
+        latch_first_error(s,e);
     }
-    if (UARTCharsAvail(UART0_BASE)) {
+    r.prev_lec=lec; r.prev_err=e;
+    if ((s&0xe0)||(e&CAN_ERR_RP)||tec>=96u||rec>=96u) {
+        latch_first_error(s,e);
+        return fail("CAN_STATE");
+    }
+    if (!r.retry && ((lec && lec!=7u)||e)) {
+        latch_first_error(s,e);
+        return fail(lec==3?"ACK":lec==4?"BIT1":lec==5?"BIT0":(lec&&lec!=7)?"CAN_ERROR":"COUNTER");
+    }
+    if (!r.in_cleanup && UARTCharsAvail(UART0_BASE)) {
         (void)UARTCharGetNonBlocking(UART0_BASE);
         return fail("SERIAL_STOP");
     }
@@ -278,7 +298,7 @@ static bool background(bool waiting) {
         if (!(map&OBJ(obj))) continue;
         if (!receive(obj,d,&len)) return false;
         if (obj==HB) {
-            if (len!=1 || (d[0]!=5 && d[0]!=127)) return fail("HEARTBEAT_STATE");
+            if (len!=1 || (d[0]!=5 && d[0]!=127 && d[0]!=4)) return fail("HEARTBEAT_STATE");
             r.last_hb=now(); r.state=d[0];
         } else if (obj==PDO1||obj==PDO3) {
             r.last_pdo=now();
@@ -326,38 +346,65 @@ static void dump_window(const Window *w) {
         print("PIN,%u,%u,%02X",b->start-w->blocks[0].start,b->end-b->start,v);
     }
 }
-static bool submit(const uint8_t *req) {
+static bool submit_frame(unsigned id,const uint8_t *req,unsigned dlc,bool count_gap) {
     if (!mode_ok() || !idle_if(CAN_O_IF1CRQ)) return false;
     if (!r.basic && (C(TXRQ1)||C(TXRQ2))) return fail("PENDING");
-    unsigned id=ident(SEND);
+    uint8_t buf[8]={0};
+    if (dlc) memcpy(buf,req,dlc<=8?dlc:8);
     if (!r.sdk) {
         unsigned arb=(id<<2)|CAN_IF1ARB2_DIR|(r.basic?0:CAN_IF1ARB2_MSGVAL);
         C(IF1ARB1)=0; C(IF1ARB2)=arb;
-        C(IF1MCTL)=r.dlc|(r.basic?0:CAN_IF1MCTL_EOB);
-        data_put(req);
-        if (C(IF1ARB2)!=arb || (C(IF1MCTL)&15)!=r.dlc ||
-            C(IF1DA1)!=(req[0]|((unsigned)req[1]<<8)) ||
-            C(IF1DA2)!=(req[2]|((unsigned)req[3]<<8)) || C(IF1DB1)||C(IF1DB2))
+        C(IF1MCTL)=dlc|(r.basic?0:CAN_IF1MCTL_EOB);
+        data_put(buf);
+        if (C(IF1ARB2)!=arb || (C(IF1MCTL)&15)!=dlc ||
+            C(IF1DA1)!=(buf[0]|((unsigned)buf[1]<<8)) ||
+            C(IF1DA2)!=(buf[2]|((unsigned)buf[3]<<8)) ||
+            C(IF1DB1)!=(buf[4]|((unsigned)buf[5]<<8)) ||
+            C(IF1DB2)!=(buf[6]|((unsigned)buf[7]<<8)))
             return fail("STAGING");
         if (!r.basic) C(IF1CMSK)=CAN_IF1CMSK_WRNRD|CAN_IF1CMSK_ARB|
             CAN_IF1CMSK_CONTROL|CAN_IF1CMSK_TXRQST|CAN_IF1CMSK_DATAA|CAN_IF1CMSK_DATAB;
     }
     if (!status()) return false;
     C(STS)=CAN_STS_LEC_NOEVENT;
+    r.prev_lec=7; r.prev_err=C(ERR);
     r.tx_seen=0;
-    unsigned t=now(),gap=(t-r.last_start)/mhz;
-    if (r.attempts && gap<r.min_gap) r.min_gap=gap;
-    if (r.attempts && gap>r.max_gap) r.max_gap=gap;
-    r.last_start=t;
-    r.hb_age=r.rx[HB]?(t-r.last_hb)/mhz:UINT32_MAX;
-    r.pdo_age=(r.rx[PDO1]+r.rx[PDO3])?(t-r.last_pdo)/mhz:UINT32_MAX;
-    r.attempts++;
+    unsigned t=now();
+    if (count_gap) {
+        unsigned gap=(t-r.last_start)/mhz;
+        if (r.attempts && gap<r.min_gap) r.min_gap=gap;
+        if (r.attempts && gap>r.max_gap) r.max_gap=gap;
+        r.last_start=t;
+        r.hb_age=r.rx[HB]?(t-r.last_hb)/mhz:UINT32_MAX;
+        r.pdo_age=(r.rx[PDO1]+r.rx[PDO3])?(t-r.last_pdo)/mhz:UINT32_MAX;
+        r.attempts++;
+    }
     if (r.sdk) {
-        tCANMsgObject m={.ui32MsgID=id,.ui32MsgLen=r.dlc,.pui8MsgData=(uint8_t *)req};
+        tCANMsgObject m={.ui32MsgID=id,.ui32MsgLen=dlc,.pui8MsgData=buf};
         CANMessageSet(CAN0_BASE,SEND,&m,MSG_OBJ_TYPE_TX);
     } else C(IF1CRQ)=r.basic?CAN_IF1CRQ_BUSY:SEND;
-    if (r.scope) sample_rx(&windows[r.attempts>2],req);
+    if (r.scope && count_gap) sample_rx(&windows[r.attempts>2],buf);
     return r.basic||idle_if(CAN_O_IF1CRQ);
+}
+static bool submit(const uint8_t *req) {
+    return submit_frame(ident(SEND),req,r.dlc,true);
+}
+static bool send_raw(unsigned id,const uint8_t *data,unsigned dlc) {
+    if (!background(false) || !submit_frame(id,data,dlc,false)) return false;
+    unsigned t=now();
+    do {
+        if (!background(true)) return false;
+        if (r.tx_seen && !(C(TXRQ1)&OBJ(SEND))) return status();
+    } while (!elapsed(t,50000));
+    return fail("RAW_TX_TIMEOUT");
+}
+static bool service_hb(void) {
+    if (!r.hb_active || (int)(now()-r.hb_due)<0) return true;
+    static const uint8_t hb_op[1]={0x05};
+    if (!send_raw(0x77Fu,hb_op,1u)) return fail("CTRL_HB_TX");
+    r.hb_tx++;
+    r.hb_due=now()+100000u*mhz;
+    return true;
 }
 
 static bool transaction(const uint8_t *req) {
@@ -386,7 +433,7 @@ static bool transaction(const uint8_t *req) {
             dt=(now()-r.last_start)/mhz;
             matched=true;
         }
-        if (r.fault) return false;
+        if (r.fault && !r.in_cleanup) return false;
         if (r.tx_seen && matched &&
             !(r.basic?(C(IF1CRQ)&CAN_IF1CRQ_BUSY):(C(TXRQ1)&OBJ(SEND)))) {
             if (!status()) return false;
@@ -397,6 +444,215 @@ static bool transaction(const uint8_t *req) {
         }
     } while (!elapsed(r.last_start,50000));
     return fail(r.tx_seen?"NO_REPLY":matched?"NO_TXOK":"NO_TX_CONFIRM");
+}
+static bool sdo_xfer(uint16_t idx,uint8_t sub,uint8_t width,bool write,uint32_t val,uint32_t *out) {
+    if (!service_hb() || !background(false)) return false;
+    uint8_t req[8]={0};
+    req[0]=write?(width==1u?0x2fu:width==2u?0x2bu:0x23u):0x40u;
+    req[1]=(uint8_t)(idx&0xffu); req[2]=(uint8_t)(idx>>8); req[3]=sub;
+    if (write) {
+        req[4]=(uint8_t)(val&0xffu); req[5]=(uint8_t)((val>>8)&0xffu);
+        req[6]=(uint8_t)((val>>16)&0xffu); req[7]=(uint8_t)((val>>24)&0xffu);
+    }
+    if (!submit_frame(0x600u+r.node,req,8u,true)) return false;
+    bool matched=false;
+    unsigned dt=0;
+    do {
+        if (!background(true)) return false;
+        unsigned len; uint8_t d[8];
+        if (receive(SDO,d,&len)) {
+            if (matched || len!=8u || memcmp(d+1,req+1,3)) return fail("SDO_MISMATCH");
+            r.value=le32(d+4);
+            if (d[0]==0x80u) {
+                print("SDO_ABORT,idx=%04X,sub=%u,code=%08X",idx,sub,r.value);
+                return fail("SDO_ABORT");
+            }
+            if (write) {
+                if (d[0]!=0x60u) return fail("SDO_WRITE_CS");
+            } else {
+                uint8_t exp=width==1u?0x4fu:width==2u?0x4bu:0x43u;
+                if (d[0]!=exp) return fail("SDO_READ_CS");
+                uint32_t mask=width==1u?0xffu:width==2u?0xffffu:0xffffffffu;
+                if (out) *out=r.value&mask;
+            }
+            dt=(now()-r.last_start)/mhz;
+            matched=true;
+        }
+        if (r.fault && !r.in_cleanup) return false;
+        if (r.tx_seen && matched && !(C(TXRQ1)&OBJ(SEND))) {
+            if (!status()) return false;
+            r.confirmed++;
+            if (dt<r.min_reply) r.min_reply=dt;
+            if (dt>r.max_reply) r.max_reply=dt;
+            return true;
+        }
+    } while (!elapsed(r.last_start,50000));
+    return fail(r.tx_seen?"NO_REPLY":matched?"NO_TXOK":"NO_TX_CONFIRM");
+}
+static bool sdo_rd(uint16_t idx,uint8_t sub,uint8_t width,uint32_t *out) {
+    return sdo_xfer(idx,sub,width,false,0,out);
+}
+static bool sdo_wr(uint16_t idx,uint8_t sub,uint8_t width,uint32_t val) {
+    return sdo_xfer(idx,sub,width,true,val,NULL);
+}
+static bool sdo_wr_eq(uint16_t idx,uint8_t sub,uint8_t width,uint32_t val) {
+    uint32_t rb=0;
+    if (!sdo_wr(idx,sub,width,val) || !sdo_rd(idx,sub,width,&rb)) return false;
+    uint32_t mask=width==1u?0xffu:width==2u?0xffffu:0xffffffffu;
+    if ((rb&mask)!=(val&mask)) {
+        print("MISMATCH,idx=%04X,sub=%u,exp=%08lX,act=%08lX",idx,sub,(unsigned long)(val&mask),(unsigned long)(rb&mask));
+        return fail("READBACK_MISMATCH");
+    }
+    return true;
+}
+static int32_t i16_s32(uint32_t raw) { return (raw&0x8000u)?(int32_t)(raw&0xffffu)-65536:(int32_t)(raw&0xffffu); }
+static bool wait_ms(unsigned ms) {
+    unsigned t=now();
+    while (!elapsed(t,ms*1000u)) {
+        if (!service_hb() || !background(false)) return false;
+    }
+    return true;
+}
+static bool od_discovery(void) {
+    unsigned t=now();
+    while (!r.rx[HB]) {
+        if (!background(false)) return false;
+        if (elapsed(t,3000000)) return fail("NO_HEARTBEAT");
+    }
+    uint32_t dev=0,vid=0,prod=0,ver=0,ser=0,node=0,mode=0,sync=0,pwm=0,cw=0,sw=0,alarm=0;
+    uint32_t pos_t=0,vel_t=0,pos=0,vel=0,prod_ms=0,cons=0,ilim=0,curr=0,volt=0,pvel=0,acc=0,gm=0,gd=0;
+    uint32_t tp1_t=0,tp3_t=0,tp3_m1=0,tp3_m2=0;
+    if (!sdo_rd(0x1000,0,4,&dev)||!sdo_rd(0x1018,1,4,&vid)||!sdo_rd(0x1018,2,4,&prod)||
+        !sdo_rd(0x1018,3,4,&ver)||!sdo_rd(0x1018,4,4,&ser)||!sdo_rd(0x2615,0,2,&node)||
+        !sdo_rd(0x6060,0,1,&mode)||!sdo_rd(0x261C,0,2,&sync)||!sdo_rd(0x2613,0,2,&pwm)||
+        !sdo_rd(0x6040,0,2,&cw)||!sdo_rd(0x6041,0,2,&sw)||!sdo_rd(0x260E,0,2,&alarm)||
+        !sdo_rd(0x607A,0,4,&pos_t)||!sdo_rd(0x60FF,0,4,&vel_t)||!sdo_rd(0x6064,0,4,&pos)||
+        !sdo_rd(0x606C,0,2,&vel)||!sdo_rd(0x1017,0,2,&prod_ms)||!sdo_rd(0x1016,1,4,&cons)||
+        !sdo_rd(0x261D,0,2,&ilim)||!sdo_rd(0x6078,0,2,&curr)||!sdo_rd(0x6079,0,2,&volt)||
+        !sdo_rd(0x6081,0,4,&pvel)||!sdo_rd(0x6083,0,4,&acc)||!sdo_rd(0x260A,0,2,&gm)||
+        !sdo_rd(0x260B,0,2,&gd)||!sdo_rd(0x1800,5,2,&tp1_t)||!sdo_rd(0x1802,5,2,&tp3_t)||
+        !sdo_rd(0x1A02,1,4,&tp3_m1)||!sdo_rd(0x1A02,2,4,&tp3_m2)) return false;
+    print("OD_ID,nmt=%02X,dev=%08lX,vid=%lX,prod=%lX,ver=%lX,ser=%lX,node_od=%lu,gear=%lu/%lu",
+        r.state,(unsigned long)dev,(unsigned long)vid,(unsigned long)prod,(unsigned long)ver,
+        (unsigned long)ser,(unsigned long)node,(unsigned long)gm,(unsigned long)gd);
+    print("OD_STATE,mode=%lu,cw=%04lX,sw=%04lX,alarm=%04lX,pwm=%d,sync=%lu,pos=%ld,vel_x10=%d,pos_t=%ld,vel_t=%ld",
+        (unsigned long)mode,(unsigned long)cw,(unsigned long)sw,(unsigned long)alarm,
+        (int)i16_s32(pwm),(unsigned long)sync,(long)(int32_t)pos,(int)i16_s32(vel),
+        (long)(int32_t)pos_t,(long)(int32_t)vel_t);
+    print("OD_PARAM,hb_prod=%lu,hb_cons=%08lX,ilim_ma=%lu,curr_ma=%lu,volt_mv=%lu,pvel=%lu,accel=%lu,tpdo1_ms=%lu,tpdo3_ms=%lu,tpdo3_map=%08lX/%08lX",
+        (unsigned long)prod_ms,(unsigned long)cons,(unsigned long)ilim,
+        (unsigned long)(curr*1000u/2000u),(unsigned long)(volt*1000u/327u),
+        (unsigned long)pvel,(unsigned long)acc,(unsigned long)tp1_t,(unsigned long)tp3_t,
+        (unsigned long)tp3_m1,(unsigned long)tp3_m2);
+    return true;
+}
+static bool mode3_run(void) {
+    unsigned t=now();
+    while (!r.rx[HB]) {
+        if (!background(false)) return false;
+        if (elapsed(t,3000000)) return fail("NO_HEARTBEAT");
+    }
+    uint32_t cw=0,sw=0,alarm=0,pwm=0,mode=0,sync=0,vel_t=0,pos0=0,vel=0,curr=0,volt=0,ilim=0,acc=0,cons=0;
+    if (!sdo_rd(0x6040,0,2,&cw)||!sdo_rd(0x6041,0,2,&sw)||!sdo_rd(0x260E,0,2,&alarm)||
+        !sdo_rd(0x2613,0,2,&pwm)||!sdo_rd(0x6060,0,1,&mode)||!sdo_rd(0x261C,0,2,&sync)||
+        !sdo_rd(0x60FF,0,4,&vel_t)||!sdo_rd(0x6064,0,4,&pos0)||!sdo_rd(0x606C,0,2,&vel)||
+        !sdo_rd(0x6078,0,2,&curr)||!sdo_rd(0x6079,0,2,&volt)||!sdo_rd(0x261D,0,2,&ilim)||
+        !sdo_rd(0x6083,0,4,&acc)||!sdo_rd(0x1016,1,4,&cons)) return false;
+    int32_t v0=i16_s32(vel);
+    print("M3_ENTRY,nmt=%02X,mode=%lu,cw=%04lX,sw=%04lX,alarm=%04lX,pwm=%d,sync=%lu,vel_t=%ld,pos=%ld,vel_x10=%d,volt_mv=%lu,ilim_ma=%lu,acc=%lu,cons=%08lX",
+        r.state,(unsigned long)mode,(unsigned long)cw,(unsigned long)sw,(unsigned long)alarm,
+        (int)i16_s32(pwm),(unsigned long)sync,(long)(int32_t)vel_t,(long)(int32_t)pos0,(int)v0,
+        (unsigned long)(volt*1000u/327u),(unsigned long)ilim,(unsigned long)acc,(unsigned long)cons);
+    if (volt*10u < 200u*327u || volt*10u > 400u*327u) return fail("VOLTAGE_RANGE");
+    if (i16_s32(pwm)!=0 || sync!=0u || v0<-10 || v0>10) return fail("ENTRY_NOT_IDLE");
+    if (r.state==4u) {
+        if (alarm!=0x0020u || cw!=0u || ((cons>>16)&0x7fu)!=0x7fu || !(cons&0xffffu))
+            return fail("ENTRY_STOPPED_UNQUALIFIED");
+        r.hb_active=true; r.hb_due=now();
+        if (!service_hb()) return false;
+        unsigned wt=now();
+        while (r.state==4u) {
+            if (!service_hb() || !background(false)) return false;
+            if (elapsed(wt,2500000u)) return fail("HB04_RECOVER_TIMEOUT");
+        }
+        if (!sdo_rd(0x260E,0,2,&alarm) || alarm!=0u) return fail("ALARM_PERSISTS");
+    } else if (alarm!=0u) return fail("ENTRY_ALARM");
+    if (cw!=0u && !sdo_wr_eq(0x6040,0,2,0u)) return false;
+    if (!sdo_rd(0x2613,0,2,&pwm) || i16_s32(pwm)!=0) return fail("PWM_NONZERO");
+    if (!sdo_wr_eq(0x60FF,0,4,0u) || !sdo_wr_eq(0x6060,0,1,3u)) return false;
+    if ((cons&0xffffu) && ((cons>>16)&0x7fu)==0x7fu) {
+        if (!r.hb_active) { r.hb_active=true; r.hb_due=now(); }
+        if (!service_hb()) return false;
+    }
+    if (r.state==0x7fu) {
+        uint8_t nmt_start[2]={0x01u,(uint8_t)r.node};
+        if (!send_raw(0x000u,nmt_start,2u)) return false;
+        unsigned wt=now();
+        while (r.state!=5u) {
+            if (!service_hb() || !background(false)) return false;
+            if (elapsed(wt,2500000u)) return fail("NMT_START_TIMEOUT");
+        }
+    }
+    if (r.state!=5u) return fail("NOT_OPERATIONAL");
+    r.armed=true;
+    if (!sdo_wr_eq(0x6040,0,2,0x000Fu)) return false;
+    unsigned et=now();
+    do {
+        if (!service_hb() || !sdo_rd(0x6041,0,2,&sw) || !sdo_rd(0x260E,0,2,&alarm)) return false;
+        if (alarm) return fail("ENABLE_ALARM");
+        if ((sw&0x0037u)==0x0037u) break;
+        if (!wait_ms(20u)) return false;
+    } while (!elapsed(et,500000u));
+    if ((sw&0x0037u)!=0x0037u) return fail("ENABLE_STATUS");
+    print("M3_ENABLED,sw=%04lX,pos=%ld",(unsigned long)sw,(long)(int32_t)pos0);
+    if (!sdo_wr_eq(0x60FF,0,4,100u)) return false;
+    unsigned run_t=now(),steady=0,samples=0,bit10_ok=0;
+    int32_t min_v=100000,max_v=-100000,pos=pos0;
+    while (!elapsed(run_t,3000000u)) {
+        if (!service_hb() || !sdo_rd(0x6064,0,4,&pos0) || !sdo_rd(0x606C,0,2,&vel) ||
+            !sdo_rd(0x6041,0,2,&sw) || !sdo_rd(0x6078,0,2,&curr) || !sdo_rd(0x260E,0,2,&alarm))
+            return false;
+        pos=(int32_t)pos0;
+        int32_t vx10=i16_s32(vel);
+        if (alarm || r.state!=5u) return fail(alarm?"MOTION_ALARM":"MOTION_NMT");
+        if (vx10<-50 || vx10>1500) return fail("SPEED_GUARD");
+        if ((sw&0x0037u)!=0x0037u) return fail("MOTION_STATUS");
+        if (vx10<min_v) min_v=vx10;
+        if (vx10>max_v) max_v=vx10;
+        if (vx10>=950 && vx10<=1050) steady++;
+        if (sw&0x0400u) bit10_ok++;
+        if ((samples&1u)==0u)
+            print("M3_SAMPLE,t_ms=%u,target_rpm=100,vel_x10=%d,pos=%ld,sw=%04lX,curr_ma=%lu,alarm=%04lX",
+                (now()-run_t)/(1000u*mhz),(int)vx10,(long)pos,(unsigned long)sw,
+                (unsigned long)(curr*1000u/2000u),(unsigned long)alarm);
+        samples++;
+        if (!wait_ms(50u)) return false;
+    }
+    if (!sdo_wr_eq(0x60FF,0,4,0u)) return false;
+    unsigned st=now(),idle_streak=0;
+    while (!elapsed(st,2500000u)) {
+        if (!service_hb() || !sdo_rd(0x6064,0,4,&pos0) || !sdo_rd(0x606C,0,2,&vel) ||
+            !sdo_rd(0x6041,0,2,&sw) || !sdo_rd(0x260E,0,2,&alarm)) return false;
+        int32_t vx10=i16_s32(vel);
+        if (alarm) return fail("STOP_ALARM");
+        print("M3_DECEL,t_ms=%u,vel_x10=%d,pos=%ld,sw=%04lX",
+            (now()-st)/(1000u*mhz),(int)vx10,(long)(int32_t)pos0,(unsigned long)sw);
+        if (vx10>=-10 && vx10<=10) { if (++idle_streak>=3u) break; }
+        else idle_streak=0;
+        if (!wait_ms(50u)) return false;
+    }
+    if (idle_streak<3u) return fail("DECEL_TIMEOUT");
+    if (!sdo_wr_eq(0x6040,0,2,0u)) return false;
+    if (!sdo_rd(0x2613,0,2,&pwm) || !sdo_rd(0x6041,0,2,&sw) || !sdo_rd(0x260E,0,2,&alarm))
+        return false;
+    if (i16_s32(pwm)!=0 || (sw&0x0003u)!=0u || alarm!=0u) return fail("DISABLE_VERIFY");
+    r.armed=false; r.hb_active=false;
+    int32_t dpos=(int32_t)pos0-(int32_t)pos0;
+    (void)dpos;
+    print("M3_SUMMARY,steady_100rpm=%u,samples=%u,bit10=%u,min_vx10=%d,max_vx10=%d,end_pos=%ld,end_sw=%04lX,hb_tx=%u",
+        steady,samples,bit10_ok,(int)min_v,(int)max_v,(long)(int32_t)pos0,(unsigned long)sw,r.hb_tx);
+    if (steady<5u) return fail("TARGET_NOT_REACHED");
+    return true;
 }
 static bool phase_gate(void) {
     if (r.id!=QUIET8) return true;
@@ -430,6 +686,17 @@ static void feedback(void) {
 }
 static void run_tests(void) {
     if (r.id==FEEDBACK) { feedback(); return; }
+    if (r.id==OD_DISCOVERY) { (void)od_discovery(); return; }
+    if (r.id==MODE3_100RPM) {
+        if (!mode3_run() && r.armed) {
+            r.in_cleanup=true; r.hb_active=false;
+            bool z0=sdo_wr(0x60FF,0,4,0u);
+            bool c0=sdo_wr(0x6040,0,2,0u);
+            print("M3_CLEANUP,vel0=%u,cw0=%u",z0?1u:0u,c0?1u:0u);
+            r.armed=false; r.in_cleanup=false;
+        }
+        return;
+    }
     if (r.passive || r.id==ACK_ONLY) {
         unsigned t=now();
         while (!elapsed(t,5000000)) if (!background(false)) return;
@@ -469,6 +736,8 @@ static void report(void) {
     }
     print("STOP,CTL=%lX,STS_last=%X,ERR_last=%X,ERR_stop=%lX,TXRQ=%lX,NWDA=%lX,txok_last=%u,hb_age_us=%u,pdo_age_us=%u,value_last=%08X",
         C(CTL),r.last_sts,r.last_err,C(ERR),C(TXRQ1),C(NWDA1),r.tx_seen,r.hb_age,r.pdo_age,r.value);
+    print("LEC_CNT,stuff=%u,form=%u,ack=%u,bit1=%u,bit0=%u,crc=%u",
+        r.lec_cnt[1],r.lec_cnt[2],r.lec_cnt[3],r.lec_cnt[4],r.lec_cnt[5],r.lec_cnt[6]);
     if (!r.basic && r.attempts && fetch(SEND,false)) {
         print("TX_RAM,MSK=%04lX%04lX,ARB=%04lX%04lX,MCTL=%lX,DA1=%04lX,DA2=%04lX,DB1=%04lX,DB2=%04lX",
             C(IF2MSK2),C(IF2MSK1),C(IF2ARB2),C(IF2ARB1),C(IF2MCTL),
@@ -489,13 +758,24 @@ static void ready_line(void) { print("%s",disabled()?READY:"ERR,DISABLE_UNVERIFI
 static void campaign(unsigned id,unsigned node,unsigned count) {
     memset(&r,0,sizeof r); memset(&first,0,sizeof first);
     windows[0].n=windows[1].n=0;
-    r.id=id; r.node=node; r.count=(id==ACK_ONLY||id==MONITOR||id==FEEDBACK)?0:count;
+    r.id=id; r.node=node;
+    r.count=(id==ACK_ONLY||id==MONITOR||id==FEEDBACK||id==OD_DISCOVERY||id==MODE3_100RPM)?0:count;
     r.min_gap=r.min_reply=UINT32_MAX;
     r.dlc=(id==RAW4||id==TRACE4)?4:8;
     r.loop=id<=PLL_LOOP; r.basic=id==BASIC_LOOP; r.sdk=id==SDK_LOOP||id==SDK8;
     r.passive=id==MONITOR; r.scope=id==TRACE8||id==TRACE4;
-    unsigned target=(id==PLL_LOOP||id==PLL8||r.scope)?80:16;
-    print("START,profile=%u,node=%u,count=%u,dlc=%u,retry=0",id,node,r.count,r.dlc);
+    r.retry=(id>=DAR0_16M_SJW3 && id<=MODE3_100RPM);
+    bool use80=(id==PLL_LOOP||id==PLL8||r.scope||id==DAR1_20TQ||id==DAR0_80M_SJW3||
+                id==DAR0_80M_20TQ||id==OD_DISCOVERY||id==MODE3_100RPM);
+    unsigned target=use80?80u:16u;
+    if (id==DAR1_20TQ || id==DAR0_80M_20TQ || id==OD_DISCOVERY || id==MODE3_100RPM) {
+        r.brp=4u; r.tseg1=15u; r.tseg2=4u; r.sjw=4u;
+    } else {
+        r.brp=target/16u; r.tseg1=12u; r.tseg2=3u;
+        r.sjw=(id==DAR0_16M_SJW3 || id==DAR0_80M_SJW3)?3u:1u;
+    }
+    print("START,profile=%u,node=%u,count=%u,dlc=%u,retry=%u,mhz=%u,brp=%u,tseg1=%u,tseg2=%u,sjw=%u",
+        id,node,r.count,r.dlc,r.retry?1u:0u,target,r.brp,r.tseg1,r.tseg2,r.sjw);
     while (UARTBusy(UART0_BASE)) {}
     if (mhz!=target) clock_set(target);
     if (setup()) run_tests();
@@ -526,7 +806,8 @@ int main(void) {
         char tail;
         if (!strcmp(cmd,"?")) ready_line();
         else if (!strcmp(cmd,"T")) print("TIME,tick=%u,mhz=%u",now(),mhz);
-        else if (sscanf(cmd,"V4,%2u,%1u,%3u%c",&id,&node,&count,&tail)==3 &&
+        else if ((sscanf(cmd,"V4,%2u,%1u,%3u%c",&id,&node,&count,&tail)==3 ||
+                  sscanf(cmd,"V5,%2u,%1u,%3u%c",&id,&node,&count,&tail)==3) &&
                  id<PROFILE_COUNT && node>=1 && node<=6 && count && count<=222 && disabled())
             campaign(id,node,count);
         else print("ERR,COMMAND");
