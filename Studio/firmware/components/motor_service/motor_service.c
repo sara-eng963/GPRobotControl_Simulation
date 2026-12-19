@@ -1856,6 +1856,53 @@ static const char *mode7_finish(bool stopped)
     return NULL;
 }
 
+/* Evidence-only follow-up: pair observed TPDO3 velocity with a distinct
+ * TPDO1 disabled status. This is not a safety-rated stop or fault clearance.
+ * Never turn a recorded velocity fault into COMPLETE. */
+static void mode7_passive_summary(const char *reason)
+{
+    unsigned good=0, pairs=0, heartbeats=0;
+    bool consistent=true;
+    int64_t last=0, vel_time=0;
+    int32_t vel_pos=0;
+    bool vel_pending=false;
+    for(unsigned i=0;i<m7_passive.count;++i) {
+        const CanFrame *f=&m7_passive.samples[i].frame;
+        int64_t t=m7_passive.samples[i].observed_us;
+        if(f->id==0x700U+m7_passive.node) {
+            ++heartbeats;
+            if(f->data[0]!=5) consistent=false;
+        } else if(f->id==0x380U+m7_passive.node) {
+            uint32_t raw=mode7_le32(f->data+4);
+            int32_t v=raw<=65535?signed16(raw):signed32(raw);
+            vel_pos=signed32(mode7_le32(f->data));
+            if(distance(v,0)>1 || distance(vel_pos,test.reference)>32) {
+                consistent=false; good=0; vel_pending=false;
+            } else {
+                vel_time=t; vel_pending=true;
+            }
+        } else if(f->id==0x180U+m7_passive.node) {
+            uint32_t sw=f->data[4]|((uint32_t)f->data[5]<<8);
+            int32_t pos=signed32(mode7_le32(f->data));
+            if(!motor_lifecycle_disabled_status(sw) || distance(pos,test.reference)>32) {
+                consistent=false; good=0; vel_pending=false;
+            } else if(vel_pending && t>=vel_time &&
+                      t-vel_time<=M7_HOLD_SAMPLE_US && distance(pos,vel_pos)<=32) {
+                ++pairs;
+                if(last && vel_time-last>M7_HOLD_MAX_GAP_US) good=0;
+                if(!last || vel_time-last>=M7_HOLD_SAMPLE_US) {
+                    ++good; last=vel_time;
+                }
+                vel_pending=false;
+            }
+        }
+    }
+    bool observed=!strcmp(reason,"WINDOW_COMPLETE") && !m7_passive.dropped &&
+        consistent && heartbeats && good>=M7_HOLD_GOOD_REQUIRED;
+    printf("MODE7_SHUTDOWN_OBSERVATION,result=%s,disable_verified=1,pairs=%u,good=%u,heartbeats=%u,regression=FAULT,rearm=0\n",
+        observed?"STATIONARY_OBSERVED":"INSUFFICIENT_OR_INCONSISTENT",
+        pairs,good,heartbeats);
+}
 static void mode7_passive_finish(const char *reason)
 {
     if(!m7_passive.active) return;
@@ -1880,6 +1927,7 @@ static void mode7_passive_finish(const char *reason)
                 (long long)t,(unsigned)f->data[0]);
         }
     }
+    mode7_passive_summary(reason);
     fflush(stdout);
 }
 static void mode7_passive_observe(const CanFrame *f)
