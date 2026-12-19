@@ -64,7 +64,7 @@ static struct {
 #define M7_HOLD_MAX_GAP_US 100000LL
 #define M7_POST_TRACE_CAP 10U
 typedef struct {
-    int64_t last_frame_us, last_count_us;
+    int64_t last_frame_us, last_count_us, min_gap_us, max_gap_us;
     int32_t position, velocity;
     unsigned good, frames;
 } Mode7HoldEvidence;
@@ -82,6 +82,16 @@ static struct {
     unsigned post_count;
     Mode7PostSample post[M7_POST_TRACE_CAP];
 } m7_terminal;
+/* Diagnostic-only snapshot; preserve the original guard priority and
+ * wire-level fault reason. No I/O or formatting in the timed stream. */
+static struct {
+    const char *guard_cause, *prior_lock;
+    bool started, captured;
+    uint8_t nmt;
+    unsigned heartbeat_frames, frames_at_end;
+    int64_t last_heartbeat_us, min_gap_us, max_gap_us;
+    int64_t at_us, age_us;
+} m7_transport;
 static atomic_bool stop_requested;
 #define MODE_POLL_INTERVAL_US 50000LL
 static void mode_tick(void);
@@ -1111,6 +1121,7 @@ const char *motor_service_mode_start(void)
     if(test.status.mode==7) {
         test.m7_disable_attempted=false;
         memset(&m7_terminal,0,sizeof m7_terminal);
+        memset(&m7_transport,0,sizeof m7_transport);
     }
     return NULL;
 }
@@ -1602,9 +1613,41 @@ static const char *mode7_guard(void *ctx)
     (void)ctx;
     if(atomic_load(&stop_requested) || test.status.state!=MODE_RUNNING || now()>test.lease)
         return "MOTION_STOP";
-    if(lock_reason || !platform.transport_clean() || !fresh(&test.obs) || test.obs.nmt!=5)
-        return "MOTION_TRANSPORT";
-    return NULL;
+    /* Same short-circuit order and safety predicates as before. */
+    if(lock_reason) {
+        m7_transport.guard_cause="MOTOR_LOCK";
+        m7_transport.prior_lock=lock_reason;
+    } else if(!platform.transport_clean()) {
+        m7_transport.guard_cause="CAN_BACKEND";
+    } else if(!fresh(&test.obs)) {
+        m7_transport.guard_cause="HEARTBEAT_STALE";
+    } else if(test.obs.nmt!=5) {
+        m7_transport.guard_cause="NMT_NOT_OPERATIONAL";
+    } else return NULL;
+    return "MOTION_TRANSPORT";
+}
+/* Freeze evidence before cleanup can change heartbeat age or NMT. */
+static void mode7_capture_transport(void)
+{
+    if(m7_transport.captured) return;
+    m7_transport.captured=true;
+    m7_transport.at_us=now();
+    m7_transport.last_heartbeat_us=test.obs.last_heartbeat;
+    m7_transport.age_us=test.obs.heartbeats ?
+        m7_transport.at_us-test.obs.last_heartbeat : -1;
+    m7_transport.nmt=test.obs.nmt;
+    m7_transport.frames_at_end=test.obs.heartbeats;
+}
+static void mode7_observe_heartbeat(int64_t previous,int64_t t)
+{
+    if(!m7_transport.started) return;
+    ++m7_transport.heartbeat_frames;
+    if(t>previous && previous>0) {
+        int64_t gap=t-previous;
+        if(!m7_transport.min_gap_us || gap<m7_transport.min_gap_us)
+            m7_transport.min_gap_us=gap;
+        if(gap>m7_transport.max_gap_us) m7_transport.max_gap_us=gap;
+    }
 }
 static uint32_t mode7_le32(const uint8_t *v)
 {
@@ -1619,8 +1662,13 @@ static void mode7_hold_observe(Mode7HoldEvidence *h,int64_t t,int32_t position,
         h->good=0; h->last_count_us=0;
         return;
     }
-    if(h->frames && t-h->last_frame_us>M7_HOLD_MAX_GAP_US) {
-        h->good=0; h->last_count_us=0;
+    if(h->frames) {
+        int64_t gap=t-h->last_frame_us;
+        if(!h->min_gap_us || gap<h->min_gap_us) h->min_gap_us=gap;
+        if(gap>h->max_gap_us) h->max_gap_us=gap;
+        if(gap>M7_HOLD_MAX_GAP_US) {
+            h->good=0; h->last_count_us=0;
+        }
     }
     h->last_frame_us=t;
     h->position=position;
@@ -1646,9 +1694,15 @@ static bool mode7_hold_ready(const Mode7HoldEvidence *h,int64_t t)
 static const char *mode7_observe(void *ctx,const CanFrame *f,int64_t t)
 {
     (void)ctx;
+    int64_t previous=test.obs.last_heartbeat;
     const char *e=observe(&test.obs,f);
-    if(e) return e;
+    if(e) {
+        /* Capture invalid heartbeat evidence without altering observe's result. */
+        if(f->id==0x700U+test.obs.node) m7_transport.guard_cause=e;
+        return e;
+    }
     if(f->id==0x700U+test.obs.node) {
+        mode7_observe_heartbeat(previous,t);
         test.obs.last_heartbeat=t;
         return test.obs.nmt==5?NULL:"MOTION_HEARTBEAT";
     }
@@ -1696,6 +1750,17 @@ static void mode7_report(const char *reason)
         (long long)test.m7.release_timing.max_wake_late_us,(unsigned)test.m7.release_timing.missed_lead,
         (long long)test.m7.max_cycle_us,(long long)test.m7.max_dispatch_us);
     /* Reporting is outside the timed stream, after the terminal path. */
+    printf("MODE7_TRANSPORT_DETAIL,cause=%s,prior_lock=%s,started=%u,nmt=%u,producer_ms=%u,heartbeat_frames=%u,observed_total=%u,last_hb_us=%lld,snapshot_us=%lld,age_us=%lld,min_gap_us=%lld,max_gap_us=%lld\n",
+        m7_transport.guard_cause?m7_transport.guard_cause:"NONE",
+        m7_transport.prior_lock?m7_transport.prior_lock:"NONE",
+        (unsigned)m7_transport.started,(unsigned)m7_transport.nmt,
+        (unsigned)test.settings.producer,m7_transport.heartbeat_frames,m7_transport.frames_at_end,
+        (long long)m7_transport.last_heartbeat_us,(long long)m7_transport.at_us,
+        (long long)m7_transport.age_us,(long long)m7_transport.min_gap_us,
+        (long long)m7_transport.max_gap_us);
+    printf("MODE7_HOLD_CADENCE,frames=%u,min_gap_us=%lld,max_gap_us=%lld\n",
+        m7_terminal.hold.frames,(long long)m7_terminal.hold.min_gap_us,
+        (long long)m7_terminal.hold.max_gap_us);
     printf("MODE7_FINAL_HOLD,required=%u,qualified=%u,good=%u,frames=%u,age_us=%lld,pos=%ld,vel=%ld,disable_verified=%u,disable_us=%lld\n",
         (unsigned)m7_terminal.hold_required,(unsigned)m7_terminal.hold_qualified,
         m7_terminal.hold.good,m7_terminal.hold.frames,
@@ -1746,6 +1811,7 @@ static const char *mode7_quiesce(bool stopped)
 
 static const char *mode7_finish(bool stopped)
 {
+    mode7_capture_transport();
     const int64_t t=now();
     m7_terminal.hold_required=!stopped;
     m7_terminal.hold_age_us=m7_terminal.hold.frames?t-m7_terminal.hold.last_frame_us:-1;
@@ -1767,6 +1833,7 @@ static const char *mode7_finish(bool stopped)
 
 static void mode7_abort(const char *reason)
 {
+    mode7_capture_transport();
     mode_fault(reason);
     mode7_report(reason);
 }
@@ -1812,6 +1879,7 @@ static void mode7_tick(void)
             mode7_abort(e); return;
         }
         motion_stream_begin(&test.m7,test.reference,now());
+        m7_transport.started=true;
         test.stage=2;
         return;
     }
