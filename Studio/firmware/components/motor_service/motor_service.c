@@ -98,6 +98,20 @@ static struct {
     int64_t last_heartbeat_us, min_gap_us, max_gap_us;
     int64_t at_us, age_us;
 } m7_transport;
+/* Read-only follow-up after an already latched, verified-disable velocity
+ * fault. Keep the original lock, heartbeat cessation and all safety limits.
+ * Idle CAN ownership already drains these frames. No additional bus I/O. */
+#define M7_PASSIVE_TRACE_US 800000LL
+#define M7_PASSIVE_TRACE_CAP 32U
+static struct {
+    bool active;
+    uint8_t node;
+    int64_t start_us, end_us, disable_us;
+    unsigned count, dropped;
+    struct { int64_t observed_us; CanFrame frame; } samples[M7_PASSIVE_TRACE_CAP];
+} m7_passive;
+static void mode7_passive_observe(const CanFrame *f);
+static void mode7_passive_finish(const char *reason);
 static atomic_bool stop_requested;
 #define MODE_POLL_INTERVAL_US 50000LL
 static void mode_tick(void);
@@ -209,16 +223,20 @@ void motor_service_idle(void)
                !test.m7_configured && !test.m7.pending &&
                (test.status.state==MODE_OFF || test.status.state==MODE_COMPLETE ||
                 test.status.state==MODE_STOPPED)) idle_transport_lock=true;
-            lock("RX_BACKEND"); break;
+            lock("RX_BACKEND");
+            mode7_passive_finish("RX_BACKEND"); break;
         }
         if (f.id >= 0x580U && f.id <= 0x67FU) {
             idle_transport_lock=false;
             sdo_uncertain=true;
             lock("UNSOLICITED_SDO");
         }
+        mode7_passive_observe(&f);
         track_configuration(&f);
     }
     track_configuration(NULL);
+    if(m7_passive.active && now()>=m7_passive.end_us)
+        mode7_passive_finish("WINDOW_COMPLETE");
 }
 
 void motor_service_report_transport(void)
@@ -229,6 +247,7 @@ void motor_service_report_transport(void)
 const char *motor_service_recover_transport(void)
 {
     if (!initialized) return "NOT_INITIALIZED";
+    mode7_passive_finish("RECOVERY_REQUESTED");
     if(test.armed || test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING)
         return "MODE_RUNNING";
     if(test.heartbeat && !lock_reason) {
@@ -1837,10 +1856,67 @@ static const char *mode7_finish(bool stopped)
     return NULL;
 }
 
+static void mode7_passive_finish(const char *reason)
+{
+    if(!m7_passive.active) return;
+    m7_passive.active=false; /* one report only */
+    printf("MODE7_PASSIVE_END,reason=%s,frames=%u,dropped=%u,window_us=%lld,rearm=0\n",
+        reason,m7_passive.count,m7_passive.dropped,
+        (long long)(now()-m7_passive.start_us));
+    for(unsigned i=0;i<m7_passive.count;++i) {
+        const CanFrame *f=&m7_passive.samples[i].frame;
+        int64_t t=m7_passive.samples[i].observed_us-m7_passive.disable_us;
+        if(f->id==0x380U+m7_passive.node) {
+            uint32_t raw=mode7_le32(f->data+4);
+            int32_t vel=raw<=65535?signed16(raw):signed32(raw);
+            printf("MODE7_PASSIVE_VEL,t_observed_us=%lld,pos=%ld,vel=%ld,raw=%08lX\n",
+                (long long)t,(long)signed32(mode7_le32(f->data)),(long)vel,(unsigned long)raw);
+        } else if(f->id==0x180U+m7_passive.node) {
+            printf("MODE7_PASSIVE_STATUS,t_observed_us=%lld,pos=%ld,sw=%04X\n",
+                (long long)t,(long)signed32(mode7_le32(f->data)),
+                (unsigned)(f->data[4]|((uint32_t)f->data[5]<<8)));
+        } else {
+            printf("MODE7_PASSIVE_HEARTBEAT,t_observed_us=%lld,nmt=%u\n",
+                (long long)t,(unsigned)f->data[0]);
+        }
+    }
+    fflush(stdout);
+}
+static void mode7_passive_observe(const CanFrame *f)
+{
+    if(!m7_passive.active) return;
+    if(test.heartbeat || test.armed || test.status.state!=MODE_FAULT ||
+       !lock_reason || strcmp(lock_reason,"MODE7_STATIONARY_VELOCITY")) {
+        mode7_passive_finish("STATE_CHANGED"); return;
+    }
+    int64_t t=now();
+    if(t>=m7_passive.end_us) {mode7_passive_finish("WINDOW_COMPLETE");return;}
+    if(!((f->id==0x380U+m7_passive.node && f->dlc==8) ||
+         (f->id==0x180U+m7_passive.node && f->dlc==6) ||
+         (f->id==0x700U+m7_passive.node && f->dlc==1))) return;
+    if(m7_passive.count>=M7_PASSIVE_TRACE_CAP) {++m7_passive.dropped; return;}
+    unsigned i=m7_passive.count++;
+    m7_passive.samples[i].observed_us=t;
+    m7_passive.samples[i].frame=*f;
+}
+static void mode7_passive_start(const char *reason)
+{
+    if(strcmp(reason,"MODE7_STATIONARY_VELOCITY") || !lock_reason ||
+       strcmp(lock_reason,reason) || test.status.state!=MODE_FAULT ||
+       test.status.mode!=7 || test.armed || test.heartbeat || test.m7.pending ||
+       !m7_terminal.disable_verified_us || !test.obs.node) return;
+    memset(&m7_passive,0,sizeof m7_passive);
+    m7_passive.active=true;
+    m7_passive.node=test.obs.node;
+    m7_passive.start_us=now();
+    m7_passive.end_us=m7_passive.start_us+M7_PASSIVE_TRACE_US;
+    m7_passive.disable_us=m7_terminal.disable_verified_us;
+}
 static void mode7_abort(const char *reason)
 {
     mode7_capture_transport();
     mode_fault(reason);
+    mode7_passive_start(reason);
     mode7_report(reason);
 }
 bool motor_service_realtime(void)
