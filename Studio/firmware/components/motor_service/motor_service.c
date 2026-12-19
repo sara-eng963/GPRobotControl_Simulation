@@ -56,6 +56,32 @@ static struct {
     uint32_t m7_previous_type;
     MotionStream m7;
 } test;
+/* Mode 7 terminal evidence: no formatting or extra SDO traffic inside the
+ * 2 ms stream. Count distinct, spaced TPDO3 observations during the existing
+ * final hold. Missing evidence can only prevent COMPLETE, never delay disable. */
+#define M7_HOLD_GOOD_REQUIRED 7U
+#define M7_HOLD_SAMPLE_US 20000LL
+#define M7_HOLD_MAX_GAP_US 100000LL
+#define M7_POST_TRACE_CAP 10U
+typedef struct {
+    int64_t last_frame_us, last_count_us;
+    int32_t position, velocity;
+    unsigned good, frames;
+} Mode7HoldEvidence;
+typedef struct {
+    int64_t time_us;
+    int32_t position, velocity;
+    uint32_t statusword, current;
+    bool current_valid;
+    uint8_t nmt;
+} Mode7PostSample;
+static struct {
+    Mode7HoldEvidence hold;
+    bool capture_post, hold_required, hold_qualified;
+    int64_t disable_begin_us, disable_verified_us, hold_age_us;
+    unsigned post_count;
+    Mode7PostSample post[M7_POST_TRACE_CAP];
+} m7_terminal;
 static atomic_bool stop_requested;
 #define MODE_POLL_INTERVAL_US 50000LL
 static void mode_tick(void);
@@ -1082,7 +1108,10 @@ const char *motor_service_mode_start(void)
     test.lease=now()+3000000;
     test.end_after_stop=false;
     test.next_poll=now();
-    if(test.status.mode==7) test.m7_disable_attempted=false;
+    if(test.status.mode==7) {
+        test.m7_disable_attempted=false;
+        memset(&m7_terminal,0,sizeof m7_terminal);
+    }
     return NULL;
 }
 void motor_service_signal_stop(void)
@@ -1467,6 +1496,15 @@ static const char *mode7_type(uint32_t type)
     const char *e=exchange_sub(&test.obs,0x1403,2,1,true,&v,false,false);
     return e?e:mode_eq(0x1403,2,1,type);
 }
+static void mode7_record_post(uint32_t current,bool current_valid)
+{
+    if(!m7_terminal.capture_post || m7_terminal.post_count>=M7_POST_TRACE_CAP) return;
+    m7_terminal.post[m7_terminal.post_count++]=(Mode7PostSample){
+        .time_us=now(),.position=signed32(test.status.position),
+        .velocity=signed16(test.status.velocity),.statusword=test.status.statusword,
+        .current=current,.current_valid=current_valid,.nmt=test.obs.nmt};
+}
+
 static const char *mode7_stationary(int32_t anchor,bool active)
 {
     int64_t deadline=now()+1200000;
@@ -1476,6 +1514,7 @@ static const char *mode7_stationary(int32_t anchor,bool active)
         const char *e=mode_sample();
         if(e) return e;
         if((e=mode_read(0x6078,0,2,&current))) return e;
+        mode7_record_post(current,true);
         bool status=active?(test.status.statusword==0x0037 || test.status.statusword==0x0437):
             motor_lifecycle_disabled_status(test.status.statusword);
         if(!status || distance(signed32(test.status.position),anchor)>32 ||
@@ -1571,6 +1610,39 @@ static uint32_t mode7_le32(const uint8_t *v)
 {
     return (uint32_t)v[0]|((uint32_t)v[1]<<8)|((uint32_t)v[2]<<16)|((uint32_t)v[3]<<24);
 }
+/* Observe every genuine final-hold TPDO3, including intermediate outliers.
+ * Repeated cached readings, old timestamps and gaps do not create a streak. */
+static void mode7_hold_observe(Mode7HoldEvidence *h,int64_t t,int32_t position,
+                               int32_t velocity,int32_t reference)
+{
+    if(t<=0 || (h->frames && t<=h->last_frame_us)) {
+        h->good=0; h->last_count_us=0;
+        return;
+    }
+    if(h->frames && t-h->last_frame_us>M7_HOLD_MAX_GAP_US) {
+        h->good=0; h->last_count_us=0;
+    }
+    h->last_frame_us=t;
+    h->position=position;
+    h->velocity=velocity;
+    ++h->frames;
+    if(distance(position,reference)>32 || distance(velocity,0)>1) {
+        h->good=0; h->last_count_us=0;
+        return;
+    }
+    if(!h->good || t-h->last_count_us>=M7_HOLD_SAMPLE_US) {
+        if(h->good<M7_HOLD_GOOD_REQUIRED) ++h->good;
+        h->last_count_us=t;
+    }
+}
+
+static bool mode7_hold_ready(const Mode7HoldEvidence *h,int64_t t)
+{
+    return h->good>=M7_HOLD_GOOD_REQUIRED && t>=h->last_frame_us &&
+        t-h->last_frame_us<=M7_HOLD_MAX_GAP_US &&
+        t>=h->last_count_us && t-h->last_count_us<=M7_HOLD_MAX_GAP_US;
+}
+
 static const char *mode7_observe(void *ctx,const CanFrame *f,int64_t t)
 {
     (void)ctx;
@@ -1590,6 +1662,15 @@ static const char *mode7_observe(void *ctx,const CanFrame *f,int64_t t)
         int32_t speed=raw<=65535?signed16(raw):signed32(raw);
         if(distance(speed,0)>600) return "MOTION_SPEED_LIMIT";
         test.status.velocity=(uint16_t)speed;
+        const uint32_t hold_cycles=MOTION_REGRESSION_MODE7.hold_ms/2U;
+        if(test.status.total>=hold_cycles &&
+           test.m7.cycles>=test.status.total-hold_cycles &&
+           test.m7.cycles<test.status.total) {
+            const int64_t hold_begin=test.m7.release-
+                (int64_t)(test.m7.cycles-(test.status.total-hold_cycles))*MOTION_CYCLE_US;
+            if(t>=hold_begin) mode7_hold_observe(&m7_terminal.hold,t,
+                signed32(mode7_le32(f->data)),speed,test.reference);
+        }
     } else return "MOTION_UNEXPECTED_RX";
     return distance(signed32(mode7_le32(f->data)),test.reference)<=24576?NULL:"MOTION_TRAVEL";
 }
@@ -1614,6 +1695,21 @@ static void mode7_report(const char *reason)
         MOTION_RELEASE_LEAD_US,(long long)test.m7.release_timing.max_entry_late_us,
         (long long)test.m7.release_timing.max_wake_late_us,(unsigned)test.m7.release_timing.missed_lead,
         (long long)test.m7.max_cycle_us,(long long)test.m7.max_dispatch_us);
+    /* Reporting is outside the timed stream, after the terminal path. */
+    printf("MODE7_FINAL_HOLD,required=%u,qualified=%u,good=%u,frames=%u,age_us=%lld,pos=%ld,vel=%ld,disable_verified=%u,disable_us=%lld\n",
+        (unsigned)m7_terminal.hold_required,(unsigned)m7_terminal.hold_qualified,
+        m7_terminal.hold.good,m7_terminal.hold.frames,
+        (long long)m7_terminal.hold_age_us,(long)m7_terminal.hold.position,
+        (long)m7_terminal.hold.velocity,(unsigned)(m7_terminal.disable_verified_us!=0),
+        (long long)(m7_terminal.disable_verified_us ?
+            m7_terminal.disable_verified_us-m7_terminal.disable_begin_us : 0));
+    for(unsigned i=0;i<m7_terminal.post_count;++i) {
+        const Mode7PostSample *s=&m7_terminal.post[i];
+        printf("MODE7_FINAL_SAMPLE,i=%u,t_us=%lld,pos=%ld,vel=%ld,sw=%04lX,current_valid=%u,current=%lu,nmt=%u\n",
+            i,(long long)(s->time_us-m7_terminal.disable_verified_us),
+            (long)s->position,(long)s->velocity,(unsigned long)s->statusword,
+            (unsigned)s->current_valid,(unsigned long)s->current,(unsigned)s->nmt);
+    }
     fflush(stdout);
 }
 static const char *mode7_quiesce(bool stopped)
@@ -1622,14 +1718,23 @@ static const char *mode7_quiesce(bool stopped)
     if(test.m7.pending) return "MODE7_PENDING_TARGET";
     test.status.state=MODE_STOPPING;
     if(test.armed) {
+        m7_terminal.disable_begin_us=now();
         test.m7_disable_attempted=true;
         if((e=mode_wr(0x6040,2,0)) || (e=mode_eq(0x2613,0,2,0))) return e;
         test.armed=false;
+        m7_terminal.disable_verified_us=now();
     }
     if((e=mode_sample())) return e;
+    m7_terminal.capture_post=true;
+    mode7_record_post(0,false); /* Next sample obtains current via existing SDO. */
     int32_t anchor=stopped?signed32(test.status.position):test.reference;
-    if(distance(anchor,test.reference)>24576) return "MODE7_TRAVEL";
-    if((e=mode7_stationary(anchor,false))) return e;
+    if(distance(anchor,test.reference)>24576) {
+        m7_terminal.capture_post=false;
+        return "MODE7_TRAVEL";
+    }
+    e=mode7_stationary(anchor,false);
+    m7_terminal.capture_post=false;
+    if(e) return e;
     if(test.m7.sync_count) {
         if((e=mode_eq(0x607a,0,4,(uint32_t)test.m7.last_target)) ||
             (e=mode_eq(0x261c,0,2,1))) return e;
@@ -1641,11 +1746,19 @@ static const char *mode7_quiesce(bool stopped)
 
 static const char *mode7_finish(bool stopped)
 {
+    const int64_t t=now();
+    m7_terminal.hold_required=!stopped;
+    m7_terminal.hold_age_us=m7_terminal.hold.frames?t-m7_terminal.hold.last_frame_us:-1;
+    m7_terminal.hold_qualified=!stopped && mode7_hold_ready(&m7_terminal.hold,t);
+    /* Always disable at the existing end boundary, even when evidence is
+     * missing. Do not extend active holding, repeat commands or delay Stop. */
     const char *e=mode7_quiesce(stopped);
     if(e) return e;
     // A Stop received during final readback changes the terminal outcome.
     stopped=stopped || atomic_load(&stop_requested);
     atomic_store(&stop_requested,false);
+    if(!stopped && !m7_terminal.hold_qualified)
+        return "MODE7_PRE_DISABLE_STATIONARY";
     // No automatic restart; another Prepare/Start is a separate test.
     mode_finish_verified(stopped);
     mode7_report(stopped?"STOPPED":"COMPLETE");
