@@ -59,6 +59,12 @@ static struct {
 /* Mode 7 terminal evidence: no formatting or extra SDO traffic inside the
  * 2 ms stream. Count distinct, spaced TPDO3 observations during the existing
  * final hold. Missing evidence can only prevent COMPLETE, never delay disable. */
+/* Studio J6 regression: 800 ms fixed holds at both ends, within the
+ * existing MotionProfile envelope. Preflight and live stream use one profile.
+ * No dynamic extension for missing feedback. */
+static const MotionProfile studio_mode7_profile = {
+    .amplitude=16384, .leg_ms=2000, .hold_ms=800, .rounds=1
+};
 #define M7_HOLD_GOOD_REQUIRED 7U
 #define M7_HOLD_SAMPLE_US 20000LL
 #define M7_HOLD_MAX_GAP_US 100000LL
@@ -1447,7 +1453,7 @@ static const char *preflight_service(void *context)
 
 static const char *mode7_preflight(void)
 {
-    const MotionProfile *profile=&MOTION_REGRESSION_MODE7;
+    const MotionProfile *profile=&studio_mode7_profile;
     if(!motion_profile_valid(profile)) return "MOTION_PROFILE_RANGE";
     if(!test.heartbeat || lock_reason || now()>test.lease) return "INITIALIZE_FIRST";
     if(test.status.state==MODE_RUNNING || test.status.state==MODE_STOPPING) return "MODE_RUNNING";
@@ -1579,7 +1585,7 @@ static const char *mode7_prepare(void)
         (e=mode7_stationary(test.reference,false))) {
         mode_fault(e); return e;
     }
-    test.status.step=0; test.status.total=motion_profile_total_cycles(&MOTION_REGRESSION_MODE7);
+    test.status.step=0; test.status.total=motion_profile_total_cycles(&studio_mode7_profile);
     test.status.state=MODE_PREPARED; test.status.reason="NONE";
     test.lease=now()+3000000;
     return NULL;
@@ -1716,7 +1722,7 @@ static const char *mode7_observe(void *ctx,const CanFrame *f,int64_t t)
         int32_t speed=raw<=65535?signed16(raw):signed32(raw);
         if(distance(speed,0)>600) return "MOTION_SPEED_LIMIT";
         test.status.velocity=(uint16_t)speed;
-        const uint32_t hold_cycles=MOTION_REGRESSION_MODE7.hold_ms/2U;
+        const uint32_t hold_cycles=studio_mode7_profile.hold_ms/2U;
         if(test.status.total>=hold_cycles &&
            test.m7.cycles>=test.status.total-hold_cycles &&
            test.m7.cycles<test.status.total) {
@@ -1816,7 +1822,7 @@ static const char *mode7_finish(bool stopped)
     m7_terminal.hold_required=!stopped;
     m7_terminal.hold_age_us=m7_terminal.hold.frames?t-m7_terminal.hold.last_frame_us:-1;
     m7_terminal.hold_qualified=!stopped && mode7_hold_ready(&m7_terminal.hold,t);
-    /* Always disable at the existing end boundary, even when evidence is
+    /* Always disable at the fixed profile end boundary, even when evidence is
      * missing. Do not extend active holding, repeat commands or delay Stop. */
     const char *e=mode7_quiesce(stopped);
     if(e) return e;
@@ -1887,7 +1893,7 @@ static void mode7_tick(void)
     MotionStreamIo io={.node=test.obs.node,.now_us=platform.now_us,.wait_until=platform.wait_until,
         .send=platform.send_deadline,.receive=platform.receive_timed,.guard=mode7_guard,
         .observe=mode7_observe,.heartbeat=mode7_heartbeat};
-    e=motion_stream_cycle(&test.m7,&io,&MOTION_REGRESSION_MODE7);
+    e=motion_stream_cycle(&test.m7,&io,&studio_mode7_profile);
     test.status.step=test.m7.cycles;
     test.status.position=(uint32_t)test.m7.actual;
     if(test.m7.statusword) test.status.statusword=test.m7.statusword;

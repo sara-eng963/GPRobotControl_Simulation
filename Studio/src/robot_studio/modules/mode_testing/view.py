@@ -17,7 +17,7 @@ PROFILES = {
     3: "Velocity: 30/50 raw demands; "
        "3 bidirectional rounds plus live speed changes (9 moves, 7 zero stops).",
     7: "Interpolation: 16384-count amplitude; 2 ms period; 2 s legs; "
-       "0.5 s holds; one round (4500 cycles / 9 s).",
+       "0.8 s holds; one round (4800 cycles / 9.6 s).",
 }
 
 
