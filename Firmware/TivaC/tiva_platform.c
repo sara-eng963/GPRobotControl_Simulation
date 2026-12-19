@@ -64,11 +64,74 @@ bool tiva_uart_getc(int *ch)
     return *ch >= 0;
 }
 
-void tiva_uart_putc(char c) { UARTCharPut(UART0_BASE, (unsigned char)c); }
+/* Only the cooperative Studio owner accesses this ring (no ISR or other task).
+ * The real-time protocol formats at most 159 characters plus CRLF per reply.
+ * Reserve four whole replies; enqueue is atomic with respect to capacity. */
+#define UART_TX_LINE_MAX 159U
+#define UART_TX_QUEUE_CAP (4U * (UART_TX_LINE_MAX + 2U))
+#define UART_TX_POLL_BUDGET 4U
+static unsigned char uart_tx_ring[UART_TX_QUEUE_CAP];
+static unsigned uart_tx_head, uart_tx_tail, uart_tx_count;
+
+static void uart_tx_push(unsigned char c)
+{
+    uart_tx_ring[uart_tx_head] = c;
+    if (++uart_tx_head == UART_TX_QUEUE_CAP) uart_tx_head = 0U;
+    ++uart_tx_count;
+}
+
+static void uart_tx_pop(void)
+{
+    if (++uart_tx_tail == UART_TX_QUEUE_CAP) uart_tx_tail = 0U;
+    --uart_tx_count;
+}
+
+bool tiva_uart_tx_enqueue_line(const char *line)
+{
+    if (!line) return false;
+    unsigned n = 0U;
+    while (n <= UART_TX_LINE_MAX && line[n]) {
+        if (line[n] == '\r' || line[n] == '\n') return false;
+        ++n;
+    }
+    if (n > UART_TX_LINE_MAX || n + 2U > UART_TX_QUEUE_CAP - uart_tx_count)
+        return false;
+    for (unsigned i = 0U; i < n; ++i) uart_tx_push((unsigned char)line[i]);
+    uart_tx_push('\r');
+    uart_tx_push('\n');
+    return true;
+}
+
+void tiva_uart_tx_poll(void)
+{
+    for (unsigned i = 0U; i < UART_TX_POLL_BUDGET && uart_tx_count; ++i) {
+        if (!UARTCharPutNonBlocking(UART0_BASE, uart_tx_ring[uart_tx_tail]))
+            break; /* FIFO full: leave byte queued, do not spin. */
+        uart_tx_pop();
+    }
+}
+
+/* Ordinary synchronous output (including terminal diagnostics) must follow,
+ * not overtake, queued real-time replies. The live MODE_STATE path uses only
+ * enqueue/poll, never this blocking path. */
+static void uart_tx_flush_queued(void)
+{
+    while (uart_tx_count) {
+        UARTCharPut(UART0_BASE, uart_tx_ring[uart_tx_tail]);
+        uart_tx_pop();
+    }
+}
+
+void tiva_uart_putc(char c)
+{
+    uart_tx_flush_queued();
+    UARTCharPut(UART0_BASE, (unsigned char)c);
+}
 
 int _write(int fd, const char *ptr, int len)
 {
     (void)fd;
+    uart_tx_flush_queued();
     for (int i = 0; i < len; ++i) {
         if (ptr[i] == '\n') UARTCharPut(UART0_BASE, '\r');
         UARTCharPut(UART0_BASE, (unsigned char)ptr[i]);

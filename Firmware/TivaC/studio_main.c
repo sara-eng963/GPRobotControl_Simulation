@@ -45,13 +45,17 @@ static void poll_uart_rx(void)
             rx_overflow = true;
         }
     }
+    /* RX (including Stop) stays first; TX work is bounded and never waits. */
+    tiva_uart_tx_poll();
 }
 
 static bool realtime_output(const char *line)
 {
-    puts(line);
-    fflush(stdout);
-    return true;
+    if (tiva_uart_tx_enqueue_line(line)) return true;
+    /* The protocol also signals Stop on a rejected reply. Reuse the existing
+     * link-overflow containment path; never truncate a response or rearm. */
+    queue_fault = true;
+    return false;
 }
 
 int main(void)
